@@ -207,7 +207,12 @@ final class VerticalTabsGroupHost {
             let pwd = controller?.focusedSurface?.pwd ?? surfaces.first?.pwd
             var agent: VerticalTabs.Agent.Summary?
             var agentEdge: VerticalTabs.Agent.EdgeMark?
+            // The title is the focused split's, so its platform comes from that
+            // split's session too, not whichever split's status ranks highest.
+            var focusedProvider: String?
             if !agents.isEmpty, let controller {
+                focusedProvider = controller.focusedSurface
+                    .flatMap { agents.session(for: Self.agentTerminal($0)) }?.provider
                 let sessions = Self.orderedSurfaces(controller).compactMap {
                     agents.session(for: Self.agentTerminal($0))
                 }
@@ -220,7 +225,7 @@ final class VerticalTabsGroupHost {
                 title: parsed.text.isEmpty ? window.title : parsed.text,
                 folder: VerticalTabs.folderName(forPath: pwd),
                 path: pwd,
-                platform: VerticalTabs.platform(platform.shown, provider: agent?.provider),
+                platform: VerticalTabs.platform(platform.shown, provider: focusedProvider),
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
                 lastLeft: tracker.lastLeft,

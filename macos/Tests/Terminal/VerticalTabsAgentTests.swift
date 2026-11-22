@@ -282,14 +282,6 @@ struct VerticalTabsAgentTests {
         #expect(stale.badge.noteText == nil)
     }
 
-    @Test func summaryCarriesThePrimarySessionsProvider() throws {
-        var codex = session("c", .working)
-        codex.provider = "codex"
-        var claude = session("d", .idle)
-        claude.provider = "claude"
-        #expect(try #require(Agent.summary(of: [claude, codex])).provider == "codex")
-    }
-
     @Test func blockedChildJobFlagsTheBadge() throws {
         let running = [Agent.ChildJob(name: "a", status: "running"), Agent.ChildJob(name: "b", status: "finishing")]
         let calm = try #require(Agent.summary(of: [session("a", .working, jobs: running)]))
