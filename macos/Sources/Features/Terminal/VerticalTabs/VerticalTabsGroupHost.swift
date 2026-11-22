@@ -7,6 +7,10 @@ struct VerticalTabRow: Identifiable, Equatable {
     let title: String
     let platform: VerticalTabs.Platform
     let folder: String?
+    /// The working directory, `~`-abbreviated, for the tooltip.
+    var path: String?
+    /// From `project-icons.toml` or a same-named app; resolved during refresh.
+    var projectIcon: VerticalTabs.ProjectIcon?
     let bell: Bool
     let age: String?
     let shortcut: Int?
@@ -215,6 +219,7 @@ final class VerticalTabsGroupHost {
                 surfaceIDs: surfaces.map(\.id.uuidString),
                 title: parsed.text.isEmpty ? window.title : parsed.text,
                 folder: VerticalTabs.folderName(forPath: pwd),
+                path: pwd,
                 platform: platform.shown,
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
@@ -245,6 +250,7 @@ final class VerticalTabsGroupHost {
             && VerticalTabs.hasRecentCandidates(tabs: tabs, pins: pins)
         if store.hasRecents != hasRecents { store.hasRecents = hasRecents }
         let now = Date()
+        let icons = VerticalTabsProjectIconStore.shared
         var nextTick: TimeInterval?
         func rows(_ list: [VerticalTabs.Tab], pinned: Bool) -> [VerticalTabRow] {
             list.map { tab in
@@ -257,6 +263,8 @@ final class VerticalTabsGroupHost {
                     title: tab.title,
                     platform: tab.platform,
                     folder: tab.folder,
+                    path: VerticalTabs.abbreviatedPath(tab.path),
+                    projectIcon: icons.icon(forPath: tab.path),
                     bell: tab.bell,
                     age: VerticalTabs.Agent.ageText(
                         summary: tab.agent, fallback: tab.lastActive, isSelected: tab.isSelected, now: now),

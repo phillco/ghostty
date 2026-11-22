@@ -220,7 +220,8 @@ struct VerticalTabsAgentTests {
         let jobs = [Agent.ChildJob(name: "a"), .init(name: "b", agent: "codex", status: "finishing"),
                     .init(name: "old", status: "done")]
         let summary = try #require(Agent.summary(of: [session("k", .idle, note: note, jobs: jobs)]))
-        #expect(summary.badge == .init(kind: .attention, progress: "2/3", jobs: 2))
+        #expect(summary.badge == .init(
+            kind: .attention, progress: "2/3", jobs: 2, noteText: "Pick a plan", noteState: "needs-you"))
         #expect(summary.badge.text == "2/3 ⚙2")
         #expect(summary.details == ["needs-you: Pick a plan (2/3)", "⚙ a — running", "⚙ b [codex] — finishing"])
     }
@@ -255,6 +256,67 @@ struct VerticalTabsAgentTests {
         let summary = try #require(Agent.summary(of: [session("k", .idle, note: .init(state: "active", text: "x"))]))
         #expect(summary.badge.isEmpty)
         #expect(summary.details == ["active: x"])
+    }
+
+    @Test func badgeCarriesTheShownNoteForTwoLineRows() throws {
+        let summary = try #require(Agent.summary(of: [
+            session("a", .idle, note: .init(state: "active", text: "Refactoring")),
+            session("b", .idle, note: .init(state: "needs-you", text: "  Pick\n a   plan ", progress: "2/3")),
+        ]))
+        #expect(summary.badge.noteText == "Pick a plan")
+        #expect(summary.badge.noteState == "needs-you")
+        #expect(summary.badge.progress == "2/3")
+        #expect(!summary.badge.hasBlockedJob)
+
+        // An empty note text or state is nil; no note, nothing.
+        let blank = try #require(Agent.summary(of: [session("c", .idle, note: .init(state: "", text: " \n "))]))
+        #expect(blank.badge.noteText == nil)
+        #expect(blank.badge.noteState == nil)
+        let none = try #require(Agent.summary(of: [session("d", .working)]))
+        #expect(none.badge.noteText == nil && none.badge.noteState == nil)
+
+        // A stale note is never shown.
+        let stale = try #require(Agent.summary(of: [
+            session("e", .idle, note: .init(state: "done", text: "Old", stale: true)),
+        ]))
+        #expect(stale.badge.noteText == nil)
+    }
+
+    @Test func blockedChildJobFlagsTheBadge() throws {
+        let running = [Agent.ChildJob(name: "a", status: "running"), Agent.ChildJob(name: "b", status: "finishing")]
+        let calm = try #require(Agent.summary(of: [session("a", .working, jobs: running)]))
+        #expect(calm.badge.jobs == 2)
+        #expect(!calm.badge.hasBlockedJob)
+
+        // Any split's blocked job counts; finished ones don't count at all.
+        let blocked = try #require(Agent.summary(of: [
+            session("a", .working, jobs: running),
+            session("b", .idle, jobs: [Agent.ChildJob(name: "c", status: "blocked"),
+                                       Agent.ChildJob(name: "d", status: "done")]),
+        ]))
+        #expect(blocked.badge.jobs == 3)
+        #expect(blocked.badge.hasBlockedJob)
+        #expect(blocked.badge.text == "⚙3")
+    }
+
+    @Test func awaitingDetailPrefersTheNote() {
+        #expect(VerticalTabsAgentBadges.awaitingDetail(kind: "approval", noteText: "Approve Bash") == "Approve Bash")
+        #expect(VerticalTabsAgentBadges.awaitingDetail(kind: "approval", noteText: nil) == "Approval")
+        #expect(VerticalTabsAgentBadges.awaitingDetail(kind: "question", noteText: nil) == "Question")
+        #expect(VerticalTabsAgentBadges.awaitingDetail(kind: "", noteText: nil) == nil)
+    }
+
+    @Test(arguments: [
+        ("needs-you", "questionmark.circle.fill"), ("blocked", "exclamationmark.circle.fill"),
+        ("done", "checkmark.circle.fill"), ("waiting", "clock"),
+    ])
+    func noteStateSymbols(state: String, symbol: String) {
+        #expect(VerticalTabsAgentBadges.LineStatusMark.noteSymbol(state)?.name == symbol)
+    }
+
+    @Test func activeAndUnknownNoteStatesDrawNoSymbol() {
+        #expect(VerticalTabsAgentBadges.LineStatusMark.noteSymbol("active") == nil)
+        #expect(VerticalTabsAgentBadges.LineStatusMark.noteSymbol(nil) == nil)
     }
 
     // MARK: Age slot

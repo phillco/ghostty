@@ -3467,9 +3467,10 @@ keybind: Keybinds = .{},
 @"vertical-tabs-font-size": f64 = 0,
 
 /// macOS only. Font size, in points, of the vertical tabs sidebar's secondary
-/// text: folder pills, idle times, shortcuts and icons. `0` (the default)
-/// derives it from the title size (3.5 points smaller, at least 9). Other
-/// values are clamped to 7–28. Changes apply on config reload.
+/// text: a row's second line, folder pills, idle times, shortcuts and icons.
+/// `0` (the default) derives it from the title size: 2 points smaller (at
+/// least 10) for `two-line` rows, 3.5 smaller (at least 9) for `compact`
+/// ones. Other values are clamped to 7–28. Changes apply on config reload.
 @"vertical-tabs-secondary-font-size": f64 = 0,
 
 /// macOS only. The most tabs the vertical tabs sidebar shows in Recents, up
@@ -3492,6 +3493,16 @@ keybind: Keybinds = .{},
 /// bright bar for an unread reply always shows. Changes apply on config
 /// reload.
 @"vertical-tabs-activity-indicator": bool = true,
+
+/// macOS only. How vertical tab rows lay out. Available values:
+///
+///   * `two-line` - The title on its own line, with the agent status, note,
+///     project icon or folder, child jobs and age on a second line.
+///   * `compact` - One line per tab: title, folder pill, badges and age.
+///
+/// Picking a style in the sidebar's View Options menu overrides this until
+/// the configured value changes. Changes apply on config reload.
+@"vertical-tabs-row-style": VerticalTabsRowStyle = .@"two-line",
 
 /// The style of the macOS titlebar. Available values are: "native",
 /// "transparent", "tabs", and "hidden".
@@ -5613,6 +5624,12 @@ pub const Fullscreen = enum(c_int) {
     @"non-native",
     @"non-native-visible-menu",
     @"non-native-padded-notch",
+};
+
+/// See vertical-tabs-row-style
+pub const VerticalTabsRowStyle = enum {
+    @"two-line",
+    compact,
 };
 
 pub const WindowPaddingColor = enum {

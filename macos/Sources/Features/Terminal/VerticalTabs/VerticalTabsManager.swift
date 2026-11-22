@@ -115,6 +115,10 @@ final class VerticalTabsManager: NSObject {
         })
         if let config = (NSApp.delegate as? AppDelegate)?.ghostty.config { applyConfig(config) }
 
+        // `project-icons.toml` live-reloads on its own (it isn't Ghostty config).
+        VerticalTabsProjectIconStore.shared.onChange = { [weak self] in self?.refreshAll() }
+        VerticalTabsProjectIconStore.shared.start()
+
         // Acknowledging a reply needs to know which split is visibly focused.
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                      NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
@@ -589,7 +593,7 @@ final class VerticalTabsManager: NSObject {
         viewMenu.addItem(item("Show Vertical Tabs", #selector(toggleVerticalTabs(_:)), "s", [.control, .command]))
         viewMenu.addItem(item("Pin Tab", #selector(togglePinTab(_:)), "p", [.option, .command]))
         viewMenu.addItem(item("Filter Tabs", #selector(focusTabFilter(_:)), "f", [.option, .command]))
-        viewMenu.addItem(item("Tall Tab Rows", #selector(toggleDensity(_:)), "", []))
+        viewMenu.addItem(item("Two-Line Tab Rows", #selector(toggleRowStyle(_:)), "", []))
     }
 
     private var mainTerminalWindow: TerminalWindow? {
@@ -612,8 +616,8 @@ final class VerticalTabsManager: NSObject {
         host.focusFilter()
     }
 
-    @objc func toggleDensity(_ sender: Any?) {
-        settings.density = settings.density == .compact ? .tall : .compact
+    @objc func toggleRowStyle(_ sender: Any?) {
+        settings.rowStyle = settings.rowStyle == .compact ? .twoLine : .compact
     }
 }
 
@@ -636,8 +640,8 @@ extension VerticalTabsManager: NSMenuItemValidation {
         case #selector(focusTabFilter(_:)):
             return isEnabled && mainTerminalWindow != nil
 
-        case #selector(toggleDensity(_:)):
-            item.state = settings.density == .tall ? .on : .off
+        case #selector(toggleRowStyle(_:)):
+            item.state = settings.rowStyle == .twoLine ? .on : .off
             return isEnabled
 
         default:

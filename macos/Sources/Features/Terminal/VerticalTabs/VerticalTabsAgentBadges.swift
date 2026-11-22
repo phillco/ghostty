@@ -43,6 +43,8 @@ enum VerticalTabsAgentBadges {
     struct EdgeBar: View {
         let edge: VerticalTabs.Agent.EdgeMark
         let metrics: VerticalTabsMetrics
+        /// Space left above and below the bar; nil for the compact row's.
+        var inset: CGFloat?
 
         static let width: CGFloat = 3
         /// Its leading offset from the row: into the gutter, 1.5pt clear of the row.
@@ -56,7 +58,7 @@ enum VerticalTabsAgentBadges {
             Capsule()
                 .fill(Color(nsColor: .systemBlue).opacity(Self.opacity(edge)))
                 .frame(width: Self.width)
-                .padding(.vertical, (metrics.minRowHeight * 0.18).rounded())
+                .padding(.vertical, inset ?? (metrics.minRowHeight * 0.18).rounded())
                 .offset(x: Self.offset)
                 .accessibilityLabel(edge == .unread ? "Unread" : "New activity")
         }
@@ -100,6 +102,104 @@ enum VerticalTabsAgentBadges {
             Image(systemName: awaitingKind == "question" ? "questionmark.circle.fill" : "exclamationmark.circle.fill")
                 .fontWeight(.semibold)
                 .foregroundStyle(amber)
+        }
+    }
+
+    // MARK: Two-line rows
+
+    /// The awaiting line's lead word, then a detail: the note, else the kind
+    /// of request (`approval` → `Approval`).
+    static func awaitingDetail(kind: String, noteText: String?) -> String? {
+        if let noteText { return noteText }
+        switch kind {
+        case "": return nil
+        case "question": return "Question"
+        default: return kind.prefix(1).uppercased() + kind.dropFirst()
+        }
+    }
+
+    /// Line 2's status mark, in the leading rail or just after a project
+    /// icon: awaiting, working, the note's state, else a quiet idle dot.
+    struct LineStatusMark: View {
+        let status: VerticalTabs.Agent.Display
+        let awaitingKind: String
+        let badge: VerticalTabs.Agent.Badge
+        let metrics: VerticalTabsMetrics
+
+        var body: some View {
+            let size = metrics.secondarySize
+            Group {
+                switch status {
+                case .awaiting:
+                    AwaitingMark(awaitingKind: awaitingKind).font(.system(size: size - 1))
+                case .working:
+                    dot(working, diameter: (size * 0.55).rounded())
+                case .idle, .unread:
+                    if let icon = badge.icon {
+                        Text(icon).font(.system(size: size - 1))
+                    } else if let symbol = Self.noteSymbol(badge.noteState) {
+                        Image(systemName: symbol.name)
+                            .font(.system(size: size - 1, weight: .semibold))
+                            .foregroundStyle(symbol.color)
+                    } else if badge.noteState == "active" {
+                        dot(Color(nsColor: .systemBlue), diameter: (size * 0.55).rounded())
+                    } else {
+                        dot(done.opacity(0.55), diameter: (size * 0.45).rounded())
+                    }
+                }
+            }
+            .accessibilityHidden(true)
+        }
+
+        private func dot(_ color: Color, diameter: CGFloat) -> some View {
+            Circle().fill(color).frame(width: diameter, height: diameter)
+        }
+
+        static func noteSymbol(_ state: String?) -> (name: String, color: Color)? {
+            switch state {
+            case "needs-you": return ("questionmark.circle.fill", amber)
+            case "blocked": return ("exclamationmark.circle.fill", amber)
+            case "done": return ("checkmark.circle.fill", done)
+            case "waiting": return ("clock", Color.secondary)
+            default: return nil
+            }
+        }
+    }
+
+    /// A note's `2/3`.
+    struct ProgressChip: View {
+        let text: String
+        let metrics: VerticalTabsMetrics
+
+        var body: some View {
+            Text(text)
+                .font(.system(size: metrics.chipSize, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 0.5)
+                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                .fixedSize()
+        }
+    }
+
+    /// `⚙N` active child jobs; amber while any is blocked.
+    struct JobsPill: View {
+        let count: Int
+        let blocked: Bool
+        let metrics: VerticalTabsMetrics
+
+        var body: some View {
+            Text("⚙\(count)")
+                .font(.system(size: metrics.chipSize, weight: blocked ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundStyle(blocked ? AnyShapeStyle(amber) : AnyShapeStyle(.secondary))
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 0.5)
+                .background(Capsule().fill(blocked ? amber.opacity(0.16) : Color.primary.opacity(0.09)))
+                .fixedSize()
         }
     }
 

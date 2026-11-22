@@ -276,10 +276,11 @@ struct VerticalTabsModelTests {
     @Test func settingsDefaults() {
         withFreshDefaults { defaults in
             let settings = VerticalTabsSettings(defaults: defaults)
-            #expect(settings.density == .compact)
+            #expect(settings.rowStyle == .twoLine)
+            #expect(settings.rowStyleOverride == nil)
             #expect(settings.textSize == .medium)
-            #expect(settings.fontSize == 14)
-            #expect(settings.secondaryFontSize == 10.5)
+            #expect(settings.fontSize == 13)
+            #expect(settings.secondaryFontSize == 11)
             #expect(settings.config == .init())
             #expect(settings.showFolders)
             #expect(settings.showIdleTime)
@@ -300,7 +301,9 @@ struct VerticalTabsModelTests {
     }
 
     @Test func textSizePoints() {
-        #expect(VerticalTabsSettings.TextSize.allCases.map(\.pointSize) == [12, 14, 16])
+        let sizes = VerticalTabsSettings.TextSize.allCases
+        #expect(sizes.map { $0.pointSize(for: .compact) } == [12, 14, 16])
+        #expect(sizes.map { $0.pointSize(for: .twoLine) } == [12, 13, 15])
     }
 
     @Test func metricsScaleWithFontSize() {
@@ -350,6 +353,7 @@ struct VerticalTabsModelTests {
     @Test func configFontSizePrecedence() {
         withFreshDefaults { defaults in
             let settings = VerticalTabsSettings(defaults: defaults)
+            settings.rowStyle = .compact
             settings.textSize = .large
 
             // Setting the key takes over from the menu.
@@ -418,6 +422,7 @@ struct VerticalTabsModelTests {
     @Test func reloadPicksUpTextSizeOverride() {
         withFreshDefaults { defaults in
             let running = VerticalTabsSettings(defaults: defaults)
+            running.rowStyle = .compact
             running.applyConfig(.init(fontSize: 13))
             #expect(running.textSizeChoice == nil)
 
@@ -440,6 +445,8 @@ struct VerticalTabsModelTests {
         withFreshDefaults { defaults in
             let settings = VerticalTabsSettings(defaults: defaults)
             settings.textSize = .small
+            #expect(settings.secondaryFontSize == 10)
+            settings.rowStyle = .compact
             #expect(settings.secondaryFontSize == 9)
             settings.applyConfig(.init(fontSize: 20, secondaryFontSize: 10))
             #expect(settings.fontSize == 20)
@@ -454,7 +461,7 @@ struct VerticalTabsModelTests {
         withFreshDefaults { defaults in
             let settings = VerticalTabsSettings(defaults: defaults)
             settings.textSize = .large
-            settings.density = .tall
+            settings.rowStyle = .compact
             settings.showFolders = false
             settings.showIdleTime = false
             settings.showShortcuts = false
@@ -463,7 +470,7 @@ struct VerticalTabsModelTests {
 
             let reloaded = VerticalTabsSettings(defaults: defaults)
             #expect(reloaded.textSize == .large)
-            #expect(reloaded.density == .tall)
+            #expect(reloaded.rowStyle == .compact)
             #expect(!reloaded.showFolders)
             #expect(!reloaded.showIdleTime)
             #expect(!reloaded.showShortcuts)
@@ -486,7 +493,8 @@ struct VerticalTabsModelTests {
             // Another process (ghostty-test-mirror) writes our prefs.
             defaults.set(true, forKey: "VerticalTabsEnabled")
             defaults.set(300.0, forKey: "VerticalTabsWidth")
-            defaults.set("tall", forKey: "VerticalTabsDensity")
+            defaults.set("compact", forKey: "VerticalTabsRowStyle")
+            defaults.set("two-line", forKey: "VerticalTabsRowStyleOverridesConfig")
             defaults.set("large", forKey: "VerticalTabsTextSize")
             defaults.set(false, forKey: "VerticalTabsShowFolders")
             defaults.set(false, forKey: "VerticalTabsShowRecents")
@@ -495,7 +503,7 @@ struct VerticalTabsModelTests {
             settings.reloadFromDefaults()
             #expect(settings.enabled)
             #expect(settings.width == 300)
-            #expect(settings.density == .tall)
+            #expect(settings.rowStyle == .compact)
             #expect(settings.textSize == .large)
             #expect(!settings.showFolders)
             #expect(settings.showIdleTime)
@@ -509,6 +517,107 @@ struct VerticalTabsModelTests {
             settings.width = 200
             #expect(defaults.double(forKey: "VerticalTabsWidth") == 200)
         }
+    }
+
+    @Test func rowStyleFollowsConfigUntilTheMenuOverridesIt() {
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.applyConfig(.init(rowStyle: .compact))
+            #expect(settings.rowStyle == .compact)
+            #expect(settings.fontSize == 14)
+            #expect(settings.secondaryFontSize == 10.5)
+
+            // A config edit reloads live.
+            settings.applyConfig(.init(rowStyle: .twoLine))
+            #expect(settings.rowStyle == .twoLine)
+            #expect(settings.fontSize == 13)
+
+            // The menu overrides it; an unrelated reload keeps the pick.
+            settings.rowStyle = .compact
+            #expect(settings.rowStyleOverride == .compact)
+            settings.applyConfig(.init(recentsLimit: 2, rowStyle: .twoLine))
+            #expect(settings.rowStyle == .compact)
+
+            // It survives a restart over the same configured style...
+            let restarted = VerticalTabsSettings(defaults: defaults)
+            restarted.applyConfig(.init(rowStyle: .twoLine))
+            #expect(restarted.rowStyle == .compact)
+
+            // ...until the configured style changes, which takes over for good.
+            settings.applyConfig(.init(rowStyle: .compact))
+            #expect(settings.rowStyleOverride == nil)
+            settings.applyConfig(.init(rowStyle: .twoLine))
+            #expect(settings.rowStyle == .twoLine)
+            #expect(defaults.string(forKey: "VerticalTabsRowStyle") == nil)
+
+            // Picking the configured style is no override at all.
+            settings.rowStyle = .compact
+            settings.rowStyle = .twoLine
+            #expect(settings.rowStyleOverride == nil)
+            #expect(defaults.string(forKey: "VerticalTabsRowStyleOverridesConfig") == nil)
+        }
+    }
+
+    @Test func rowStyleOverrideFromAnotherConfigIsDroppedAtLaunch() {
+        withFreshDefaults { defaults in
+            let first = VerticalTabsSettings(defaults: defaults)
+            first.applyConfig(.init(rowStyle: .compact))
+            first.rowStyle = .twoLine
+
+            // Next launch's config says two-line: the old pick is moot.
+            let second = VerticalTabsSettings(defaults: defaults)
+            second.applyConfig(.init(rowStyle: .twoLine))
+            second.applyConfig(.init(rowStyle: .compact))
+            #expect(second.rowStyle == .compact)
+            #expect(second.rowStyleOverride == nil)
+        }
+    }
+
+    @Test func retiredDensityKeyIsRemoved() {
+        withFreshDefaults { defaults in
+            defaults.set("tall", forKey: "VerticalTabsDensity")
+            let settings = VerticalTabsSettings(defaults: defaults)
+            #expect(settings.rowStyle == .twoLine)
+            #expect(defaults.object(forKey: "VerticalTabsDensity") == nil)
+        }
+    }
+
+    @Test func reloadPicksUpRowStyleOverride() {
+        withFreshDefaults { defaults in
+            let running = VerticalTabsSettings(defaults: defaults)
+            let other = VerticalTabsSettings(defaults: defaults)
+            other.rowStyle = .compact
+            running.reloadFromDefaults()
+            #expect(running.rowStyle == .compact)
+            other.rowStyle = .twoLine
+            running.reloadFromDefaults()
+            #expect(running.rowStyle == .twoLine)
+        }
+    }
+
+    @Test func twoLineMetrics() {
+        let medium = VerticalTabsMetrics(fontSize: 13, secondarySize: 11)
+        #expect(medium.railWidth == 14)
+        #expect(medium.railSpacing == 5)
+        #expect(medium.rowPadding == 7)
+        #expect(medium.twoLineVerticalPadding == 5)
+        #expect(medium.lineSpacing == 2)
+        #expect(medium.cornerRadius == 6)
+        #expect(medium.chipSize == 10)
+        #expect(medium.projectIconSize == 13)
+        #expect(medium.titleFloor == 91)
+        #expect(medium.noteFloor == 66)
+        let large = VerticalTabsMetrics(fontSize: 15, secondarySize: 13)
+        #expect(large.railWidth == 16)
+        #expect(large.projectIconSize == 15)
+    }
+
+    @Test func abbreviatedPaths() {
+        #expect(VerticalTabs.abbreviatedPath("/Users/p/src/PopLab/", home: "/Users/p") == "~/src/PopLab")
+        #expect(VerticalTabs.abbreviatedPath("/Users/p", home: "/Users/p") == "~")
+        #expect(VerticalTabs.abbreviatedPath("/Users/pp/x", home: "/Users/p") == "/Users/pp/x")
+        #expect(VerticalTabs.abbreviatedPath("file:///tmp/x", home: "/Users/p") == "/tmp/x")
+        #expect(VerticalTabs.abbreviatedPath(nil) == nil)
     }
 
     @Test func folderNames() {

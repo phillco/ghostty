@@ -49,9 +49,9 @@ struct VerticalTabsSidebar: View {
 
     private var viewOptions: some View {
         Menu {
-            Picker("Row Height", selection: $settings.density) {
-                Text("Compact").tag(VerticalTabsSettings.Density.compact)
-                Text("Tall").tag(VerticalTabsSettings.Density.tall)
+            Picker("Row Style", selection: $settings.rowStyle) {
+                Text("Two-Line").tag(VerticalTabsSettings.RowStyle.twoLine)
+                Text("Compact").tag(VerticalTabsSettings.RowStyle.compact)
             }
             .pickerStyle(.inline)
 
@@ -162,7 +162,7 @@ struct VerticalTabsSidebar: View {
 
     private var rowStyle: VerticalTabRowStyle {
         VerticalTabRowStyle(
-            density: settings.density,
+            rowStyle: settings.rowStyle,
             metrics: metrics,
             pillMaxChars: settings.config.pillMaxChars,
             pillMaxWidth: settings.width * 0.4,
@@ -278,6 +278,24 @@ struct VerticalTabsMetrics: Equatable {
     var titleMinWidth: CGFloat { (fontSize * 2.5).rounded() }
     var pillHorizontalPadding: CGFloat { (secondarySize * 0.48).rounded() }
     var pillVerticalPadding: CGFloat { max(1, (secondarySize * 0.14).rounded()) }
+
+    // Two-line rows.
+
+    /// The leading column both lines share: the platform glyph above, the
+    /// project icon or status mark below, so the title and line 2 align.
+    var railWidth: CGFloat { (fontSize * 1.08).rounded() }
+    var railSpacing: CGFloat { max(3, (fontSize * 0.38).rounded()) }
+    var twoLineVerticalPadding: CGFloat { max(2, (fontSize * 0.38).rounded()) }
+    var lineSpacing: CGFloat { max(1, (fontSize * 0.15).rounded()) }
+    /// `2/3`, `⚙2`, `⌘1`.
+    var chipSize: CGFloat { max(9, secondarySize - 1) }
+    var projectIconSize: CGFloat { min(railWidth, (secondarySize + 2).rounded()) }
+    /// Below this the title gives up the resting `⌘N` (about seven characters).
+    var titleFloor: CGFloat { (fontSize * 7).rounded() }
+    /// Line 2's note keeps this much before the folder and progress make room.
+    var noteFloor: CGFloat { (secondarySize * 6).rounded() }
+    /// The most a line-2 folder label takes.
+    var folderMaxWidth: CGFloat { (secondarySize * 7).rounded() }
     /// A section header's own padding; with the neighboring rows' half gaps the
     /// header sits ~0.55em below the previous section and ~0.2em above its rows.
     var headerTop: CGFloat { max(2, (fontSize * 0.55).rounded() - rowGap / 2) }
@@ -286,7 +304,7 @@ struct VerticalTabsMetrics: Equatable {
 
 /// How rows draw, from the View Options menu.
 private struct VerticalTabRowStyle: Equatable {
-    let density: VerticalTabsSettings.Density
+    let rowStyle: VerticalTabsSettings.RowStyle
     let metrics: VerticalTabsMetrics
     var fontSize: CGFloat { metrics.fontSize }
     var secondarySize: CGFloat { metrics.secondarySize }
@@ -316,16 +334,19 @@ private struct VerticalTabRowView: View {
 
     var body: some View {
         Group {
-            switch style.density {
+            switch style.rowStyle {
             case .compact: compact
-            case .tall: tall
+            case .twoLine: twoLine
             }
         }
         .padding(.horizontal, style.metrics.rowPadding)
-        .frame(maxWidth: .infinity, minHeight: style.metrics.minRowHeight, alignment: .leading)
-        // Status lives in the leading padding, like Mail's unread dot, so
-        // titles stay aligned and narrow rows lose nothing to it.
-        .overlay(alignment: .leading) { statusDot }
+        .frame(
+            maxWidth: .infinity, minHeight: style.rowStyle == .compact ? style.metrics.minRowHeight : nil,
+            alignment: .leading)
+        // Compact rows keep status in the leading padding, like Mail's unread
+        // dot, so titles stay aligned and narrow rows lose nothing to it.
+        // Two-line rows put it on line 2.
+        .overlay(alignment: .leading) { if style.rowStyle == .compact { statusDot } }
         // Unread/activity: a bar in the gutter left of the row, independent of the dot.
         .overlay(alignment: .leading) { edgeBar }
         .background(
@@ -357,6 +378,10 @@ private struct VerticalTabRowView: View {
     private var tooltip: String {
         let main = row.folder.map { "\(row.title) — \($0)" } ?? row.title
         var lines = [age.map { "\(main) · \($0)" } ?? main]
+        if let path = row.path {
+            let project = row.projectIcon.map { " (\($0.project))" } ?? ""
+            lines.append(path + project)
+        }
         if let status = VerticalTabsAgentBadges.statusText(row) { lines.append(status) }
         if let edge = VerticalTabsAgentBadges.edgeText(shownEdge) { lines.append(edge) }
         return (lines + row.details).joined(separator: "\n")
@@ -434,31 +459,248 @@ private struct VerticalTabRowView: View {
         }
     }
 
-    private var tall: some View {
-        HStack(alignment: .center, spacing: style.metrics.itemSpacing) {
-            if style.showIcons { glyph }
-            VStack(alignment: .leading, spacing: 2) {
-                title(minWidth: 0)
-                if folder != nil || row.bell || age != nil || hasBadge {
-                    HStack(spacing: style.metrics.itemSpacing) {
-                        if let folder { FolderPill(folder: folder, style: style) }
-                        if hasBadge {
-                            // Glyph only when a narrow row can't fit the rest.
-                            ViewThatFits(in: .horizontal) {
-                                VerticalTabsAgentBadges.BadgeView(badge: row.badge, detail: .full, metrics: style.metrics)
-                                VerticalTabsAgentBadges.BadgeView(badge: row.badge, detail: .glyph, metrics: style.metrics)
-                            }
-                        }
-                        if row.bell { bell }
-                        if let age { ageText(age) }
-                    }
+    // MARK: Two-line
+
+    /// Line 1 is the platform and the whole title; line 2 the live status,
+    /// note, project and age. Both start in a shared rail, so the title and
+    /// line 2's text align.
+    private var twoLine: some View {
+        VStack(alignment: .leading, spacing: style.metrics.lineSpacing) {
+            lineOne
+            lineTwo
+        }
+        .padding(.vertical, style.metrics.twoLineVerticalPadding)
+    }
+
+    /// Holds its width even when empty: an empty view's frame would vanish
+    /// from the stack and pull line 2's text left.
+    private func rail<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Color.clear
+            .frame(width: style.metrics.railWidth, height: 1)
+            .overlay { content() }
+    }
+
+    @ViewBuilder
+    private var lineOne: some View {
+        if store.renamingID == row.id {
+            // One editor: a `ViewThatFits` would hold two and reset the draft.
+            HStack(spacing: style.metrics.railSpacing) {
+                rail { if style.showIcons { platformMark } }
+                title(minWidth: 0).layoutPriority(1)
+            }
+        } else {
+            // The resting `⌘N` goes once the title would drop under `titleFloor`.
+            ViewThatFits(in: .horizontal) {
+                lineOneRow(shortcut: true, measured: style.metrics.titleFloor)
+                lineOneRow(shortcut: false, measured: 0)
+            }
+        }
+    }
+
+    private func lineOneRow(shortcut showShortcut: Bool, measured: CGFloat) -> some View {
+        // A reserved `⌘N` slot swaps for the close button in place; without
+        // one, the close button overlays the title's faded end.
+        let reserved = showShortcut && shortcutNumber != nil
+        let overlayClose = hovering && !reserved
+        return HStack(spacing: style.metrics.railSpacing) {
+            rail { if style.showIcons { platformMark } }
+            title(minWidth: 0, measuredWidth: measured)
+            Spacer(minLength: style.metrics.spacerMin)
+            if reserved {
+                ZStack(alignment: .trailing) {
+                    shortcut.opacity(hovering ? 0 : 1)
+                    closeButton.opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
+                }
+            }
+        }
+        .mask(alignment: .trailing) {
+            if overlayClose {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: closeWidth)
+                    Color.clear.frame(width: closeWidth * 0.6)
+                }
+            } else {
+                Rectangle()
+            }
+        }
+        .overlay(alignment: .trailing) { if overlayClose { closeButton } }
+    }
+
+    /// The platform glyph: never replaced by status, which line 2 shows.
+    private var platformMark: some View {
+        Group {
+            switch row.platform {
+            case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
+            case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
+            case .terminal:
+                Text(">_")
+                    .font(.system(size: style.secondarySize - 1, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.secondary.opacity(0.75))
+            }
+        }
+        .font(.system(size: style.secondarySize, weight: .medium))
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    private var projectIcon: VerticalTabs.ProjectIcon? { style.showIcons ? row.projectIcon : nil }
+
+    private var lineTwo: some View {
+        HStack(spacing: style.metrics.railSpacing) {
+            rail {
+                if let projectIcon {
+                    VerticalTabsProjectIconView(icon: projectIcon, metrics: style.metrics)
+                } else if let status = row.status {
+                    statusMark(status)
+                } else if row.bell {
+                    bell
+                }
+            }
+            if let status = row.status {
+                agentLineTwo(status)
+            } else {
+                shellLineTwo
+            }
+        }
+        .font(.system(size: style.secondarySize))
+        .lineLimit(1)
+    }
+
+    private func statusMark(_ status: VerticalTabs.Agent.Display) -> some View {
+        VerticalTabsAgentBadges.LineStatusMark(
+            status: status, awaitingKind: row.awaitingKind, badge: row.badge, metrics: style.metrics)
+    }
+
+    /// `[folder or ~]  …  [bell] [age]`. A project icon in the rail already
+    /// names the project, so the folder goes quiet.
+    private var shellLineTwo: some View {
+        HStack(spacing: style.metrics.itemSpacing) {
+            if let folder {
+                if projectIcon == nil {
+                    folderLabel(folder)
+                } else {
+                    Text(folder).foregroundStyle(.secondary).truncationMode(.middle)
                 }
             }
             Spacer(minLength: style.metrics.spacerMin)
-            closeOrShortcut
+            if row.bell, projectIcon != nil { bell }
+            if let age { lineAge(age, active: false) }
         }
-        .padding(.vertical, 2)
     }
+
+    /// What line 2 of an agent row may hide, most expendable first.
+    private struct LineTwoParts {
+        var folder = true
+        var progress = true
+        var word = true
+        var age = true
+    }
+
+    /// Drops the folder (on rows with a note or request), then the progress,
+    /// then the `Working`/`Idle` word, so the note keeps `noteFloor`; the
+    /// last fallback lets everything shrink. `⚙N` stays, and the tooltip
+    /// keeps whatever goes.
+    private func agentLineTwo(_ status: VerticalTabs.Agent.Display) -> some View {
+        let primary = primaryText(status)
+        let hasFolder = folder != nil && projectIcon == nil
+        let hasProgress = row.badge.progress != nil
+        return ViewThatFits(in: .horizontal) {
+            agentLine(status, primary: primary, parts: .init(), measured: style.metrics.noteFloor)
+            if hasFolder, primary != nil {
+                agentLine(status, primary: primary, parts: .init(folder: false), measured: style.metrics.noteFloor)
+            }
+            if hasProgress {
+                agentLine(status, primary: primary, parts: .init(folder: primary == nil, progress: false),
+                          measured: style.metrics.noteFloor)
+            }
+            if primary == nil {
+                agentLine(status, primary: nil, parts: .init(progress: false, word: false), measured: 0)
+            }
+            agentLine(status, primary: primary, parts: .init(folder: false, progress: false, word: primary != nil),
+                      measured: 0)
+            agentLine(status, primary: primary, parts: .init(folder: false, progress: false, word: primary != nil,
+                                                             age: false), measured: 0)
+        }
+    }
+
+    /// The awaiting request, else the note, else nil (line 2 then says
+    /// `Working` or `Idle`).
+    private func primaryText(_ status: VerticalTabs.Agent.Display) -> Text? {
+        let detail = status == .awaiting
+            ? VerticalTabsAgentBadges.awaitingDetail(kind: row.awaitingKind, noteText: row.badge.noteText)
+            : row.badge.noteText
+        if status == .awaiting {
+            let lead = Text("Waiting").fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.amber)
+            guard let detail else { return lead }
+            return lead + Text(" · ").foregroundColor(Color.secondary) + Text(detail).foregroundColor(noteColor)
+        }
+        return detail.map { Text($0).foregroundColor(noteColor) }
+    }
+
+    private var noteColor: Color {
+        switch row.badge.noteState {
+        case "done", "waiting": return Color.secondary
+        default: return Color.primary.opacity(0.82)
+        }
+    }
+
+    private func agentLine(
+        _ status: VerticalTabs.Agent.Display, primary: Text?, parts: LineTwoParts, measured: CGFloat
+    ) -> some View {
+        let folder = parts.folder && projectIcon == nil ? self.folder : nil
+        return HStack(spacing: style.metrics.itemSpacing) {
+            // With a project icon in the rail, the status mark leads the text.
+            if projectIcon != nil { statusMark(status) }
+            if let primary {
+                primary
+                    .truncationMode(.tail)
+                    .frame(minWidth: 0, idealWidth: measured, alignment: .leading)
+                    .layoutPriority(2)
+            } else if parts.word {
+                Text(status >= .working ? "Working" : "Idle")
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            if parts.progress, let progress = row.badge.progress {
+                VerticalTabsAgentBadges.ProgressChip(text: progress, metrics: style.metrics)
+            }
+            if let folder {
+                if primary != nil || parts.word {
+                    Text("·").foregroundStyle(.tertiary)
+                }
+                VerticalTabsWidthLimit(max: style.metrics.folderMaxWidth) { folderLabel(folder) }
+                    .layoutPriority(1)
+            }
+            Spacer(minLength: style.metrics.spacerMin)
+            if row.badge.jobs > 0 {
+                VerticalTabsAgentBadges.JobsPill(
+                    count: row.badge.jobs, blocked: row.badge.hasBlockedJob, metrics: style.metrics)
+            }
+            if parts.age, let age { lineAge(age, active: status >= .working) }
+        }
+    }
+
+    /// Plain tinted text, no pill: line 2 has chips enough.
+    private func folderLabel(_ folder: String) -> some View {
+        let hue = VerticalTabs.hue(for: folder)
+        return Text(folder)
+            .fontWeight(.medium)
+            .foregroundStyle(Color(hue: hue, saturation: 0.42, brightness: 0.92).opacity(0.85))
+            .truncationMode(.middle)
+    }
+
+    /// A running turn's elapsed time reads louder than an idle age.
+    private func lineAge(_ age: String, active: Bool) -> some View {
+        Text(age)
+            .font(.system(size: style.secondarySize - 0.5))
+            .monospacedDigit()
+            .foregroundStyle(active ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+            .fixedSize()
+    }
+
+    private var closeWidth: CGFloat { max(16, style.secondarySize + 5) }
 
     @ViewBuilder
     /// - Parameter measuredWidth: the ideal width `ViewThatFits` measures; nil for the text's own.
@@ -479,11 +721,24 @@ private struct VerticalTabRowView: View {
                 }
         } else {
             Text(row.title)
-                .font(.system(size: style.fontSize, weight: row.isSelected ? .semibold : .regular))
+                .font(.system(size: style.fontSize, weight: titleWeight))
+                .foregroundStyle(Color.primary.opacity(titleOpacity))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(minWidth: minWidth, idealWidth: measuredWidth, alignment: .leading)
         }
+    }
+
+    /// Two-line rows bold an unread title too, and dim a read one slightly.
+    private var titleWeight: Font.Weight {
+        switch style.rowStyle {
+        case .compact: return row.isSelected ? .semibold : .regular
+        case .twoLine: return row.isSelected || row.edge == .unread ? .semibold : .medium
+        }
+    }
+
+    private var titleOpacity: Double {
+        style.rowStyle == .twoLine && !row.isSelected && row.edge != .unread ? 0.88 : 1
     }
 
     private func finishRename(commit: Bool) {
@@ -521,7 +776,9 @@ private struct VerticalTabRowView: View {
     @ViewBuilder
     private var edgeBar: some View {
         if let edge = shownEdge {
-            VerticalTabsAgentBadges.EdgeBar(edge: edge, metrics: style.metrics)
+            VerticalTabsAgentBadges.EdgeBar(
+                edge: edge, metrics: style.metrics,
+                inset: style.rowStyle == .twoLine ? style.metrics.twoLineVerticalPadding : nil)
                 .allowsHitTesting(false)
         }
     }
@@ -560,15 +817,10 @@ private struct VerticalTabRowView: View {
     }
 
     @ViewBuilder
-    private var closeOrShortcut: some View {
-        if hovering { closeButton } else { shortcut }
-    }
-
-    @ViewBuilder
     private var shortcut: some View {
         if let n = shortcutNumber {
             Text("⌘\(n)")
-                .font(.system(size: style.secondarySize))
+                .font(.system(size: style.rowStyle == .twoLine ? style.metrics.chipSize : style.secondarySize))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
                 .fixedSize()
@@ -579,7 +831,7 @@ private struct VerticalTabRowView: View {
         Button { store.host?.close(row.id) } label: {
             Image(systemName: "xmark")
                 .font(.system(size: style.secondarySize - 1, weight: .semibold))
-                .frame(width: max(16, style.secondarySize + 5), height: max(14, style.secondarySize + 3))
+                .frame(width: closeWidth, height: max(14, style.secondarySize + 3))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)

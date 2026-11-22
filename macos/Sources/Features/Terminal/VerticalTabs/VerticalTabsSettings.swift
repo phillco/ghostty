@@ -5,9 +5,12 @@ import Combine
 final class VerticalTabsSettings: ObservableObject {
     static let shared = VerticalTabsSettings()
 
-    enum Density: String, CaseIterable {
+    /// `vertical-tabs-row-style`: how rows lay out.
+    enum RowStyle: String, CaseIterable {
+        /// Title, then a line of status, note, project and age.
+        case twoLine = "two-line"
+        /// One line: title, folder pill, badges, age.
         case compact
-        case tall
     }
 
     enum TextSize: String, CaseIterable {
@@ -16,11 +19,14 @@ final class VerticalTabsSettings: ObservableObject {
         case large
 
         /// Title point size; secondary text and icons scale from it.
-        var pointSize: CGFloat {
-            switch self {
-            case .small: return 12
-            case .medium: return 14
-            case .large: return 16
+        /// Two-line rows run a touch smaller, so the second line stays calm.
+        func pointSize(for style: RowStyle) -> CGFloat {
+            switch (self, style) {
+            case (.small, _): return 12
+            case (.medium, .twoLine): return 13
+            case (.medium, .compact): return 14
+            case (.large, .twoLine): return 15
+            case (.large, .compact): return 16
             }
         }
     }
@@ -37,6 +43,7 @@ final class VerticalTabsSettings: ObservableObject {
         var pillMaxChars = 12
         /// Draw the dim new-activity edge bar (the unread bar always draws).
         var activityIndicator = true
+        var rowStyle: RowStyle = .twoLine
     }
 
     static let defaultWidth: CGFloat = 240
@@ -48,7 +55,11 @@ final class VerticalTabsSettings: ObservableObject {
     private enum Key {
         static let enabled = "VerticalTabsEnabled"
         static let width = "VerticalTabsWidth"
+        /// Retired with the two-line rows; removed at launch.
         static let density = "VerticalTabsDensity"
+        /// The View Options menu's row style, and the configured style it overrides.
+        static let rowStyle = "VerticalTabsRowStyle"
+        static let rowStyleOverrides = "VerticalTabsRowStyleOverridesConfig"
         static let textSize = "VerticalTabsTextSize"
         /// The configured font size a menu preset overrides, so it survives restarts.
         static let textSizeOverrides = "VerticalTabsTextSizeOverridesConfig"
@@ -78,9 +89,8 @@ final class VerticalTabsSettings: ObservableObject {
         didSet { save(Double(width), Key.width) }
     }
 
-    @Published var density: Density {
-        didSet { save(density.rawValue, Key.density) }
-    }
+    /// The menu's row style while it overrides `config.rowStyle`; see `rowStyle`.
+    @Published private(set) var rowStyleOverride: RowStyle?
 
     @Published var textSize: TextSize {
         didSet { save(textSize.rawValue, Key.textSize) }
@@ -101,7 +111,9 @@ final class VerticalTabsSettings: ObservableObject {
         if values.fontSize == nil { defaults.removeObject(forKey: Key.textSizeOverrides) }
         guard values != config else { return }
         let fontChanged = values.fontSize != config.fontSize
+        let styleChanged = values.rowStyle != config.rowStyle
         config = values
+        if styleChanged { loadRowStyleOverride() }
         guard fontChanged else { return }
         let overridden = defaults.object(forKey: Key.textSizeOverrides) as? Double
         useConfigFontSize = values.fontSize.map { Double($0) != overridden } ?? false
@@ -122,12 +134,50 @@ final class VerticalTabsSettings: ObservableObject {
         }
     }
 
+    /// The row style in effect: the menu's pick while it overrides the
+    /// configured style it was picked over, else `vertical-tabs-row-style`.
+    var rowStyle: RowStyle {
+        get { rowStyleOverride ?? config.rowStyle }
+        set {
+            if newValue == config.rowStyle {
+                rowStyleOverride = nil
+                defaults.removeObject(forKey: Key.rowStyle)
+                defaults.removeObject(forKey: Key.rowStyleOverrides)
+            } else {
+                rowStyleOverride = newValue
+                defaults.set(newValue.rawValue, forKey: Key.rowStyle)
+                defaults.set(config.rowStyle.rawValue, forKey: Key.rowStyleOverrides)
+            }
+        }
+    }
+
+    /// The stored menu pick, if it was made over the configured style now in
+    /// effect. A pick over another configured style is dropped: the config
+    /// changed since, and a config change takes over.
+    private func loadRowStyleOverride() {
+        let stored = defaults.string(forKey: Key.rowStyle).flatMap(RowStyle.init(rawValue:))
+        let against = defaults.string(forKey: Key.rowStyleOverrides).flatMap(RowStyle.init(rawValue:))
+        var override: RowStyle?
+        if let stored, against == config.rowStyle, stored != config.rowStyle {
+            override = stored
+        } else if stored != nil || against != nil {
+            defaults.removeObject(forKey: Key.rowStyle)
+            defaults.removeObject(forKey: Key.rowStyleOverrides)
+        }
+        if rowStyleOverride != override { rowStyleOverride = override }
+    }
+
     var fontSize: CGFloat {
-        useConfigFontSize ? config.fontSize ?? textSize.pointSize : textSize.pointSize
+        let preset = textSize.pointSize(for: rowStyle)
+        return useConfigFontSize ? config.fontSize ?? preset : preset
     }
 
     var secondaryFontSize: CGFloat {
-        config.secondaryFontSize ?? max(9, fontSize - 3.5)
+        if let size = config.secondaryFontSize { return size }
+        switch rowStyle {
+        case .twoLine: return max(10, fontSize - 2)
+        case .compact: return max(9, fontSize - 3.5)
+        }
     }
 
     /// `14pt`, `14.5pt`.
@@ -178,7 +228,6 @@ final class VerticalTabsSettings: ObservableObject {
         let stored = Stored(defaults: defaults)
         enabled = stored.enabled
         width = stored.width
-        density = stored.density
         textSize = stored.textSize
         showFolders = stored.showFolders
         showIdleTime = stored.showIdleTime
@@ -189,6 +238,8 @@ final class VerticalTabsSettings: ObservableObject {
         pins = stored.pins
         pinsSeen = stored.pinsSeen
         stored.pruneExpiredPins(in: defaults)
+        defaults.removeObject(forKey: Key.density)
+        loadRowStyleOverride()
     }
 
     /// Re-reads every preference another process (`ghostty-test-mirror`) may
@@ -199,7 +250,7 @@ final class VerticalTabsSettings: ObservableObject {
         defer { isLoading = false }
         if enabled != stored.enabled { enabled = stored.enabled }
         if width != stored.width { width = stored.width }
-        if density != stored.density { density = stored.density }
+        loadRowStyleOverride()
         if textSize != stored.textSize { textSize = stored.textSize }
         if let size = config.fontSize {
             let useConfig = Double(size) != defaults.object(forKey: Key.textSizeOverrides) as? Double
@@ -220,7 +271,6 @@ final class VerticalTabsSettings: ObservableObject {
     private struct Stored {
         let enabled: Bool
         let width: CGFloat
-        let density: Density
         let textSize: TextSize
         let showFolders: Bool
         let showIdleTime: Bool
@@ -237,7 +287,6 @@ final class VerticalTabsSettings: ObservableObject {
             enabled = defaults.bool(forKey: Key.enabled)
             let storedWidth = defaults.double(forKey: Key.width)
             width = storedWidth > 0 ? VerticalTabsSettings.clamp(CGFloat(storedWidth)) : VerticalTabsSettings.defaultWidth
-            density = defaults.string(forKey: Key.density).flatMap(Density.init(rawValue:)) ?? .compact
             textSize = defaults.string(forKey: Key.textSize).flatMap(TextSize.init(rawValue:)) ?? .medium
             showFolders = defaults.object(forKey: Key.showFolders) as? Bool ?? true
             showIdleTime = defaults.object(forKey: Key.showIdleTime) as? Bool ?? true
@@ -284,6 +333,7 @@ extension VerticalTabsSettings.ConfigValues {
             recentsLimit: config.verticalTabsRecentsLimit,
             recentsDwell: config.verticalTabsRecentsDwell,
             pillMaxChars: config.verticalTabsPillMaxChars,
-            activityIndicator: config.verticalTabsActivityIndicator)
+            activityIndicator: config.verticalTabsActivityIndicator,
+            rowStyle: config.verticalTabsRowStyle)
     }
 }

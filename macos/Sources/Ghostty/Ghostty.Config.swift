@@ -172,6 +172,16 @@ extension Ghostty {
             Int(uint("vertical-tabs-pill-max-chars") ?? 12)
         }
 
+        /// `vertical-tabs-row-style`; `two-line` when unset or unknown.
+        var verticalTabsRowStyle: VerticalTabsSettings.RowStyle {
+            guard let config = self.config else { return .twoLine }
+            var v: UnsafePointer<Int8>?
+            let key = "vertical-tabs-row-style"
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))),
+                  let ptr = v else { return .twoLine }
+            return VerticalTabsSettings.RowStyle(rawValue: String(cString: ptr)) ?? .twoLine
+        }
+
         var verticalTabsActivityIndicator: Bool {
             guard let config = self.config else { return true }
             var v = true

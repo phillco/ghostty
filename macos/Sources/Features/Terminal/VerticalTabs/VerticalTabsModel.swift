@@ -109,6 +109,17 @@ enum VerticalTabs {
         return name.isEmpty ? nil : name
     }
 
+    /// A working directory for display: a plain path with `~` for the home
+    /// directory, no trailing slash.
+    static func abbreviatedPath(_ path: String?, home: String = NSHomeDirectory()) -> String? {
+        guard var path, !path.isEmpty else { return nil }
+        if let url = URL(string: path), url.scheme == "file" { path = url.path }
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
+
     /// A deterministic hue in 0..<1 for a folder name (FNV-1a; Swift's
     /// `hashValue` is randomized per launch).
     static func hue(for folder: String) -> Double {
@@ -154,6 +165,8 @@ enum VerticalTabs {
         var surfaceIDs: [String]
         var title: String
         var folder: String?
+        /// The focused split's working directory, for the tooltip and project icon.
+        var path: String?
         var platform: Platform = .terminal
         var bell: Bool = false
         var isSelected: Bool = false

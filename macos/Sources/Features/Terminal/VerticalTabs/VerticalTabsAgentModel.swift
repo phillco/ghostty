@@ -367,6 +367,13 @@ extension VerticalTabs.Agent {
         var progress: String?
         /// Active child jobs.
         var jobs: Int = 0
+        /// The shown note's text (two-line rows print it), else nil.
+        var noteText: String?
+        /// The shown note's state as agentd sent it: `needs-you`, `blocked`,
+        /// `done`, `waiting`, `active` (or a newer one).
+        var noteState: String?
+        /// Whether any active child job is `blocked`: its `⚙N` turns amber.
+        var hasBlockedJob = false
 
         /// An `active` note draws nothing on its own; the tooltip has its text.
         var isEmpty: Bool { (kind == nil || kind == .active) && icon == nil && progress == nil && jobs == 0 }
@@ -390,6 +397,12 @@ extension VerticalTabs.Agent {
         var details: [String]
         /// The highest-priority split's session.
         var primaryKey: String
+    }
+
+    /// `text` on one line (runs of whitespace and newlines become a space), nil if blank.
+    static func oneLine(_ text: String) -> String? {
+        let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+        return words.isEmpty ? nil : words.joined(separator: " ")
     }
 
     static func date(ms: Int64?) -> Date? {
@@ -467,7 +480,10 @@ extension VerticalTabs.Agent {
                 kind: note.flatMap { badgeKind(noteState: $0.state) },
                 icon: note?.icon,
                 progress: note?.progress,
-                jobs: jobs.count),
+                jobs: jobs.count,
+                noteText: note.flatMap { oneLine($0.text) },
+                noteState: note.flatMap { $0.state.isEmpty ? nil : $0.state },
+                hasBlockedJob: jobs.contains { $0.status == "blocked" }),
             details: details,
             primaryKey: primary.key)
     }
