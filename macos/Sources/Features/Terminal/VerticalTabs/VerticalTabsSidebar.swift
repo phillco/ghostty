@@ -534,6 +534,7 @@ private struct VerticalTabRowView: View {
             switch row.platform {
             case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
             case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
+            case .codex: codexMark
             case .terminal:
                 Text(">_")
                     .font(.system(size: style.secondarySize - 1, weight: .semibold, design: .monospaced))
@@ -543,6 +544,10 @@ private struct VerticalTabRowView: View {
         .font(.system(size: style.secondarySize, weight: .medium))
         .lineLimit(1)
         .fixedSize()
+    }
+
+    private var codexMark: some View {
+        Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.75))
     }
 
     private var projectIcon: VerticalTabs.ProjectIcon? { style.showIcons ? row.projectIcon : nil }
@@ -765,6 +770,7 @@ private struct VerticalTabRowView: View {
             switch row.platform {
             case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
             case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
+            case .codex: codexMark
             case .terminal: Image(systemName: "terminal").foregroundStyle(.secondary)
             }
     }

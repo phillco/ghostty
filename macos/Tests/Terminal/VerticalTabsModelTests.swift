@@ -573,6 +573,24 @@ struct VerticalTabsModelTests {
         }
     }
 
+    /// sc#0a28: the override survives launch, before the config arrives.
+    @Test func rowStyleOverrideSurvivesRestartInBothDirections() {
+        for (configured, picked) in [(VerticalTabsSettings.RowStyle.compact, VerticalTabsSettings.RowStyle.twoLine),
+                                     (.twoLine, .compact)] {
+            withFreshDefaults { defaults in
+                let first = VerticalTabsSettings(defaults: defaults)
+                first.applyConfig(.init(rowStyle: configured))
+                first.rowStyle = picked
+
+                let restarted = VerticalTabsSettings(defaults: defaults)
+                restarted.applyConfig(.init(rowStyle: configured))
+                #expect(restarted.rowStyle == picked)
+                #expect(restarted.rowStyleOverride == picked)
+                #expect(defaults.string(forKey: "VerticalTabsRowStyle") == picked.rawValue)
+            }
+        }
+    }
+
     @Test func retiredDensityKeyIsRemoved() {
         withFreshDefaults { defaults in
             defaults.set("tall", forKey: "VerticalTabsDensity")
@@ -610,6 +628,16 @@ struct VerticalTabsModelTests {
         let large = VerticalTabsMetrics(fontSize: 15, secondarySize: 13)
         #expect(large.railWidth == 16)
         #expect(large.projectIconSize == 15)
+    }
+
+    @Test func platformFromTheMatchedProvider() {
+        #expect(VerticalTabs.platform(.terminal, provider: "codex") == .codex)
+        #expect(VerticalTabs.platform(.terminal, provider: "Claude") == .claude)
+        #expect(VerticalTabs.platform(.terminal, provider: "agy") == .agy)
+        #expect(VerticalTabs.platform(.terminal, provider: "") == .terminal)
+        #expect(VerticalTabs.platform(.terminal, provider: nil) == .terminal)
+        // A title glyph wins.
+        #expect(VerticalTabs.platform(.agy, provider: "codex") == .agy)
     }
 
     @Test func abbreviatedPaths() {

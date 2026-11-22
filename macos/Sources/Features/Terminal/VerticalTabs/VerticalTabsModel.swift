@@ -10,6 +10,7 @@ enum VerticalTabs {
     enum Platform: Equatable {
         case agy      // ✦ and the other `ag` title glyphs
         case claude   // ✳
+        case codex    // no title glyph: known from its agentd session
         case terminal
     }
 
@@ -88,6 +89,19 @@ enum VerticalTabs {
         case nil: return (last ?? .claude, last)
         case .terminal?: return (.terminal, nil)
         case let platform?: return (platform, platform)
+        }
+    }
+
+    /// The platform to show once agentd matched a session to the tab: a
+    /// title without an agent glyph (Codex never sets one) takes the
+    /// session's provider; a glyph wins otherwise.
+    static func platform(_ shown: Platform, provider: String?) -> Platform {
+        guard shown == .terminal else { return shown }
+        switch provider?.lowercased() {
+        case "codex"?: return .codex
+        case "claude"?: return .claude
+        case "agy"?, "antigravity"?: return .agy
+        default: return shown
         }
     }
 

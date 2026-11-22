@@ -397,6 +397,8 @@ extension VerticalTabs.Agent {
         var details: [String]
         /// The highest-priority split's session.
         var primaryKey: String
+        /// Its `provider` (`claude`, `codex`, `agy`), for the platform glyph.
+        var provider: String = ""
     }
 
     /// `text` on one line (runs of whitespace and newlines become a space), nil if blank.
@@ -485,7 +487,8 @@ extension VerticalTabs.Agent {
                 noteState: note.flatMap { $0.state.isEmpty ? nil : $0.state },
                 hasBlockedJob: jobs.contains { $0.status == "blocked" }),
             details: details,
-            primaryKey: primary.key)
+            primaryKey: primary.key,
+            provider: primary.provider)
     }
 
     /// Elapsed time for an active turn: `28s`, `2m`, `1h`, `3d`.

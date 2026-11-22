@@ -220,7 +220,7 @@ final class VerticalTabsGroupHost {
                 title: parsed.text.isEmpty ? window.title : parsed.text,
                 folder: VerticalTabs.folderName(forPath: pwd),
                 path: pwd,
-                platform: platform.shown,
+                platform: VerticalTabs.platform(platform.shown, provider: agent?.provider),
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
                 lastLeft: tracker.lastLeft,

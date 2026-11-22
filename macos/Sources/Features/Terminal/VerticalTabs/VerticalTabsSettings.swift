@@ -109,11 +109,17 @@ final class VerticalTabsSettings: ObservableObject {
     func applyConfig(_ values: ConfigValues) {
         // Also at a launch without one, so a later same-size key isn't overridden.
         if values.fontSize == nil { defaults.removeObject(forKey: Key.textSizeOverrides) }
-        guard values != config else { return }
+        let first = !configApplied
+        configApplied = true
+        guard values != config else {
+            // The real config at last: a stored row style override can be judged.
+            if first { loadRowStyleOverride() }
+            return
+        }
         let fontChanged = values.fontSize != config.fontSize
         let styleChanged = values.rowStyle != config.rowStyle
         config = values
-        if styleChanged { loadRowStyleOverride() }
+        if styleChanged || first { loadRowStyleOverride() }
         guard fontChanged else { return }
         let overridden = defaults.object(forKey: Key.textSizeOverrides) as? Double
         useConfigFontSize = values.fontSize.map { Double($0) != overridden } ?? false
@@ -151,16 +157,19 @@ final class VerticalTabsSettings: ObservableObject {
         }
     }
 
+    /// Whether `applyConfig` has run: until then `config` is a placeholder.
+    private var configApplied = false
+
     /// The stored menu pick, if it was made over the configured style now in
-    /// effect. A pick over another configured style is dropped: the config
-    /// changed since, and a config change takes over.
+    /// effect. Once the real config is known, a pick over another configured
+    /// style is dropped: the config changed since, and a config change takes over.
     private func loadRowStyleOverride() {
         let stored = defaults.string(forKey: Key.rowStyle).flatMap(RowStyle.init(rawValue:))
         let against = defaults.string(forKey: Key.rowStyleOverrides).flatMap(RowStyle.init(rawValue:))
         var override: RowStyle?
         if let stored, against == config.rowStyle, stored != config.rowStyle {
             override = stored
-        } else if stored != nil || against != nil {
+        } else if configApplied, stored != nil || against != nil {
             defaults.removeObject(forKey: Key.rowStyle)
             defaults.removeObject(forKey: Key.rowStyleOverrides)
         }
