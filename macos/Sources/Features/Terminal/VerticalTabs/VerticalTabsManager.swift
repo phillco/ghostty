@@ -394,9 +394,14 @@ final class VerticalTabsManager: NSObject {
             guard let self, let group = window?.tabGroup else { return }
             self.hosts[ObjectIdentifier(group)]?.scheduleRefresh()
         }
-        // Moving focus between splits changes which reply is being read.
-        tracker.focusObservation = window.observe(\.firstResponder, options: []) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.evaluateAck() }
+        // Moving focus between splits changes which reply is being read, and
+        // the row's folder and platform (a renamed tab's title doesn't change).
+        tracker.focusObservation = window.observe(\.firstResponder, options: []) { [weak self, weak window] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.evaluateAck()
+                if let group = window?.tabGroup { self.hosts[ObjectIdentifier(group)]?.scheduleRefresh() }
+            }
         }
         trackers[key] = tracker
         return tracker

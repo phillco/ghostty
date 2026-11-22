@@ -377,6 +377,8 @@ extension VerticalTabs.Agent {
         /// The status split's own note text (an awaiting row's detail must be
         /// about that split's request, not a sibling's note).
         var primaryNoteText: String?
+        /// And its progress, for the awaiting row's chip.
+        var primaryProgress: String?
 
         /// An `active` note draws nothing on its own; the tooltip has its text.
         var isEmpty: Bool { (kind == nil || kind == .active) && icon == nil && progress == nil && jobs == 0 }
@@ -474,6 +476,7 @@ extension VerticalTabs.Agent {
         }
 
         let inactive = [primary.lastPromptMs, primary.lastReplyMs].compactMap { $0 }.max()
+        let primaryNote = primary.note.flatMap { $0.stale == true ? nil : $0 }
         return Summary(
             display: display,
             awaitingKind: primary.awaitingKind,
@@ -487,7 +490,8 @@ extension VerticalTabs.Agent {
                 noteText: note.flatMap { oneLine($0.text) },
                 noteState: note.flatMap { $0.state.isEmpty ? nil : $0.state },
                 hasBlockedJob: jobs.contains { $0.status == "blocked" },
-                primaryNoteText: primary.note.flatMap { $0.stale == true ? nil : oneLine($0.text) }),
+                primaryNoteText: primaryNote.flatMap { oneLine($0.text) },
+                primaryProgress: primaryNote?.progress),
             details: details,
             primaryKey: primary.key)
     }

@@ -612,7 +612,7 @@ private struct VerticalTabRowView: View {
     private func agentLineTwo(_ status: VerticalTabs.Agent.Display) -> some View {
         let primary = primaryText(status)
         let hasFolder = folder != nil && projectIcon == nil
-        let hasProgress = row.badge.progress != nil
+        let hasProgress = progress(status) != nil
         return ViewThatFits(in: .horizontal) {
             agentLine(status, primary: primary, parts: .init(), measured: style.metrics.noteFloor)
             if hasFolder, primary != nil {
@@ -646,6 +646,11 @@ private struct VerticalTabRowView: View {
         return detail.map { Text($0).foregroundColor(noteColor) }
     }
 
+    /// An awaiting row's chip belongs to its request, like its detail.
+    private func progress(_ status: VerticalTabs.Agent.Display) -> String? {
+        status == .awaiting ? row.badge.primaryProgress : row.badge.progress
+    }
+
     private var noteColor: Color {
         switch row.badge.noteState {
         case "done", "waiting": return Color.secondary
@@ -670,7 +675,7 @@ private struct VerticalTabRowView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            if parts.progress, let progress = row.badge.progress {
+            if parts.progress, let progress = progress(status) {
                 VerticalTabsAgentBadges.ProgressChip(text: progress, metrics: style.metrics)
             }
             if let folder {

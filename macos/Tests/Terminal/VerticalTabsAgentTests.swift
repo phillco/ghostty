@@ -222,7 +222,7 @@ struct VerticalTabsAgentTests {
         let summary = try #require(Agent.summary(of: [session("k", .idle, note: note, jobs: jobs)]))
         #expect(summary.badge == .init(
             kind: .attention, progress: "2/3", jobs: 2, noteText: "Pick a plan", noteState: "needs-you",
-            primaryNoteText: "Pick a plan"))
+            primaryNoteText: "Pick a plan", primaryProgress: "2/3"))
         #expect(summary.badge.text == "2/3 ⚙2")
         #expect(summary.details == ["needs-you: Pick a plan (2/3)", "⚙ a — running", "⚙ b [codex] — finishing"])
     }
@@ -285,15 +285,18 @@ struct VerticalTabsAgentTests {
 
     /// An awaiting row's detail is its own split's note, never a sibling's.
     @Test func awaitingDetailComesFromTheAwaitingSplit() throws {
-        let sibling = session("a", .idle, note: .init(state: "needs-you", text: "Refactoring"))
+        let sibling = session("a", .idle, note: .init(state: "needs-you", text: "Refactoring", progress: "2/3"))
         let waiting = session("b", .awaiting)
         let summary = try #require(Agent.summary(of: [sibling, waiting]))
         #expect(summary.display == .awaiting)
         #expect(summary.badge.noteText == "Refactoring")
         #expect(summary.badge.primaryNoteText == nil)
+        #expect(summary.badge.primaryProgress == nil)
         var withNote = waiting
-        withNote.note = .init(state: "needs-you", text: "Approve Bash")
-        #expect(try #require(Agent.summary(of: [sibling, withNote])).badge.primaryNoteText == "Approve Bash")
+        withNote.note = .init(state: "needs-you", text: "Approve Bash", progress: "1/4")
+        let own = try #require(Agent.summary(of: [sibling, withNote])).badge
+        #expect(own.primaryNoteText == "Approve Bash")
+        #expect(own.primaryProgress == "1/4")
         withNote.note?.stale = true
         #expect(try #require(Agent.summary(of: [sibling, withNote])).badge.primaryNoteText == nil)
     }
