@@ -517,10 +517,13 @@ final class VerticalTabsProjectIconStore {
         let target = symlinkTarget(path)
         let dir = ((path as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
         let linkPath = (dir as NSString).appendingPathComponent((path as NSString).lastPathComponent)
-        watchedFiles = [linkPath, target]
+        // Also the fully resolved file, for a chain of symlinks (sc#833a).
+        let resolved = (path as NSString).resolvingSymlinksInPath
+        watchedFiles = [linkPath, target, resolved]
         // A folder that doesn't exist yet is watched through its nearest
         // existing ancestor, so creating it (and the file) still reloads.
-        watchedDirs = Array(Set([dir, (target as NSString).deletingLastPathComponent].compactMap(existingAncestor)))
+        watchedDirs = Array(Set(watchedFiles.map { ($0 as NSString).deletingLastPathComponent }
+            .compactMap(existingAncestor)))
         guard !watchedDirs.isEmpty else { return }
 
         var context = FSEventStreamContext(
