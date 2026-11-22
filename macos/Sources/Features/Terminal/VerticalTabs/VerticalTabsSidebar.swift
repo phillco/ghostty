@@ -636,7 +636,7 @@ private struct VerticalTabRowView: View {
     /// `Working` or `Idle`).
     private func primaryText(_ status: VerticalTabs.Agent.Display) -> Text? {
         let detail = status == .awaiting
-            ? VerticalTabsAgentBadges.awaitingDetail(kind: row.awaitingKind, noteText: row.badge.noteText)
+            ? VerticalTabsAgentBadges.awaitingDetail(kind: row.awaitingKind, noteText: row.badge.primaryNoteText)
             : row.badge.noteText
         if status == .awaiting {
             let lead = Text("Waiting").fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.amber)
@@ -681,6 +681,7 @@ private struct VerticalTabRowView: View {
                     .layoutPriority(1)
             }
             Spacer(minLength: style.metrics.spacerMin)
+            if row.bell { bell }
             if row.badge.jobs > 0 {
                 VerticalTabsAgentBadges.JobsPill(
                     count: row.badge.jobs, blocked: row.badge.hasBlockedJob, metrics: style.metrics)

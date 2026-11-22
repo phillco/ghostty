@@ -133,7 +133,14 @@ enum VerticalTabsAgentBadges {
                 case .awaiting:
                     AwaitingMark(awaitingKind: awaitingKind).font(.system(size: size - 1))
                 case .working:
-                    dot(working, diameter: (size * 0.55).rounded())
+                    // A request for you outranks the busy dot.
+                    if let symbol = Self.attentionSymbol(badge.noteState) {
+                        Image(systemName: symbol.name)
+                            .font(.system(size: size - 1, weight: .semibold))
+                            .foregroundStyle(symbol.color)
+                    } else {
+                        dot(working, diameter: (size * 0.55).rounded())
+                    }
                 case .idle, .unread:
                     if let icon = badge.icon {
                         Text(icon).font(.system(size: size - 1))
@@ -153,6 +160,11 @@ enum VerticalTabsAgentBadges {
 
         private func dot(_ color: Color, diameter: CGFloat) -> some View {
             Circle().fill(color).frame(width: diameter, height: diameter)
+        }
+
+        /// `needs-you` and `blocked`: shown even while the agent works.
+        static func attentionSymbol(_ state: String?) -> (name: String, color: Color)? {
+            state == "needs-you" || state == "blocked" ? noteSymbol(state) : nil
         }
 
         static func noteSymbol(_ state: String?) -> (name: String, color: Color)? {

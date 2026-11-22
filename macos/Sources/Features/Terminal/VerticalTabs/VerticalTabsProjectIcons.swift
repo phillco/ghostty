@@ -514,12 +514,13 @@ final class VerticalTabsProjectIconStore {
     private func watch() {
         stopWatching()
         let path = configPath
-        let target = (path as NSString).resolvingSymlinksInPath
+        let target = symlinkTarget(path)
         let dir = ((path as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
         let linkPath = (dir as NSString).appendingPathComponent((path as NSString).lastPathComponent)
         watchedFiles = [linkPath, target]
-        watchedDirs = Array(Set([dir, (target as NSString).deletingLastPathComponent]))
-            .filter { fileManager.fileExists(atPath: $0) }
+        // A folder that doesn't exist yet is watched through its nearest
+        // existing ancestor, so creating it (and the file) still reloads.
+        watchedDirs = Array(Set([dir, (target as NSString).deletingLastPathComponent].compactMap(existingAncestor)))
         guard !watchedDirs.isEmpty else { return }
 
         var context = FSEventStreamContext(
@@ -544,6 +545,29 @@ final class VerticalTabsProjectIconStore {
         self.stream = stream
     }
 
+    /// Where the config path points, even through a symlink whose target
+    /// doesn't exist yet (`resolvingSymlinksInPath` can't follow those).
+    private func symlinkTarget(_ path: String) -> String {
+        guard let destination = try? fileManager.destinationOfSymbolicLink(atPath: path) else {
+            return (path as NSString).resolvingSymlinksInPath
+        }
+        let absolute = destination.hasPrefix("/")
+            ? destination
+            : ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(destination)
+        let parent = ((absolute as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
+        return (parent as NSString).appendingPathComponent((absolute as NSString).lastPathComponent)
+    }
+
+    private func existingAncestor(_ path: String) -> String? {
+        var path = path
+        while !fileManager.fileExists(atPath: path) {
+            let parent = (path as NSString).deletingLastPathComponent
+            guard parent != path, !parent.isEmpty else { return nil }
+            path = parent
+        }
+        return path
+    }
+
     private func stopWatching() {
         guard let stream else { return }
         FSEventStreamStop(stream)
@@ -559,9 +583,8 @@ final class VerticalTabsProjectIconStore {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             load()
-            let (files, dirs) = (watchedFiles, watchedDirs)
-            let target = (configPath as NSString).resolvingSymlinksInPath
-            if !files.contains(target) || dirs.isEmpty { watch() }
+            // Re-aim: a symlink may have been re-pointed, or a missing folder created.
+            watch()
             onChange?()
         }
     }

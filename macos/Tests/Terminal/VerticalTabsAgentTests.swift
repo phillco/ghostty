@@ -221,7 +221,8 @@ struct VerticalTabsAgentTests {
                     .init(name: "old", status: "done")]
         let summary = try #require(Agent.summary(of: [session("k", .idle, note: note, jobs: jobs)]))
         #expect(summary.badge == .init(
-            kind: .attention, progress: "2/3", jobs: 2, noteText: "Pick a plan", noteState: "needs-you"))
+            kind: .attention, progress: "2/3", jobs: 2, noteText: "Pick a plan", noteState: "needs-you",
+            primaryNoteText: "Pick a plan"))
         #expect(summary.badge.text == "2/3 ⚙2")
         #expect(summary.details == ["needs-you: Pick a plan (2/3)", "⚙ a — running", "⚙ b [codex] — finishing"])
     }
@@ -280,6 +281,28 @@ struct VerticalTabsAgentTests {
             session("e", .idle, note: .init(state: "done", text: "Old", stale: true)),
         ]))
         #expect(stale.badge.noteText == nil)
+    }
+
+    /// An awaiting row's detail is its own split's note, never a sibling's.
+    @Test func awaitingDetailComesFromTheAwaitingSplit() throws {
+        let sibling = session("a", .idle, note: .init(state: "needs-you", text: "Refactoring"))
+        let waiting = session("b", .awaiting)
+        let summary = try #require(Agent.summary(of: [sibling, waiting]))
+        #expect(summary.display == .awaiting)
+        #expect(summary.badge.noteText == "Refactoring")
+        #expect(summary.badge.primaryNoteText == nil)
+        var withNote = waiting
+        withNote.note = .init(state: "needs-you", text: "Approve Bash")
+        #expect(try #require(Agent.summary(of: [sibling, withNote])).badge.primaryNoteText == "Approve Bash")
+        withNote.note?.stale = true
+        #expect(try #require(Agent.summary(of: [sibling, withNote])).badge.primaryNoteText == nil)
+    }
+
+    @Test func requestsOutrankTheWorkingDot() {
+        #expect(VerticalTabsAgentBadges.LineStatusMark.attentionSymbol("needs-you")?.name == "questionmark.circle.fill")
+        #expect(VerticalTabsAgentBadges.LineStatusMark.attentionSymbol("blocked")?.name == "exclamationmark.circle.fill")
+        #expect(VerticalTabsAgentBadges.LineStatusMark.attentionSymbol("done") == nil)
+        #expect(VerticalTabsAgentBadges.LineStatusMark.attentionSymbol(nil) == nil)
     }
 
     @Test func blockedChildJobFlagsTheBadge() throws {

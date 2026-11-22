@@ -374,6 +374,9 @@ extension VerticalTabs.Agent {
         var noteState: String?
         /// Whether any active child job is `blocked`: its `⚙N` turns amber.
         var hasBlockedJob = false
+        /// The status split's own note text (an awaiting row's detail must be
+        /// about that split's request, not a sibling's note).
+        var primaryNoteText: String?
 
         /// An `active` note draws nothing on its own; the tooltip has its text.
         var isEmpty: Bool { (kind == nil || kind == .active) && icon == nil && progress == nil && jobs == 0 }
@@ -483,7 +486,8 @@ extension VerticalTabs.Agent {
                 jobs: jobs.count,
                 noteText: note.flatMap { oneLine($0.text) },
                 noteState: note.flatMap { $0.state.isEmpty ? nil : $0.state },
-                hasBlockedJob: jobs.contains { $0.status == "blocked" }),
+                hasBlockedJob: jobs.contains { $0.status == "blocked" },
+                primaryNoteText: primary.note.flatMap { $0.stale == true ? nil : oneLine($0.text) }),
             details: details,
             primaryKey: primary.key)
     }
