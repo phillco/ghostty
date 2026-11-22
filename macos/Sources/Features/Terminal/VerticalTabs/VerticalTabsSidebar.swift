@@ -472,11 +472,13 @@ private struct VerticalTabRowView: View {
         .padding(.vertical, style.metrics.twoLineVerticalPadding)
     }
 
-    /// Holds its width even when empty: an empty view's frame would vanish
-    /// from the stack and pull line 2's text left.
+    /// Holds its width and a line of text's height even when empty: an empty
+    /// view would vanish from the stack, pulling line 2's text left or (with
+    /// nothing else on it) collapsing the line.
     private func rail<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        Color.clear
-            .frame(width: style.metrics.railWidth, height: 1)
+        Text(" ")
+            .hidden()
+            .frame(width: style.metrics.railWidth)
             .overlay { content() }
     }
 

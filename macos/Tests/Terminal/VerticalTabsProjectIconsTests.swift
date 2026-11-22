@@ -122,6 +122,15 @@ struct VerticalTabsProjectIconsTests {
         #expect(config.warnings.first == "line 1: malformed table header")
     }
 
+    @Test func appPathsAreNotFoldedLikeWorktrees() {
+        let config = parse("""
+        [projects."~/repo"]
+        app = "~/repo.worktrees/branch/build/Demo.app"
+        """)
+        #expect(config.entries.first?.path == "/Users/p/repo")
+        #expect(config.entries.first?.icon.source == .app(path: "/Users/p/repo.worktrees/branch/build/Demo.app"))
+    }
+
     @Test func laterTablesForTheSamePathWin() {
         let config = parse("""
         [projects."~/x"]

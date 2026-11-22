@@ -67,9 +67,10 @@ extension VerticalTabs {
 
         /// An absolute, `/`-separated path with `~` and `file://` expanded,
         /// `.`/`..` and repeated or trailing slashes resolved, and every
-        /// `<repo>.worktrees/<name>` folded into `<repo>`. Symlinks are kept.
+        /// `<repo>.worktrees/<name>` folded into `<repo>` (unless `foldWorktrees`
+        /// is false: an app path names a real file). Symlinks are kept.
         /// nil for an empty or relative path.
-        static func normalize(_ raw: String, home: String) -> String? {
+        static func normalize(_ raw: String, home: String, foldWorktrees: Bool = true) -> String? {
             var path = raw.trimmingCharacters(in: .whitespaces)
             if path.hasPrefix("file://"), let url = URL(string: path) { path = url.path }
             if path == "~" {
@@ -91,7 +92,7 @@ extension VerticalTabs {
             while index < parts.count {
                 let part = parts[index]
                 let suffix = ".worktrees"
-                if part.count > suffix.count, part.hasSuffix(suffix), index + 1 < parts.count {
+                if foldWorktrees, part.count > suffix.count, part.hasSuffix(suffix), index + 1 < parts.count {
                     folded.append(String(part.dropLast(suffix.count)))
                     index += 2
                 } else {
@@ -228,7 +229,7 @@ extension VerticalTabs {
 
             let source: ProjectIcon.Source
             if let app = string("app") {
-                source = .app(path: normalize(app, home: home) ?? app)
+                source = .app(path: normalize(app, home: home, foldWorktrees: false) ?? app)
             } else if let emoji = string("emoji") {
                 source = .emoji(emoji)
             } else if let symbol = string("sf_symbol") {
