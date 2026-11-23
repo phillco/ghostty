@@ -447,6 +447,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         withSurfaceTree tree: SplitTree<Ghostty.SurfaceView>? = nil,
         background: Bool = false,
         registerUndo: Bool = true,
+        ordered: NSWindow.OrderingMode? = nil,
         onTabCreated: (() -> Void)? = nil
     ) -> TerminalController? {
         // Making sure that we're dealing with a TerminalController. If not,
@@ -503,7 +504,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // If we don't allow tabs then we create a new window instead.
         var tabCreated = false
-        if window.tabbingMode != .disallowed {
+        if window.tabbingMode != .disallowed, let ordered {
+            // An explicit position relative to the parent, ignoring window-new-tab-position.
+            tabCreated = parent.addTabbedWindowSafely(window, ordered: ordered)
+        } else if window.tabbingMode != .disallowed {
             // Add the window to the tab group and show it.
             switch ghostty.config.windowNewTabPosition {
             case "end":
