@@ -196,6 +196,9 @@ final class VerticalTabsGroupHost {
         self.tabGroup = tabGroup
         self.manager = manager
         lastSelectedWindow = tabGroup.selectedWindow as? TerminalWindow
+        // A new sidebar (vertical tabs turned on, a restore) isn't a pick:
+        // a collapsed group keeps hiding a tab selected before it existed.
+        expandedForSelection = tabGroup.selectedWindow.map(ObjectIdentifier.init)
         // Selected since before we tracked it: the first switch away still counts.
         if let selected = lastSelectedWindow { manager.tracker(for: selected).lastEntered = .distantPast }
         let view = NSHostingView(rootView: VerticalTabsSidebar(
@@ -433,14 +436,11 @@ final class VerticalTabsGroupHost {
     private func syncGroups(pinned: [ObjectIdentifier]) -> VerticalTabs.Arrangement {
         let context = manager.groupKeyContext(for: self)
         let groups = manager.settings.groups
-        var groupOf = VerticalTabs.groupMembership(tabs: tabs, groups: groups)
-        for id in VerticalTabs.groupEvictions(groupOf: groupOf, tabs: tabs, groups: groups, context: context) {
-            groupOf[id] = nil
-        }
+        let groupOf = VerticalTabs.groupMembership(tabs: tabs, groups: groups)
         let pinnedSet = Set(pinned)
         var result = VerticalTabs.Arrangement(
             pinned: pinned, unpinned: tabs.map(\.id).filter { !pinnedSet.contains($0) }, groupOf: groupOf
-        ).normalized()
+        ).normalized(previous: arrangement)
         result.groupOf = saveGroups(result, context: context).groupOf
         return result
     }
@@ -555,6 +555,12 @@ final class VerticalTabsGroupHost {
     }
 
     func groupID(of id: ObjectIdentifier) -> UUID? { arrangement.groupOf[id] }
+
+    /// A tab picked outright (Cmd+N, even the one already selected) is shown.
+    func expandGroup(of id: ObjectIdentifier) {
+        guard let group = arrangement.groupOf[id] else { return }
+        updateGroup(group) { $0.isCollapsed = false }
+    }
 
     /// `New Group` on a tab: a group of just this tab, to park others in.
     func newGroup(with id: ObjectIdentifier) {

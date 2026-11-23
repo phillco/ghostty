@@ -25,6 +25,15 @@ final class VerticalTabsManager: NSObject {
     private(set) var isTerminating = false
     /// Surface keys seen on a live tab since launch; see `GroupKeyContext.seen`.
     private var seenGroupKeys = Set<String>()
+    /// Live surface keys at the last check, and when keys stopped being live.
+    private var liveGroupKeys = Set<String>()
+    private var goneGroupKeys: [String: Date] = [:]
+
+    /// How long a closed tab's group membership waits for an undo.
+    private var groupUndoGrace: TimeInterval {
+        let timeout = (NSApp.delegate as? AppDelegate)?.ghostty.config.undoTimeout ?? .seconds(5)
+        return max(5, Double(timeout.components.seconds)) + 5
+    }
 
     // MARK: agentd state
 
@@ -240,6 +249,7 @@ final class VerticalTabsManager: NSObject {
         // Marked before the switch: `windowDidBecomeMain` may run inside it.
         if directional { host.directionalTarget = id }
         if !directional, let target = target as? TerminalWindow { markExplicitSelection(target) }
+        if !directional { host.expandGroup(of: id) }
         target.makeKeyAndOrderFront(nil)
         // A refused switch (or one notifying later) must not mark a later one.
         if directional {
@@ -400,14 +410,22 @@ final class VerticalTabsManager: NSObject {
     /// launch (this window's included), for reconciling its groups.
     func groupKeyContext(for host: VerticalTabsGroupHost) -> VerticalTabs.GroupKeyContext {
         var context = VerticalTabs.GroupKeyContext()
+        var live = Set<String>()
         for window in terminalWindows {
             let keys = window.terminalController.map { $0.surfaceTree.map(\.id.uuidString) } ?? []
             seenGroupKeys.formUnion(keys)
+            live.formUnion(keys)
             let home = window.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier(window)
             guard window.tabGroup !== host.tabGroup || host.tabGroup == nil else { continue }
             for key in keys { context.elsewhere[key] = home }
         }
         context.seen = seenGroupKeys
+        let now = Date()
+        for key in liveGroupKeys.subtracting(live) { goneGroupKeys[key] = now }
+        let grace = groupUndoGrace
+        goneGroupKeys = goneGroupKeys.filter { !live.contains($0.key) && now.timeIntervalSince($0.value) < grace }
+        liveGroupKeys = live
+        context.recentlyGone = Set(goneGroupKeys.keys)
         return context
     }
 

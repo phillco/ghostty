@@ -353,6 +353,27 @@ struct VerticalTabsGroupsTests {
         #expect(holdsInvariants(result) && holdsInvariants(tied))
     }
 
+    @Test func moveTabStepsAcrossAGroupInsteadOfSnappingBack() {
+        // C (5) moved left into A–B (g1 = 3, 4): it lands before the group.
+        let before = arrangement
+        var moved = arrangement
+        moved.unpinned = ids([2, 3, 5, 4, 6])
+        #expect(moved.normalized(previous: before).unpinned == ids([2, 5, 3, 4, 6]))
+        // C (2) moved right into the group: it lands after it.
+        var right = arrangement
+        right.unpinned = ids([3, 2, 4, 5, 6])
+        #expect(right.normalized(previous: before).unpinned == ids([3, 4, 2, 5, 6]))
+        // With no earlier order, gathering stays at the first tab.
+        #expect(moved.normalized().unpinned == ids([2, 3, 4, 5, 6]))
+    }
+
+    @Test func addingARecentsTabToAGroupDoesntMoveTheGroup() throws {
+        // Native [X, A, B, R]: R sits in Recents; A–B is g1. Add R to g1.
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4, 5]), groupOf: [id(3): g1, id(4): g1])
+        let added = try #require(a.movingTab(id(5), to: id(4), zone: .after))
+        #expect(added.keepingSlots(of: [id(5)], from: a).unpinned == ids([2, 3, 4, 5]))
+    }
+
     @Test func refreshingTwiceIsStable() {
         let once = arrangement.normalized()
         #expect(once == arrangement)
@@ -473,25 +494,34 @@ struct VerticalTabsGroupsTests {
         #expect(kept.groups == [away])
     }
 
-    @Test func aTabMovedToAnotherWindowLeavesItsGroup() {
+    @Test func aGroupSplitAcrossWindowsKeepsEveryKeyInAStableOrder() {
+        // This window holds s2; s1 and s3 live in another window (a tab moved, or
+        // a temporary detach for fullscreen): nothing is dropped.
         let group = VerticalTabs.Group(id: g1, members: ["s1", "s2", "s3"])
-        // This window holds only s3; s1 and s2 live elsewhere.
-        let context = VerticalTabs.GroupKeyContext(elsewhere: ["s1": id(9), "s2": id(9)])
-        let evicted = VerticalTabs.groupEvictions(
-            groupOf: [id(3): g1], tabs: [tab(3)], groups: [group], context: context)
-        #expect(evicted == [id(3)])
-        // The window holding most of the group keeps it.
-        let home = VerticalTabs.groupEvictions(
-            groupOf: [id(1): g1, id(2): g1], tabs: [tab(1), tab(2)], groups: [group],
-            context: .init(elsewhere: ["s3": id(9)]))
-        #expect(home.isEmpty)
-        // A tie goes to the window with the first live key.
-        let pair = VerticalTabs.Group(id: g1, members: ["s1", "s2"])
-        #expect(VerticalTabs.groupEvictions(
-            groupOf: [id(1): g1], tabs: [tab(1)], groups: [pair], context: .init(elsewhere: ["s2": id(9)])).isEmpty)
-        #expect(VerticalTabs.groupEvictions(
-            groupOf: [id(2): g1], tabs: [tab(2)], groups: [pair], context: .init(elsewhere: ["s1": id(9)]))
-            == [id(2)])
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2]), groupOf: [id(2): g1])
+        let context = VerticalTabs.GroupKeyContext(elsewhere: ["s1": id(9), "s3": id(9)], seen: ["s1", "s2", "s3"])
+        let result = VerticalTabs.reconcileGroups([group], arrangement: a, tabs: [tab(2)], context: context)
+        #expect(result.groups.first?.members == ["s1", "s2", "s3"])
+        #expect(result.groupOf == [id(2): g1])
+    }
+
+    @Test func aClosedTabsKeyWaitsForUndo() {
+        let group = VerticalTabs.Group(id: g1, name: "Clarc", nameIsAuto: false, color: .coral, members: ["s2", "s3"])
+        let none = VerticalTabs.Arrangement(pinned: [], unpinned: ids([4]))
+        // Both tabs just closed (Close Group): the record waits.
+        let waiting = VerticalTabs.reconcileGroups(
+            [group], arrangement: none, tabs: [tab(4)],
+            context: .init(seen: ["s2", "s3", "s4"], recentlyGone: ["s2", "s3"]))
+        #expect(waiting.groups.map(\.id) == [g1])
+        // Undo brings the surfaces back: they regroup by key, name and color intact.
+        let restored = [tab(2), tab(3), tab(4)]
+        let membership = VerticalTabs.groupMembership(tabs: restored, groups: waiting.groups)
+        #expect(membership == [id(2): g1, id(3): g1])
+        #expect(waiting.groups.first?.color == .coral)
+        // Past the undo window the group goes.
+        let gone = VerticalTabs.reconcileGroups(
+            waiting.groups, arrangement: none, tabs: [tab(4)], context: .init(seen: ["s2", "s3", "s4"]))
+        #expect(gone.groups.isEmpty)
     }
 
     @Test func recordsRoundTripAndToleratesMissingFields() throws {

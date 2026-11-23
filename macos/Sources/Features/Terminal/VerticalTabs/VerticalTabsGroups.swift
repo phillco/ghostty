@@ -169,7 +169,11 @@ extension VerticalTabs {
         /// Pinned and Open keeps the section most of them are in (ties: the
         /// first tab's), and the rest leave it; each group then gathers at its
         /// first tab, the rest following in order.
-        func normalized() -> Arrangement {
+        ///
+        /// `previous`: the order before this change, if known. A loose tab
+        /// that landed inside a group's run (Move Tab stepping across it) goes
+        /// to the side it was heading for rather than back where it was.
+        func normalized(previous: Arrangement? = nil) -> Arrangement {
             var result = self
             for group in groupIDs {
                 let members = self.members(of: group)
@@ -179,17 +183,46 @@ extension VerticalTabs {
                     ? pinned.contains(members[0]) : pinnedCount * 2 > members.count
                 for id in members where pinned.contains(id) != keepPinned { result.groupOf[id] = nil }
             }
+            let before = previous?.native
+            /// Whether loose `id` came from after `group`'s tabs.
+            func cameFromAfter(_ id: ID, _ group: UUID) -> Bool {
+                guard let before, let at = before.firstIndex(of: id),
+                      let last = before.lastIndex(where: { previous?.groupOf[$0] == group }) else { return false }
+                return at > last
+            }
             func gathered(_ list: [ID]) -> [ID] {
                 var placed = Set<UUID>()
                 var out: [ID] = []
-                for id in list {
+                // Loose tabs caught inside a run wait to go after it.
+                var after: [ID] = []
+                var open: UUID?
+                func close() {
+                    out += after
+                    after = []
+                    open = nil
+                }
+                for (index, id) in list.enumerated() {
                     guard let group = result.groupOf[id] else {
+                        // Inside the run of the group being placed?
+                        if let open, list[(index + 1)...].contains(where: { result.groupOf[$0] == open }) {
+                            if cameFromAfter(id, open) {
+                                let start = out.firstIndex { result.groupOf[$0] == open } ?? out.count
+                                out.insert(id, at: start)
+                            } else {
+                                after.append(id)
+                            }
+                            continue
+                        }
+                        close()
                         out.append(id)
                         continue
                     }
+                    if open != group { close() }
                     guard placed.insert(group).inserted else { continue }
                     out += list.filter { result.groupOf[$0] == group }
+                    open = group
                 }
+                close()
                 return out
             }
             result.pinned = gathered(result.pinned)
@@ -265,6 +298,9 @@ extension VerticalTabs {
         /// can't see) back in the slots they held in `old`; the other
         /// unpinned tabs fill the remaining slots in their new order.
         func keepingSlots(of fixed: Set<ID>, from old: Arrangement) -> Arrangement {
+            // Only tabs still loose in Open hold their slot; one a command
+            // grouped or pinned goes where the command put it.
+            let fixed = fixed.filter { groupOf[$0] == nil && !isPinned($0) }
             guard !fixed.isEmpty else { return self }
             var moving = unpinned.filter { !fixed.contains($0) }.makeIterator()
             var rebuilt: [ID] = []
@@ -354,37 +390,14 @@ extension VerticalTabs {
         /// Keys seen on a live tab since launch. A listed key that's neither
         /// live nor seen belongs to a tab not restored yet, so it stays.
         var seen: Set<String> = []
+        /// Keys whose tab closed within the undo window: they stay too, so
+        /// undoing a close (even Close Group) brings the tab back grouped.
+        var recentlyGone: Set<String> = []
         var now: Double = Date().timeIntervalSince1970
 
         func isPending(_ key: String, local: Set<String>) -> Bool {
-            !local.contains(key) && elsewhere[key] == nil && !seen.contains(key)
+            !local.contains(key) && elsewhere[key] == nil && (!seen.contains(key) || recentlyGone.contains(key))
         }
-    }
-
-    /// Tabs whose group lives mostly in another window (a tab moved there):
-    /// they leave the group, which stays with the window holding most of it
-    /// (ties: the window holding its first listed live key).
-    static func groupEvictions(
-        groupOf: [ObjectIdentifier: UUID], tabs: [Tab], groups: [Group], context: GroupKeyContext
-    ) -> Set<ObjectIdentifier> {
-        var evicted = Set<ObjectIdentifier>()
-        let local = Set(tabs.flatMap(\.surfaceIDs))
-        for group in groups {
-            let here = tabs.filter { groupOf[$0.id] == group.id }
-            guard !here.isEmpty else { continue }
-            var counts: [ObjectIdentifier: Int] = [:]
-            for key in group.members where !local.contains(key) {
-                if let home = context.elsewhere[key] { counts[home, default: 0] += 1 }
-            }
-            guard let most = counts.values.max(), most >= here.count else { continue }
-            if most == here.count {
-                // A tie goes to whichever window holds the first live key.
-                guard let first = group.members.first(where: { local.contains($0) || context.elsewhere[$0] != nil }),
-                      !local.contains(first) else { continue }
-            }
-            evicted.formUnion(here.map(\.id))
-        }
-        return evicted
     }
 
     /// Brings the group records in line with `arrangement`'s membership.
@@ -420,7 +433,12 @@ extension VerticalTabs {
             let kept = result[index].members.filter {
                 !local.contains($0) && (context.elsewhere[$0] != nil || context.isPending($0, local: local))
             }
-            let members = localKeys + kept.filter { !localKeys.contains($0) }
+            var members = localKeys + kept.filter { !localKeys.contains($0) }
+            // A group split across windows: keep the stored order when only
+            // the other window's keys sit elsewhere in it, so the windows
+            // don't rewrite it back and forth.
+            let old = result[index].members
+            if Set(old) == Set(members), old.filter(localKeys.contains) == localKeys { members = old }
             if members.isEmpty {
                 dissolved.insert(id)
                 continue
