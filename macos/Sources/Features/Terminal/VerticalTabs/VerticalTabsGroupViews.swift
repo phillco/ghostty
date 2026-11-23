@@ -93,6 +93,8 @@ struct VerticalTabsGroupCard: View {
 
     @State private var hovering = false
     @State private var menuOpen = false
+    /// The headerless capsule pokes out of the card's hover shape.
+    @State private var capsuleHovered = false
     @State private var renameText = ""
     @FocusState private var renameFocused: Bool
 
@@ -136,6 +138,7 @@ struct VerticalTabsGroupCard: View {
                 // Centered on the border; half the gap clears the card above.
                 menuButton(capsule: true)
                     .offset(x: -8, y: -VerticalTabsGroupStyle.menuCapsuleHeight(menuSize(capsule: true)) / 2)
+                    .onHover { capsuleHovered = $0 }
             }
         }
         .contentShape(shape)
@@ -295,7 +298,7 @@ struct VerticalTabsGroupCard: View {
     // MARK: Menu
 
     /// Stays up while its menu is open, even with the pointer in the menu.
-    private var showsMenuButton: Bool { hovering || menuOpen }
+    private var showsMenuButton: Bool { hovering || (capsuleHovered && !showsHeader) || menuOpen }
 
     /// The capsule straddles a 12pt gap; capped, it doesn't cover rows at large text.
     private func menuSize(capsule: Bool) -> CGFloat {
