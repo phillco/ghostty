@@ -62,6 +62,12 @@ enum VerticalTabsGroupStyle {
 
     static func color(_ color: VerticalTabs.GroupColor) -> Color { Color(nsColor: nsColor(color)) }
 
+    /// The `⋯` glyph's box: the symbol alone is only as tall as its dots.
+    static func menuGlyphHeight(_ size: CGFloat) -> CGFloat { (size * 1.25).rounded() }
+    static let menuCapsulePadding: CGFloat = 1
+    /// The headerless card's `⋯` capsule, centered on the card's border.
+    static func menuCapsuleHeight(_ size: CGFloat) -> CGFloat { menuGlyphHeight(size) + 2 * menuCapsulePadding }
+
     /// A colored dot for menus (which otherwise draw images as templates).
     static func swatch(_ color: VerticalTabs.GroupColor) -> NSImage {
         let tint = nsColor(color)
@@ -129,8 +135,7 @@ struct VerticalTabsGroupCard: View {
             if !showsHeader, showsMenuButton {
                 // Centered on the border; half the gap clears the card above.
                 menuButton(capsule: true)
-                    .alignmentGuide(.top) { $0[VerticalAlignment.center] }
-                    .offset(x: -8)
+                    .offset(x: -8, y: -VerticalTabsGroupStyle.menuCapsuleHeight(menuSize(capsule: true)) / 2)
             }
         }
         .contentShape(shape)
@@ -216,14 +221,18 @@ struct VerticalTabsGroupCard: View {
         return HStack(spacing: 5) {
             pillLabel
                 .padding(.leading, horizontal)
-                .padding(.trailing, showsMenuButton ? 0 : horizontal)
                 .padding(.vertical, max(4, (metrics.fontSize * 0.36).rounded()))
                 .contentShape(Rectangle())
                 .onTapGesture { store.host?.setGroupCollapsed(info.id, false) }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel("Collapsed tab group \(info.name.isEmpty ? "" : info.name), \(info.count) tabs")
-            if showsMenuButton { menuButton(capsule: false).padding(.trailing, horizontal) }
+            // Always laid out, so the rollup doesn't shift when it shows.
+            menuButton(capsule: false)
+                .padding(.trailing, horizontal)
+                .opacity(showsMenuButton ? 1 : 0)
+                .allowsHitTesting(showsMenuButton)
+                .accessibilityHidden(!showsMenuButton)
         }
         // The gaps around the ⋯ hit the background, which expands too.
         .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12))
@@ -288,12 +297,17 @@ struct VerticalTabsGroupCard: View {
     /// Stays up while its menu is open, even with the pointer in the menu.
     private var showsMenuButton: Bool { hovering || menuOpen }
 
+    /// The capsule straddles a 12pt gap; capped, it doesn't cover rows at large text.
+    private func menuSize(capsule: Bool) -> CGFloat {
+        let size = max(9, secondarySize - 1)
+        return capsule ? min(10, size) : size
+    }
+
     private func menuButton(capsule: Bool) -> some View {
         VerticalTabsGroupMenuButton(
             capsule: capsule,
             tint: tint,
-            // The capsule straddles a 12pt gap; capped, it doesn't cover rows at large text.
-            size: capsule ? min(10, max(9, secondarySize - 1)) : max(9, secondarySize - 1),
+            size: menuSize(capsule: capsule),
             isOpen: $menuOpen
         ) { menuItems }
     }
@@ -406,10 +420,9 @@ private struct VerticalTabsGroupMenuButton<Items: View>: View {
     }
 
     private var ellipsis: some View {
-        // The symbol alone is only as tall as its dots; give it a line's height.
         Image(systemName: "ellipsis")
             .font(.system(size: size, weight: .bold))
-            .frame(height: (size * 1.25).rounded())
+            .frame(height: VerticalTabsGroupStyle.menuGlyphHeight(size))
     }
 
     @available(macOS 14.4, *)
@@ -444,7 +457,7 @@ private struct VerticalTabsGroupMenuButton<Items: View>: View {
             return configuration.label
                 .foregroundStyle(tint.opacity(active || hovered ? 1 : 0.7))
                 .padding(.horizontal, capsule ? 6 : 4)
-                .padding(.vertical, capsule ? 1 : 2)
+                .padding(.vertical, capsule ? VerticalTabsGroupStyle.menuCapsulePadding : 2)
                 .background {
                     if capsule {
                         Capsule().fill(Color(nsColor: .windowBackgroundColor))
