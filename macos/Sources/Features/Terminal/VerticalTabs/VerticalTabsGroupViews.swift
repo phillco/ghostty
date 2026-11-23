@@ -211,6 +211,35 @@ struct VerticalTabsGroupCard: View {
     private var containsSelection: Bool { rows.contains(where: \.isSelected) }
 
     private var pill: some View {
+        let horizontal = max(4, metrics.rowPadding - 1)
+        // The ⋯ sits outside the expanding tap, which would otherwise win its clicks.
+        return HStack(spacing: 5) {
+            pillLabel
+                .padding(.leading, horizontal)
+                .padding(.trailing, showsMenuButton ? 0 : horizontal)
+                .padding(.vertical, max(4, (metrics.fontSize * 0.36).rounded()))
+                .contentShape(Rectangle())
+                .onTapGesture { store.host?.setGroupCollapsed(info.id, false) }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Collapsed tab group \(info.name.isEmpty ? "" : info.name), \(info.count) tabs")
+            if showsMenuButton { menuButton(capsule: false).padding(.trailing, horizontal) }
+        }
+        .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12)))
+        .overlay(shape.strokeBorder(
+            tint.opacity(isDropTarget ? 0.75 : VerticalTabsGroupStyle.borderOpacity),
+            lineWidth: isDropTarget ? 1.5 : 1))
+        .contentShape(shape)
+        .onHover { hovering = $0 }
+        .contextMenu { menuItems }
+        .onDrag { dragGroup() }
+        .modifier(VerticalTabsDropTarget(target: .pill(info.id), store: store))
+        .help(rollupHelp)
+        // The label is the expand button; the ⋯ stays its own.
+        .accessibilityElement(children: .contain)
+    }
+
+    private var pillLabel: some View {
         HStack(spacing: 5) {
             chevron
             Circle().fill(tint).frame(width: 6, height: 6)
@@ -228,24 +257,7 @@ struct VerticalTabsGroupCard: View {
                 .background(Capsule().fill(tint.opacity(0.18)))
             Spacer(minLength: 4)
             rollup
-            if showsMenuButton { menuButton(capsule: false) }
         }
-        .padding(.horizontal, max(4, metrics.rowPadding - 1))
-        .padding(.vertical, max(4, (metrics.fontSize * 0.36).rounded()))
-        .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12)))
-        .overlay(shape.strokeBorder(
-            tint.opacity(isDropTarget ? 0.75 : VerticalTabsGroupStyle.borderOpacity),
-            lineWidth: isDropTarget ? 1.5 : 1))
-        .contentShape(shape)
-        .onHover { hovering = $0 }
-        .onTapGesture { store.host?.setGroupCollapsed(info.id, false) }
-        .contextMenu { menuItems }
-        .onDrag { dragGroup() }
-        .modifier(VerticalTabsDropTarget(target: .pill(info.id), store: store))
-        .help(rollupHelp)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("Collapsed tab group \(info.name.isEmpty ? "" : info.name), \(info.count) tabs")
     }
 
     /// The loudest state among the hidden tabs: awaiting, then working,
@@ -278,7 +290,8 @@ struct VerticalTabsGroupCard: View {
         VerticalTabsGroupMenuButton(
             capsule: capsule,
             tint: tint,
-            size: max(9, secondarySize - 1),
+            // The capsule straddles a 12pt gap; capped, it doesn't cover rows at large text.
+            size: capsule ? min(10, max(9, secondarySize - 1)) : max(9, secondarySize - 1),
             isOpen: $menuOpen
         ) { menuItems }
     }
@@ -399,12 +412,17 @@ private struct VerticalTabsGroupMenuButton<Items: View>: View {
 
     @available(macOS 14.4, *)
     private func open() {
-        guard let view = anchor.view else { return }
-        let menu = NSHostingMenu(rootView: items())
+        guard !isOpen else { return }
         isOpen = true
         // Next turn, so the open state draws first; `popUp` returns once the
-        // menu closes.
+        // menu closes. The turn can come inside another menu's tracking, after
+        // the card left the window (`popUp` raises on a windowless view).
         DispatchQueue.main.async {
+            guard let view = anchor.view, view.window != nil else {
+                isOpen = false
+                return
+            }
+            let menu = NSHostingMenu(rootView: items())
             let below = view.isFlipped ? view.bounds.maxY + 3 : -3
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: below), in: view)
             isOpen = false
