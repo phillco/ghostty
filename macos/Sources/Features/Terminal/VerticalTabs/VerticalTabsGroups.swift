@@ -53,8 +53,22 @@ extension VerticalTabs {
         let shared = sharedPrefixName(names)
         if !shared.isEmpty { return shared }
         let counts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
-        guard let (top, count) = counts.max(by: { $0.value < $1.value }), count * 2 > names.count else { return "" }
-        return names.first { $0.lowercased() == top } ?? ""
+        if let (top, count) = counts.max(by: { $0.value < $1.value }), count * 2 > names.count {
+            return names.first { $0.lowercased() == top } ?? ""
+        }
+        // Most names share a leading word (Clarc-observer, Clarc-mobile, scratch).
+        let byWord = Dictionary(grouping: names) { firstWord($0).lowercased() }
+        guard let most = byWord.values.max(by: { $0.count < $1.count }), most.count * 2 > names.count else {
+            return ""
+        }
+        return sharedPrefixName(most)
+    }
+
+    /// A name up to its first word boundary.
+    private static func firstWord(_ name: String) -> String {
+        let chars = Array(name)
+        let end = (1...chars.count).first { isWordBoundary(chars, at: $0) } ?? chars.count
+        return String(chars.prefix(end))
     }
 
     /// The leading word every name shares, or empty.

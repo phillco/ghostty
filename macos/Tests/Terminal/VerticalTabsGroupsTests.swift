@@ -64,6 +64,8 @@ struct VerticalTabsGroupsTests {
         (["a-x", "a-y"], ""),
         (["PopLab", "PopLab", "scratch"], "PopLab"),
         (["parrot", "notes", "PopLab", "PopLab"], ""),
+        (["Clarc-observer", "Clarc-mobile", "scratch"], "Clarc"),
+        (["Clarc-observer", "scratch", "notes"], ""),
     ])
     func autoName(names: [String], expected: String) {
         #expect(VerticalTabs.autoGroupName(names) == expected)
