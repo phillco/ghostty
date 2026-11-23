@@ -197,6 +197,9 @@ class AppDelegate: NSObject,
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL))
 
+        // Before launch finishes so a URL that launched us is handled.
+        MainActor.assumeIsolated { CyclePlaces.shared.install() }
+
         #if DEBUG
         if
             let suite = UserDefaults.ghosttySuite,
@@ -724,6 +727,7 @@ class AppDelegate: NSObject,
         if let controller = window?.windowController as? TerminalController {
             MainActor.assumeIsolated {
                 TabHistory.shared.visit(controller)
+                CyclePlaces.shared.focused(controller)
             }
         }
     }
