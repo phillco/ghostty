@@ -266,6 +266,15 @@ struct VerticalTabsGroupsTests {
         #expect(holdsInvariants(pinned) && holdsInvariants(open))
     }
 
+    @Test func tabsMadeLooseInOpenAreTheOnesDropped() throws {
+        let dropped = try #require(arrangement.movingTab(id(3), intoSection: false))
+        #expect(VerticalTabs.newlyLoose(from: arrangement, to: dropped) == [id(3)])
+        let unpinned = try #require(arrangement.movingTab(id(0), to: id(6), zone: .after))
+        #expect(VerticalTabs.newlyLoose(from: arrangement, to: unpinned) == [id(0)])
+        let reordered = try #require(arrangement.movingTab(id(2), to: id(6), zone: .after))
+        #expect(VerticalTabs.newlyLoose(from: arrangement, to: reordered).isEmpty)
+    }
+
     @Test func aGroupDroppedOnAnEmptyPinnedSectionPinsIt() throws {
         let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4]), groupOf: [id(3): g1, id(4): g1])
         let result = try #require(a.settingGroup(g1, pinned: true))

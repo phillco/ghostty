@@ -507,6 +507,11 @@ final class VerticalTabsGroupHost {
         // Recents rows hold their place in the tab order: a move in Open
         // shouldn't reshuffle what Recents hides.
         arrangement = arrangement.keepingSlots(of: Set(sections.recents.map(\.id)), from: self.arrangement)
+        // A tab put loose into Open (out of a group or Pinned) stays there,
+        // rather than jumping to Recents on when it was last left.
+        for id in VerticalTabs.newlyLoose(from: self.arrangement, to: arrangement) {
+            if let window = windowsByID[id] { manager.tracker(for: window).lastLeft = nil }
+        }
         applyPins(arrangement)
         saveGroups(arrangement, renaming: renaming, prepare: prepare)
         reorderTabGroup(to: arrangement.native)

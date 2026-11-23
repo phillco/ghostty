@@ -321,6 +321,11 @@ extension VerticalTabs {
         }
     }
 
+    /// Tabs a command made loose Open tabs (they were grouped or pinned).
+    static func newlyLoose(from old: Arrangement, to new: Arrangement) -> Set<ObjectIdentifier> {
+        Set(new.unpinned.filter { new.groupOf[$0] == nil && (old.groupOf[$0] != nil || old.isPinned($0)) })
+    }
+
     // MARK: Membership
 
     /// Which group each tab is in: the group it claimed last refresh (it
