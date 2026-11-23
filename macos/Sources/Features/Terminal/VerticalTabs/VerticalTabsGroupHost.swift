@@ -366,7 +366,7 @@ final class VerticalTabsGroupHost {
                     projectIcon: icons.icon(forPath: tab.path),
                     bell: tab.bell,
                     age: VerticalTabs.Agent.ageText(
-                        summary: tab.agent, fallback: tab.lastActive, isSelected: tab.isSelected, now: now),
+                        summary: tab.agent, fallback: tab.lastActive, now: now),
                     shortcut: sections.shortcutNumber(for: tab.id),
                     isSelected: tab.isSelected,
                     isPinned: pinned,

@@ -364,29 +364,26 @@ struct VerticalTabsAgentTests {
     @Test func workingShowsElapsedSinceTheTurnBegan() {
         let summary = Agent.summary(of: [session("k", .working, turn: ms(28), reply: ms(5000))])
         let fallback = now.addingTimeInterval(-7200)
-        #expect(Agent.ageText(summary: summary, fallback: fallback, isSelected: false, now: now) == "28s")
-        // Also while selected: how long it has been running.
-        #expect(Agent.ageText(summary: summary, fallback: fallback, isSelected: true, now: now) == "28s")
+        #expect(Agent.ageText(summary: summary, fallback: fallback, now: now) == "28s")
     }
 
     @Test func activeTurnWithoutStartShowsNoAge() {
         let summary = Agent.summary(of: [session("k", .awaiting)])
-        #expect(Agent.ageText(summary: summary, fallback: now, isSelected: false, now: now) == nil)
+        #expect(Agent.ageText(summary: summary, fallback: now, now: now) == nil)
     }
 
     @Test func idleShowsTheLatestPromptOrReply() {
         let summary = Agent.summary(of: [session("k", .idle, prompt: ms(600), reply: ms(180))])
         let fallback = now.addingTimeInterval(-7200)
-        #expect(Agent.ageText(summary: summary, fallback: fallback, isSelected: false, now: now) == "3m")
-        #expect(Agent.ageText(summary: summary, fallback: fallback, isSelected: true, now: now) == nil)
+        // The selected tab shows it too.
+        #expect(Agent.ageText(summary: summary, fallback: fallback, now: now) == "3m")
     }
 
     @Test func idleWithoutTimesAndPlainShellsUseGhosttysAge() {
         let fallback = now.addingTimeInterval(-7200)
         let idle = Agent.summary(of: [session("k", .interrupted)])
-        #expect(Agent.ageText(summary: idle, fallback: fallback, isSelected: false, now: now) == "2h")
-        #expect(Agent.ageText(summary: nil, fallback: fallback, isSelected: false, now: now) == "2h")
-        #expect(Agent.ageText(summary: nil, fallback: fallback, isSelected: true, now: now) == nil)
+        #expect(Agent.ageText(summary: idle, fallback: fallback, now: now) == "2h")
+        #expect(Agent.ageText(summary: nil, fallback: fallback, now: now) == "2h")
     }
 
     @Test func agentStatusNeverReordersRecents() {

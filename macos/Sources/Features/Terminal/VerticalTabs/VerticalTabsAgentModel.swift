@@ -519,13 +519,13 @@ extension VerticalTabs.Agent {
     /// The age slot. Working/awaiting: elapsed since the turn began (none
     /// without `turnSinceMs`). Idle: since the last prompt or reply, else
     /// `fallback` (Ghostty's own `shownActive`). No summary: `fallback`.
-    /// A selected tab shows only an active turn's elapsed time.
-    static func ageText(summary: Summary?, fallback: Date?, isSelected: Bool, now: Date) -> String? {
-        guard let summary else { return isSelected ? nil : VerticalTabs.ageText(since: fallback, now: now) }
+    /// The selected tab shows its age too.
+    static func ageText(summary: Summary?, fallback: Date?, now: Date) -> String? {
+        guard let summary else { return VerticalTabs.ageText(since: fallback, now: now) }
         if summary.display >= .working {
             return summary.turnSince.map { elapsedText(since: $0, now: now) }
         }
-        return isSelected ? nil : VerticalTabs.ageText(since: summary.inactiveSince ?? fallback, now: now)
+        return VerticalTabs.ageText(since: summary.inactiveSince ?? fallback, now: now)
     }
 }
 
