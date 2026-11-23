@@ -36,8 +36,8 @@ enum VerticalTabsSidebarItem: Identifiable {
 enum VerticalTabsGroupStyle {
     static let cornerRadius: CGFloat = 10
     static let innerPadding: CGFloat = 5
-    /// Between a card and its neighbors.
-    static let gap: CGFloat = 7
+    /// Between a card and its neighbors; each card's edge zones hold half.
+    static let gap: CGFloat = 12
     static let fillOpacity = 0.09
     static let borderOpacity = 0.3
 
@@ -86,6 +86,7 @@ struct VerticalTabsGroupCard: View {
     let row: (VerticalTabRow, Bool, Bool) -> AnyView
 
     @State private var hovering = false
+    @State private var menuOpen = false
     @State private var renameText = ""
     @FocusState private var renameFocused: Bool
 
@@ -125,9 +126,11 @@ struct VerticalTabsGroupCard: View {
             lineWidth: isDropTarget ? 1.5 : 1))
         // Headerless: the menu straddles the card's top edge, over the gap.
         .overlay(alignment: .topTrailing) {
-            if !showsHeader, hovering {
+            if !showsHeader, showsMenuButton {
+                // Centered on the border; half the gap clears the card above.
                 menuButton(capsule: true)
-                    .offset(x: -8, y: -VerticalTabsGroupStyle.gap / 2 - 3)
+                    .alignmentGuide(.top) { $0[VerticalAlignment.center] }
+                    .offset(x: -8)
             }
         }
         .contentShape(shape)
@@ -170,7 +173,7 @@ struct VerticalTabsGroupCard: View {
                     .onTapGesture(count: 2) { store.renamingGroupID = info.id }
             }
             Spacer(minLength: 4)
-            if hovering, !isRenaming { menuButton(capsule: false) }
+            if showsMenuButton, !isRenaming { menuButton(capsule: false) }
             count
         }
         .padding(.leading, max(2, metrics.rowPadding - VerticalTabsGroupStyle.innerPadding))
@@ -225,7 +228,7 @@ struct VerticalTabsGroupCard: View {
                 .background(Capsule().fill(tint.opacity(0.18)))
             Spacer(minLength: 4)
             rollup
-            if hovering { menuButton(capsule: false) }
+            if showsMenuButton { menuButton(capsule: false) }
         }
         .padding(.horizontal, max(4, metrics.rowPadding - 1))
         .padding(.vertical, max(4, (metrics.fontSize * 0.36).rounded()))
@@ -268,25 +271,16 @@ struct VerticalTabsGroupCard: View {
 
     // MARK: Menu
 
+    /// Stays up while its menu is open, even with the pointer in the menu.
+    private var showsMenuButton: Bool { hovering || menuOpen }
+
     private func menuButton(capsule: Bool) -> some View {
-        Menu { menuItems } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: max(9, secondarySize - 1), weight: .bold))
-                .foregroundStyle(tint)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .padding(.horizontal, capsule ? 5 : 0)
-        .padding(.vertical, capsule ? 1 : 0)
-        .background {
-            if capsule {
-                Capsule().fill(Color(nsColor: .windowBackgroundColor))
-                Capsule().fill(tint.opacity(0.18))
-                Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1)
-            }
-        }
-        .help("Group Options")
+        VerticalTabsGroupMenuButton(
+            capsule: capsule,
+            tint: tint,
+            size: max(9, secondarySize - 1),
+            isOpen: $menuOpen
+        ) { menuItems }
     }
 
     @ViewBuilder
@@ -354,4 +348,121 @@ struct VerticalTabsGroupCard: View {
         store.renamingGroupID = nil
         store.host?.focusTerminal()
     }
+}
+
+/// A group's `⋯` menu: a plain button, which (unlike SwiftUI's `Menu`, an
+/// AppKit view that hides hover, pressed and open) draws all three, popping
+/// the group menu below itself.
+private struct VerticalTabsGroupMenuButton<Items: View>: View {
+    /// The headerless card's: an opaque capsule straddling the card's border.
+    let capsule: Bool
+    let tint: Color
+    let size: CGFloat
+    @Binding var isOpen: Bool
+    @ViewBuilder let items: () -> Items
+
+    @State private var hovered = false
+    @State private var anchor = MenuAnchor.Ref()
+
+    var body: some View {
+        if #available(macOS 14.4, *) {
+            Button(action: open) { ellipsis }
+                .buttonStyle(Style(capsule: capsule, tint: tint, hovered: hovered, open: isOpen))
+                .background(MenuAnchor(ref: anchor))
+                .onHover { hovered = $0 }
+                .help("Group Options")
+                .accessibilityLabel("Group Options")
+        } else {
+            Menu { items() } label: { ellipsis.foregroundStyle(tint) }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .padding(.horizontal, capsule ? 6 : 0)
+                .padding(.vertical, capsule ? 1 : 0)
+                .background {
+                    if capsule {
+                        Capsule().fill(Color(nsColor: .windowBackgroundColor))
+                        Capsule().fill(tint.opacity(0.18))
+                        Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1)
+                    }
+                }
+                .help("Group Options")
+        }
+    }
+
+    private var ellipsis: some View {
+        // The symbol alone is only as tall as its dots; give it a line's height.
+        Image(systemName: "ellipsis")
+            .font(.system(size: size, weight: .bold))
+            .frame(height: (size * 1.25).rounded())
+    }
+
+    @available(macOS 14.4, *)
+    private func open() {
+        guard let view = anchor.view else { return }
+        let menu = NSHostingMenu(rootView: items())
+        isOpen = true
+        // Next turn, so the open state draws first; `popUp` returns once the
+        // menu closes.
+        DispatchQueue.main.async {
+            let below = view.isFlipped ? view.bounds.maxY + 3 : -3
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: below), in: view)
+            isOpen = false
+        }
+    }
+
+    private struct Style: ButtonStyle {
+        let capsule: Bool
+        let tint: Color
+        let hovered: Bool
+        let open: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let active = open || configuration.isPressed
+            let fill = active ? 0.32 : hovered ? 0.18 : 0
+            let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+            return configuration.label
+                .foregroundStyle(tint.opacity(active || hovered ? 1 : 0.7))
+                .padding(.horizontal, capsule ? 6 : 4)
+                .padding(.vertical, capsule ? 1 : 2)
+                .background {
+                    if capsule {
+                        Capsule().fill(Color(nsColor: .windowBackgroundColor))
+                        Capsule().fill(tint.opacity(0.18 + fill))
+                        Capsule().strokeBorder(tint.opacity(active ? 1 : hovered ? 0.8 : 0.45), lineWidth: 1)
+                    } else {
+                        shape.fill(tint.opacity(fill))
+                        if active { shape.strokeBorder(tint.opacity(0.45), lineWidth: 1) }
+                    }
+                }
+                .contentShape(capsule ? AnyShape(Capsule()) : AnyShape(shape))
+                .scaleEffect(configuration.isPressed ? 0.94 : 1)
+                // The inline button's taller hit target doesn't grow the header.
+                .padding(.vertical, capsule ? 0 : -2)
+                .animation(.easeOut(duration: 0.1), value: hovered)
+                .animation(.easeOut(duration: 0.08), value: active)
+        }
+    }
+}
+
+/// The view a menu pops up from.
+private struct MenuAnchor: NSViewRepresentable {
+    final class Ref {
+        weak var view: NSView?
+    }
+
+    /// Leaves the pointer to the button above.
+    final class AnchorView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    let ref: Ref
+
+    func makeNSView(context: Context) -> NSView {
+        let view = AnchorView()
+        ref.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { ref.view = view }
 }
