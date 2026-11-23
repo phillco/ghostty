@@ -1,7 +1,8 @@
 import AppKit
 import GhosttyKit
 
-/// `ghostty-phil://copy` and `ghostty-phil://msg` links from `ag`.
+/// `ghostty-phil://copy` and `ghostty-phil://msg` links from `ag`, and `tty-action` links
+/// from any local TUI (`TTYAction.swift`).
 ///
 /// Authority split: copy links write the clipboard, so they're honored only for OSC 8
 /// clicks inside a surface; external opens (other apps, browsers) can only navigate.
@@ -11,6 +12,10 @@ import GhosttyKit
 enum MsgLink {
     /// An OSC 8 click in `view`. False when `url` isn't one of these links.
     static func handleClick(_ url: String, view: Ghostty.SurfaceView?) -> Bool {
+        if TTYActionLink.isOurs(url, schemes: FocusLink.schemes) {
+            handleTTYAction(url, view: view)
+            return true
+        }
         guard PhilLink.isOurs(url, schemes: FocusLink.schemes) else { return false }
         guard let link = PhilLink.parse(url, schemes: FocusLink.schemes) else {
             // Called under the renderer lock; beep after.
@@ -41,6 +46,10 @@ enum MsgLink {
 
     /// A Launch Services open. Copy links are dropped; msg links navigate.
     static func handleExternal(_ url: String) -> Bool {
+        if TTYActionLink.isOurs(url, schemes: FocusLink.schemes) {
+            CopyProvider.logger.info("ignored external tty-action link")
+            return true
+        }
         guard PhilLink.isOurs(url, schemes: FocusLink.schemes) else { return false }
         guard let link = PhilLink.parse(url, schemes: FocusLink.schemes) else { return true }
         guard link.allowed(from: .externalOpen) else {
@@ -49,6 +58,36 @@ enum MsgLink {
         }
         if case .msg(let msg) = link { navigate(msg, from: nil) }
         return true
+    }
+
+    /// Hands a tty-action token to the clicked terminal's verified foreground process.
+    /// Anything unverifiable is dropped silently; nothing ever reaches the pty.
+    private static func handleTTYAction(_ url: String, view: Ghostty.SurfaceView?) {
+        guard let link = TTYActionLink.parse(url, schemes: FocusLink.schemes) else {
+            CopyProvider.logger.info("ignored malformed tty-action link")
+            return
+        }
+        guard let view else {
+            CopyProvider.logger.info("ignored tty-action link without an originating surface")
+            return
+        }
+        // The core opens links under the renderer lock; read the surface once it's released.
+        DispatchQueue.main.async {
+            guard let model = view.surfaceModel, let tty = model.ttyName,
+                  let fg = model.foregroundPID.flatMap({ Int32(exactly: $0) }) else {
+                CopyProvider.logger.info("tty-action: no foreground job")
+                return
+            }
+            let logger = CopyProvider.logger
+            Task.detached(priority: .userInitiated) {
+                do {
+                    try TTYAction.run(link, foregroundPGID: fg, tty: tty)
+                    logger.debug("tty-action delivered to \(link.pid)")
+                } catch {
+                    logger.info("tty-action dropped: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
     }
 
     /// Scrolls the surface holding the anchor to it and focuses that surface. Candidates
