@@ -110,7 +110,7 @@ struct VerticalTabsSidebar: View {
                 if isFiltering {
                     plainRows(store.filteredRows)
                 } else {
-                    if !store.pinned.isEmpty || store.isDragging {
+                    if !store.pinned.isEmpty {
                         dropHeader(pinned: true) { Text("Pinned") }
                         section(store.pinned)
                     }
@@ -158,6 +158,24 @@ struct VerticalTabsSidebar: View {
             }
         }
         .modifier(VerticalTabsDropTarget(target: .section(pinned: pinned), store: store))
+        // With no Pinned section to drop on, a drag offers one here: in the
+        // header, so nothing under the pointer moves when the drag starts.
+        .overlay(alignment: .trailing) {
+            if !pinned, store.isDragging, store.pinned.isEmpty { pinDropChip }
+        }
+    }
+
+    private var pinDropChip: some View {
+        let active = store.drop?.mark == .section(pinned: true)
+        return Label("Pin", systemImage: "pin.fill")
+            .font(.system(size: max(9, settings.secondaryFontSize - 1), weight: .semibold))
+            .foregroundStyle(active ? Color.white : Color.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(active ? Color.accentColor : Color.primary.opacity(0.1)))
+            .padding(.trailing, metrics.rowPadding)
+            .modifier(VerticalTabsDropTarget(target: .section(pinned: true), store: store))
+            .help("Drop to pin")
     }
 
     private var recentsHeader: some View {
