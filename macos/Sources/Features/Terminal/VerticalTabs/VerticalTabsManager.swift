@@ -263,6 +263,15 @@ final class VerticalTabsManager: NSObject {
         return true
     }
 
+    /// Shows a tab picked outright from elsewhere (AppleScript `select tab`):
+    /// a collapsed group holding it expands, even if it was already selected.
+    func reveal(_ window: NSWindow) {
+        guard isEnabled, let tabGroup = window.tabGroup else { return }
+        let host = host(for: tabGroup)
+        host.refresh()
+        host.expandGroup(of: ObjectIdentifier(window))
+    }
+
     /// The user picked this tab outright (sidebar click, Cmd+1…9): its
     /// reply acks without the dwell, even if a walk landed on it before.
     func markExplicitSelection(_ window: TerminalWindow) {

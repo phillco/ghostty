@@ -134,6 +134,8 @@ struct VerticalTabsGroupCard: View {
         .onHover { hovering = $0 }
         .contextMenu { menuItems }
         .onDrag { dragGroup() }
+        // The tinted padding around the rows: a tab joins the group.
+        .modifier(VerticalTabsDropTarget(target: .card(info.id), store: store))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(info.name.isEmpty ? "Tab group" : "Tab group \(info.name)")
     }
@@ -149,7 +151,10 @@ struct VerticalTabsGroupCard: View {
                     .focused($renameFocused)
                     .onAppear {
                         renameText = store.host?.groupName(info.id) ?? info.name
-                        renameFocused = true
+                        // After this update: the double-click that opened the
+                        // editor focuses the sidebar, whose first field (Filter)
+                        // would otherwise take the keys.
+                        DispatchQueue.main.async { renameFocused = true }
                     }
                     .onSubmit { finishRename(commit: true) }
                     .onExitCommand { finishRename(commit: false) }

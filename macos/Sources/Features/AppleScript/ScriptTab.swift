@@ -142,6 +142,7 @@ final class ScriptTab: NSObject {
         }
 
         tabContainerWindow.makeKeyAndOrderFront(nil)
+        VerticalTabsManager.shared.reveal(tabContainerWindow)
         return nil
     }
 

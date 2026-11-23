@@ -1048,6 +1048,8 @@ struct VerticalTabsDrop: DropDelegate {
         case header(UUID)
         /// A collapsed group.
         case pill(UUID)
+        /// An expanded card's padding, outside its rows and header.
+        case card(UUID)
         /// The gap just outside a group's card.
         case edge(UUID, after: Bool)
         /// A section header.
@@ -1109,6 +1111,11 @@ struct VerticalTabsDrop: DropDelegate {
             guard !rows.contains(id) else { return nil }
             return (.tab(id, onto: last, zone: .after), .init(mark: .none, group: group))
 
+        case .card(let group):
+            let rows = store.rows(in: group).map(\.id)
+            guard !rows.contains(id), let last = rows.last else { return nil }
+            return (.tab(id, onto: last, zone: .after), .init(mark: .none, group: group))
+
         case let .edge(group, after):
             let rows = store.rows(in: group).map(\.id).filter { $0 != id }
             guard let anchor = after ? rows.last : rows.first else { return nil }
@@ -1132,7 +1139,7 @@ struct VerticalTabsDrop: DropDelegate {
             }
             return (.group(dragged, onto: row, after: lowerHalf), .init(mark: .line(row, after: lowerHalf)))
 
-        case .header(let group), .pill(let group):
+        case .header(let group), .pill(let group), .card(let group):
             guard group != dragged, let first = store.rows(in: group).first else { return nil }
             return (.group(dragged, onto: first.id, after: lowerHalf),
                     .init(mark: .groupEdge(group, after: lowerHalf)))
