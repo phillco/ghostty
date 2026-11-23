@@ -19,6 +19,8 @@ final class VerticalTabsAgentClient {
     static let maxBackoff: TimeInterval = 5
     /// A line longer than this drops the connection (a broken peer, not a snapshot).
     static let maxLineBytes = 32 << 20
+    /// Unsent bytes past this drop the connection (a peer that stopped reading).
+    static let maxOutboxBytes = 8 << 20
 
     let socketPath: String
     private let queue = DispatchQueue(label: "com.mitchellh.ghostty.vertical-tabs.agentd", qos: .utility)
@@ -28,6 +30,13 @@ final class VerticalTabsAgentClient {
     // Queue-confined state.
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
+    /// Armed only while `outbox` waits for the socket to drain.
+    private var writeSource: DispatchSourceWrite?
+    /// The connection's sources; the fd closes once every one is cancelled.
+    private var fdSources: DispatchGroup?
+    /// Whole lines not yet written: a large `setTabGroups` overflows the
+    /// socket buffer (8 KB by default), so writes resume on writability.
+    private var outbox = Data()
     private var buffer = Data()
     private var state = VerticalTabs.Agent.Snapshot()
     private var published = VerticalTabs.Agent.Snapshot()
@@ -49,7 +58,8 @@ final class VerticalTabsAgentClient {
     }
 
     deinit {
-        // `stop()` cancels the source, which closes the fd.
+        // Cancelling every source closes the fd.
+        writeSource?.cancel()
         readSource?.cancel()
     }
 
@@ -90,13 +100,14 @@ final class VerticalTabsAgentClient {
         }
     }
 
+    /// Coalesces: while earlier bytes are still draining, newer reports just
+    /// replace `tabGroups`, and the latest goes once the outbox empties.
     private func sendTabGroupsIfChanged() {
-        guard fd >= 0, sentTabGroups != tabGroups else { return }
+        guard fd >= 0, outbox.isEmpty, sentTabGroups != tabGroups else { return }
         // A fresh connection has no groups: an empty report would be a no-op.
         if sentTabGroups == nil, tabGroups.isEmpty { return }
-        let groups = tabGroups
-        guard write(VerticalTabs.Agent.setTabGroupsLine(id: UUID().uuidString, groups: groups)) else { return }
-        sentTabGroups = groups
+        sentTabGroups = tabGroups
+        write(VerticalTabs.Agent.setTabGroupsLine(id: UUID().uuidString, groups: tabGroups))
     }
 
     /// Writes the line `make` builds from a fresh request ID.
@@ -107,15 +118,43 @@ final class VerticalTabsAgentClient {
         }
     }
 
-    /// Writes one whole line; a short write drops the connection. Queue only.
-    @discardableResult
-    private func write(_ line: Data) -> Bool {
-        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        guard written == line.count else {
-            lost()
-            return false
+    /// Queues one whole line and writes what the socket takes now. Queue only.
+    private func write(_ line: Data) {
+        outbox.append(line)
+        guard outbox.count <= Self.maxOutboxBytes else { return lost() }
+        flush()
+    }
+
+    /// Writes `outbox` until it empties or the socket is full; a full socket
+    /// waits for writability, then sends any newer tab groups.
+    private func flush() {
+        while fd >= 0, !outbox.isEmpty {
+            let n = outbox.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if n > 0 {
+                outbox.removeSubrange(outbox.startIndex..<outbox.startIndex + n)
+            } else if n < 0, errno == EINTR {
+                continue
+            } else if n < 0, errno == EAGAIN {
+                armWriteSource()
+                return
+            } else {
+                return lost()
+            }
         }
-        return true
+        guard fd >= 0 else { return }
+        writeSource?.cancel()
+        writeSource = nil
+        sendTabGroupsIfChanged()
+    }
+
+    private func armWriteSource() {
+        guard writeSource == nil, let group = fdSources else { return }
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        group.enter()
+        source.setEventHandler { [weak self] in self?.flush() }
+        source.setCancelHandler { group.leave() }
+        writeSource = source
+        source.resume()
     }
 
     // MARK: Connection (queue only)
@@ -126,9 +165,14 @@ final class VerticalTabsAgentClient {
         guard sock >= 0 else { return scheduleReconnect() }
         fd = sock
         buffer.removeAll(keepingCapacity: true)
+        outbox.removeAll()
+        let group = DispatchGroup()
+        fdSources = group
         let source = DispatchSource.makeReadSource(fileDescriptor: sock, queue: queue)
+        group.enter()
         source.setEventHandler { [weak self] in self?.readAvailable() }
-        source.setCancelHandler { Darwin.close(sock) }
+        source.setCancelHandler { group.leave() }
+        group.notify(queue: queue) { Darwin.close(sock) }
         readSource = source
         source.resume()
         sentTabGroups = nil
@@ -207,8 +251,12 @@ final class VerticalTabsAgentClient {
     }
 
     private func disconnect() {
+        writeSource?.cancel()
+        writeSource = nil
         readSource?.cancel()
         readSource = nil
+        fdSources = nil
+        outbox.removeAll()
         fd = -1
         sentTabGroups = nil
         buffer.removeAll()

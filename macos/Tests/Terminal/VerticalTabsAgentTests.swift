@@ -882,6 +882,29 @@ struct VerticalTabsAgentClientTests {
         #expect(replay["groups"] as? [String: [String: String]] == ["k3": ["id": "H", "name": ""]])
     }
 
+    @Test func aReportLargerThanTheSocketBufferArrivesWholeOnOneConnection() async throws {
+        let server = try Server()
+        let client = VerticalTabsAgentClient(socketPath: server.path) { _ in }
+        client.start()
+        defer { client.stop() }
+        await Task.detached { server.accept() }.value
+        try #require(server.client >= 0)
+        // ~300 KB, far past the 8 KB default send buffer, written before the server reads.
+        var big: [String: VerticalTabs.Agent.TabGroup] = [:]
+        for i in 0..<3000 { big["claude://host/default/session-\(i)"] = .init(id: "G\(i % 7)", name: "Group \(i % 7)") }
+        client.setTabGroups(big)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        // Newer reports while it drains coalesce into the latest, sent after it.
+        client.setTabGroups(["k": .init(id: "A", name: "One")])
+        client.setTabGroups(["k": .init(id: "B", name: "Two")])
+        client.ackReply(key: "k", replyId: "r")
+        let first = try #require(await readJSON(server))
+        #expect((first["groups"] as? [String: Any])?.count == 3000)
+        #expect(try #require(await readJSON(server))["type"] as? String == "ackReply")
+        let latest = try #require(await readJSON(server))
+        #expect(latest["groups"] as? [String: [String: String]] == ["k": ["id": "B", "name": "Two"]])
+    }
+
     @Test func noTabGroupsMeansNothingSentOnConnect() async throws {
         let server = try Server()
         let client = VerticalTabsAgentClient(socketPath: server.path) { _ in }
