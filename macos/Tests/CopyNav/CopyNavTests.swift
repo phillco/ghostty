@@ -116,6 +116,19 @@ struct ClarcReadyTests {
             try ClarcReady.check(data: ready(), ownerUID: 501, myUID: 501, pid: 42, tty: nil)
         }
     }
+
+    @Test func agReadyMatchesFrontendOrLegacyAgent() {
+        #expect(ClarcReady.isAg(ready: ["frontend": "ag", "agent": "agy"]))
+        // `frontend` wins whatever `agent` says.
+        #expect(ClarcReady.isAg(ready: ["frontend": "ag", "agent": "claude"]))
+        #expect(ClarcReady.isAg(ready: ["frontend": "ag"]))
+        // Older `ag` sends only `agent`.
+        #expect(ClarcReady.isAg(ready: ["agent": "agy"]))
+        #expect(!ClarcReady.isAg(ready: ["agent": "claude"]))
+        #expect(!ClarcReady.isAg(ready: ["frontend": "clarc", "agent": "claude"]))
+        #expect(!ClarcReady.isAg(ready: ["frontend": "AG"]))
+        #expect(!ClarcReady.isAg(ready: [:]))
+    }
 }
 
 /// A fake `ag` on a real Unix socket in a private directory.

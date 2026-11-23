@@ -234,7 +234,13 @@ enum ClarcReady {
         }
     }
 
-    /// Pid of the live `ag` (agent "agy") whose `.ready` is ours and names `tty`.
+    /// Whether a `.ready` file is `ag`'s: `"frontend": "ag"` (current `ag`,
+    /// whatever its `agent`), or the legacy `"agent": "agy"`.
+    static func isAg(ready json: [String: Any]) -> Bool {
+        json["frontend"] as? String == "ag" || json["agent"] as? String == "agy"
+    }
+
+    /// Pid of the live `ag` whose `.ready` is ours and names `tty`.
     static func agPID(tty: String) -> Int32? {
         let want = bareTTY(tty)
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
@@ -242,7 +248,7 @@ enum ClarcReady {
             guard let pid = Int32(name.dropFirst(13).dropLast(6)),
                   let (data, owner) = try? readOwned("\(directory)/\(name)"), owner == getuid(),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  json["agent"] as? String == "agy",
+                  isAg(ready: json),
                   (json["pid"] as? NSNumber)?.int32Value == pid,
                   (json["tty"] as? String).map(bareTTY) == want,
                   ForegroundJob.process(pid)?.isAg == true else { continue }
