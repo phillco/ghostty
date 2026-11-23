@@ -36,6 +36,10 @@ final class VerticalTabsAgentClient {
     private let mailboxLock = NSLock()
     private var backoff = minBackoff
     private var running = false
+    /// The latest `setTabGroups` map, and what this connection last sent
+    /// (nil: nothing yet, so a new connection starts empty like agentd's view).
+    private var tabGroups: [String: VerticalTabs.Agent.TabGroup] = [:]
+    private var sentTabGroups: [String: VerticalTabs.Agent.TabGroup]?
     private var reconnectScheduled = false
 
     init(socketPath: String = VerticalTabsAgentClient.defaultSocketPath,
@@ -76,14 +80,42 @@ final class VerticalTabsAgentClient {
         send { VerticalTabs.Agent.resolveTitleLine(id: $0, key: key, action: action) }
     }
 
+    /// Reports which tab group each session is shown in. agentd keeps it per
+    /// connection and drops it on disconnect, so it's sent again on every
+    /// connect; an unchanged map isn't resent.
+    func setTabGroups(_ groups: [String: VerticalTabs.Agent.TabGroup]) {
+        queue.async { [self] in
+            tabGroups = groups
+            sendTabGroupsIfChanged()
+        }
+    }
+
+    private func sendTabGroupsIfChanged() {
+        guard fd >= 0, sentTabGroups != tabGroups else { return }
+        // A fresh connection has no groups: an empty report would be a no-op.
+        if sentTabGroups == nil, tabGroups.isEmpty { return }
+        let groups = tabGroups
+        guard write(VerticalTabs.Agent.setTabGroupsLine(id: UUID().uuidString, groups: groups)) else { return }
+        sentTabGroups = groups
+    }
+
     /// Writes the line `make` builds from a fresh request ID.
     private func send(_ make: @escaping (String) -> Data) {
         queue.async { [self] in
             guard fd >= 0 else { return }
-            let line = make(UUID().uuidString)
-            let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-            if written != line.count { lost() }
+            write(make(UUID().uuidString))
         }
+    }
+
+    /// Writes one whole line; a short write drops the connection. Queue only.
+    @discardableResult
+    private func write(_ line: Data) -> Bool {
+        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        guard written == line.count else {
+            lost()
+            return false
+        }
+        return true
     }
 
     // MARK: Connection (queue only)
@@ -99,6 +131,8 @@ final class VerticalTabsAgentClient {
         source.setCancelHandler { Darwin.close(sock) }
         readSource = source
         source.resume()
+        sentTabGroups = nil
+        sendTabGroupsIfChanged()
     }
 
     /// A connected, non-blocking socket, or -1. Connecting to a local Unix
@@ -176,6 +210,7 @@ final class VerticalTabsAgentClient {
         readSource?.cancel()
         readSource = nil
         fd = -1
+        sentTabGroups = nil
         buffer.removeAll()
         if !state.isEmpty || !state.attachments.isEmpty {
             state = .init()

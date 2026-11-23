@@ -225,6 +225,7 @@ final class VerticalTabsGroupHost {
     }
 
     func tearDown() {
+        manager.reportTabGroups(nil, from: self)
         windowsObservation?.invalidate()
         windowsObservation = nil
         hostingView.removeFromSuperview()
@@ -288,6 +289,8 @@ final class VerticalTabsGroupHost {
         let width = manager.settings.width
         // Acked replies already show as read.
         let agents = manager.displayedAgentSnapshot
+        // Every matched split's session, for `setTabGroups`.
+        var sessionKeys: [ObjectIdentifier: [String]] = [:]
         tabs = windows.map { window in
             let tracker = manager.tracker(for: window)
             tracker.syncBackdrop(in: window, width: width, color: window.preferredBackgroundColor)
@@ -310,6 +313,7 @@ final class VerticalTabsGroupHost {
                 let sessions = Self.orderedSurfaces(controller).compactMap {
                     agents.session(for: Self.agentTerminal($0))
                 }
+                sessionKeys[ObjectIdentifier(window)] = sessions.map(\.key)
                 agent = VerticalTabs.Agent.summary(of: sessions)
                 agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
                 titleSession = sessions.first
@@ -414,6 +418,14 @@ final class VerticalTabsGroupHost {
                 isPinned: members.first.map(arrangement.isPinned) ?? false, count: members.count)
         }
         if store.groups != infos { store.groups = infos }
+        var tabGroups: [String: VerticalTabs.Agent.TabGroup] = [:]
+        for (tab, group) in arrangement.groupOf {
+            guard let record = groupRecords[group] else { continue }
+            for key in sessionKeys[tab] ?? [] {
+                tabGroups[key] = .init(id: group.uuidString, name: record.name)
+            }
+        }
+        manager.reportTabGroups(tabGroups, from: self)
         if let renaming = store.renamingGroupID, infos[renaming] == nil { store.renamingGroupID = nil }
         nextAgentTick = nextTick
         if let nextTick { manager.scheduleAgentTick(after: nextTick) }

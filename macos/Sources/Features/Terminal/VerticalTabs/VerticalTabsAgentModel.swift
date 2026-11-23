@@ -104,8 +104,13 @@ extension VerticalTabs.Agent {
         var manualTitle: Bool = false
         /// `agentd-note-nudger`'s contrastive 2–4 word title, else "".
         var autoTitle: String = ""
-        /// `provisional` (a draft, or Turn 1 in flight) or `locked`.
+        /// `autoTitle` names an unsent draft (italic); nil from daemons
+        /// that predate it, which send only `autoTitleState`.
+        var autoTitleProvisional: Bool?
+        /// Legacy `provisional` | `locked`, read only without `autoTitleProvisional`.
         var autoTitleState: String = ""
+        /// Phil cleared the auto-title (`resolveTitle clear`).
+        var autoTitleCleared: Bool = false
         /// A suggested rename after a pivot; only applied on request (`resolveTitle`).
         var suggestedTitle: String = ""
 
@@ -115,8 +120,8 @@ extension VerticalTabs.Agent {
             lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
             note: Note? = nil, childJobs: [ChildJob] = [],
             provider: String = "", peerName: String = "", title: String = "",
-            manualTitle: Bool = false, autoTitle: String = "", autoTitleState: String = "",
-            suggestedTitle: String = ""
+            manualTitle: Bool = false, autoTitle: String = "", autoTitleProvisional: Bool? = nil,
+            autoTitleState: String = "", autoTitleCleared: Bool = false, suggestedTitle: String = ""
         ) {
             self.key = key
             self.status = status
@@ -134,7 +139,9 @@ extension VerticalTabs.Agent {
             self.title = title
             self.manualTitle = manualTitle
             self.autoTitle = autoTitle
+            self.autoTitleProvisional = autoTitleProvisional
             self.autoTitleState = autoTitleState
+            self.autoTitleCleared = autoTitleCleared
             self.suggestedTitle = suggestedTitle
         }
 
@@ -157,14 +164,23 @@ extension VerticalTabs.Agent {
             childJobs = try c.decodeIfPresent([ChildJob].self, forKey: .childJobs) ?? []
             manualTitle = try c.decodeIfPresent(Bool.self, forKey: .manualTitle) ?? false
             autoTitle = try c.decodeIfPresent(String.self, forKey: .autoTitle) ?? ""
+            autoTitleProvisional = try c.decodeIfPresent(Bool.self, forKey: .autoTitleProvisional)
             autoTitleState = try c.decodeIfPresent(String.self, forKey: .autoTitleState) ?? ""
+            autoTitleCleared = try c.decodeIfPresent(Bool.self, forKey: .autoTitleCleared) ?? false
             suggestedTitle = try c.decodeIfPresent(String.self, forKey: .suggestedTitle) ?? ""
         }
 
         private enum CodingKeys: String, CodingKey {
             case key, provider, nativeId, peerName, title, status, awaitingKind, turnSinceMs, lastPromptMs
             case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs
-            case manualTitle, autoTitle, autoTitleState, suggestedTitle
+            case manualTitle, autoTitle, autoTitleProvisional, autoTitleState, autoTitleCleared, suggestedTitle
+        }
+
+        /// Whether `autoTitle` is a draft title (italic): `autoTitleProvisional`,
+        /// else the legacy `autoTitleState`. Never for a named session or an empty title.
+        var isAutoTitleProvisional: Bool {
+            guard !manualTitle, VerticalTabs.Agent.oneLine(autoTitle) != nil else { return false }
+            return autoTitleProvisional ?? (autoTitleState == "provisional")
         }
     }
 
@@ -234,6 +250,37 @@ extension VerticalTabs.Agent {
         var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
         data.append(0x0A)
         return data
+    }
+
+    /// A sidebar tab group a session is shown in (`setTabGroups`). An empty
+    /// name is a headerless group.
+    struct TabGroup: Equatable {
+        var id: String
+        var name: String
+    }
+
+    /// `{"type":"setTabGroups",...}` as one NDJSON line, newline included: every
+    /// grouped session this connection reports, replacing the last report.
+    static func setTabGroupsLine(id: String, groups: [String: TabGroup]) -> Data {
+        let map = groups.mapValues { ["id": $0.id, "name": $0.name] }
+        let object: [String: Any] = ["type": "setTabGroups", "id": id, "groups": map]
+        var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        data.append(0x0A)
+        return data
+    }
+
+    /// Merges per-window reports into one: a session in two windows' groups
+    /// (it can't be, short of a stale match) goes to the lowest group ID, so
+    /// the merge doesn't depend on dictionary order.
+    static func mergeTabGroups<S: Sequence>(_ reports: S) -> [String: TabGroup] where S.Element == [String: TabGroup] {
+        var merged: [String: TabGroup] = [:]
+        for report in reports {
+            for (key, group) in report {
+                if let existing = merged[key], existing.id <= group.id { continue }
+                merged[key] = group
+            }
+        }
+        return merged
     }
 
     /// `ttys004` for `/dev/ttys004` or `ttys004` (as `agentd`'s `normTTY`); nil for none.
@@ -602,7 +649,7 @@ extension VerticalTabs.Agent {
         }
         return .init(
             text: auto,
-            isProvisional: session.autoTitleState == "provisional",
+            isProvisional: session.isAutoTitleProvisional,
             suggestion: suggestion,
             replacedTitle: auto == terminalTitle || terminalTitle.isEmpty ? nil : terminalTitle)
     }

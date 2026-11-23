@@ -131,6 +131,68 @@ struct VerticalTabsAgentTests {
         #expect(state.sessions["a"]?.autoTitleState == "locked")
     }
 
+    @Test func decodesAutoTitleProvisional() throws {
+        var state = Agent.Snapshot()
+        state.apply(try frame(#"""
+        {"type":"snapshot","sessions":[{"key":"a","autoTitle":"Draft","autoTitleProvisional":true},\#
+        {"key":"b","autoTitle":"Settled"},\#
+        {"key":"c","autoTitle":"Old Daemon Draft","autoTitleState":"provisional"},\#
+        {"key":"d","autoTitle":"Rollout","autoTitleProvisional":false,"autoTitleState":"provisional"},\#
+        {"key":"e","autoTitle":"Both","autoTitleProvisional":true,"autoTitleState":"provisional","autoTitleCleared":true}]}
+        """#))
+        let a = try #require(state.sessions["a"])
+        #expect(a.autoTitleProvisional == true && a.isAutoTitleProvisional)
+        // Omitted (agentd's omitempty false): settled, upright.
+        let b = try #require(state.sessions["b"])
+        #expect(b.autoTitleProvisional == nil && !b.isAutoTitleProvisional && !b.autoTitleCleared)
+        // An older daemon: the legacy state still italicizes.
+        #expect(try #require(state.sessions["c"]).isAutoTitleProvisional)
+        // The new field wins over the legacy one.
+        #expect(try #require(state.sessions["d"]).isAutoTitleProvisional == false)
+        #expect(try #require(state.sessions["e"]).autoTitleCleared)
+    }
+
+    @Test func provisionalNeedsAnUnnamedSessionWithATitle() {
+        #expect(!Agent.Session(key: "k", manualTitle: true, autoTitle: "A", autoTitleProvisional: true)
+            .isAutoTitleProvisional)
+        #expect(!Agent.Session(key: "k", autoTitle: " ", autoTitleProvisional: true).isAutoTitleProvisional)
+        let title = Agent.tabTitle(
+            terminalTitle: "Claude Code", hasCustomTitle: false,
+            session: Agent.Session(key: "k", autoTitle: "Draft", autoTitleProvisional: true))
+        #expect(title == .init(text: "Draft", isProvisional: true, replacedTitle: "Claude Code"))
+        // Ghostty's own rename still beats it.
+        #expect(Agent.tabTitle(
+            terminalTitle: "Mine", hasCustomTitle: true,
+            session: Agent.Session(key: "k", autoTitle: "Draft", autoTitleProvisional: true)) == .init(text: "Mine"))
+    }
+
+    @Test func setTabGroupsLineIsOneJSONLine() throws {
+        let line = Agent.setTabGroupsLine(id: "1", groups: [
+            "claude://x/a": .init(id: "G1", name: "PopLab"), "codex://x/b": .init(id: "G2", name: ""),
+        ])
+        #expect(line.last == 0x0A)
+        #expect(!line.dropLast().contains(0x0A))
+        let object = try #require(try JSONSerialization.jsonObject(with: line.dropLast()) as? [String: Any])
+        #expect(object["type"] as? String == "setTabGroups" && object["id"] as? String == "1")
+        let groups = try #require(object["groups"] as? [String: [String: String]])
+        #expect(groups == ["claude://x/a": ["id": "G1", "name": "PopLab"], "codex://x/b": ["id": "G2", "name": ""]])
+        // An empty report clears this connection's groups, so it still carries the key.
+        let empty = try #require(try JSONSerialization.jsonObject(
+            with: Agent.setTabGroupsLine(id: "2", groups: [:]).dropLast()) as? [String: Any])
+        #expect((empty["groups"] as? [String: Any])?.isEmpty == true)
+    }
+
+    @Test func tabGroupReportsMergeAcrossWindows() {
+        let a: [String: Agent.TabGroup] = ["s1": .init(id: "A", name: "One"), "dup": .init(id: "Z", name: "Late")]
+        let b: [String: Agent.TabGroup] = ["s2": .init(id: "B", name: "Two"), "dup": .init(id: "M", name: "Early")]
+        let expected: [String: Agent.TabGroup] = [
+            "s1": .init(id: "A", name: "One"), "s2": .init(id: "B", name: "Two"), "dup": .init(id: "M", name: "Early"),
+        ]
+        #expect(Agent.mergeTabGroups([a, b]) == expected)
+        #expect(Agent.mergeTabGroups([b, a]) == expected)
+        #expect(Agent.mergeTabGroups([[String: Agent.TabGroup]]()).isEmpty)
+    }
+
     @Test(arguments: [Agent.TitleAction.accept, .dismiss, .clear])
     func resolveTitleLineIsOneJSONLine(action: Agent.TitleAction) throws {
         let line = Agent.resolveTitleLine(id: "1", key: "k", action: action)
@@ -774,6 +836,62 @@ struct VerticalTabsAgentClientTests {
         server.dropClient()
         await waitFor { updates.all.last?.isEmpty == true }
         #expect(updates.all.last?.isEmpty == true)
+    }
+
+    private func readJSON(_ server: Server) async -> [String: Any]? {
+        let line = await Task.detached { server.readLine() }.value
+        return line.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    }
+
+    @Test func tabGroupsAreSentOnConnectDedupedAndReplayedOnReconnect() async throws {
+        let server = try Server()
+        let client = VerticalTabsAgentClient(socketPath: server.path) { _ in }
+        // Reported before any connection: sent once connected.
+        let first: [String: VerticalTabs.Agent.TabGroup] = ["k1": .init(id: "G", name: "Alpha")]
+        client.setTabGroups(first)
+        client.start()
+        defer { client.stop() }
+        await Task.detached { server.accept() }.value
+        try #require(server.client >= 0)
+        let hello = try #require(await readJSON(server))
+        #expect(hello["type"] as? String == "setTabGroups")
+        #expect(hello["groups"] as? [String: [String: String]] == ["k1": ["id": "G", "name": "Alpha"]])
+
+        // Unchanged: not resent (the next line is the ack).
+        client.setTabGroups(first)
+        client.ackReply(key: "k1", replyId: "r")
+        #expect(try #require(await readJSON(server))["type"] as? String == "ackReply")
+
+        // Renamed and a tab added, then everything ungrouped.
+        client.setTabGroups(["k1": .init(id: "G", name: "Beta"), "k2": .init(id: "G", name: "Beta")])
+        let renamed = try #require(await readJSON(server))
+        #expect(renamed["groups"] as? [String: [String: String]]
+            == ["k1": ["id": "G", "name": "Beta"], "k2": ["id": "G", "name": "Beta"]])
+        client.setTabGroups([:])
+        let cleared = try #require(await readJSON(server))
+        #expect(cleared["type"] as? String == "setTabGroups" && (cleared["groups"] as? [String: Any])?.isEmpty == true)
+
+        // A new connection starts empty on agentd's side: the latest map goes again.
+        client.setTabGroups(["k3": .init(id: "H", name: "")])
+        _ = try #require(await readJSON(server))
+        server.dropClient()
+        await Task.detached { server.accept() }.value
+        try #require(server.client >= 0)
+        let replay = try #require(await readJSON(server))
+        #expect(replay["type"] as? String == "setTabGroups")
+        #expect(replay["groups"] as? [String: [String: String]] == ["k3": ["id": "H", "name": ""]])
+    }
+
+    @Test func noTabGroupsMeansNothingSentOnConnect() async throws {
+        let server = try Server()
+        let client = VerticalTabsAgentClient(socketPath: server.path) { _ in }
+        client.setTabGroups([:])
+        client.start()
+        defer { client.stop() }
+        await Task.detached { server.accept() }.value
+        try #require(server.client >= 0)
+        client.ackReply(key: "k", replyId: "r")
+        #expect(try #require(await readJSON(server))["type"] as? String == "ackReply")
     }
 
     @Test func missingSocketStaysSilentAndEmpty() async {

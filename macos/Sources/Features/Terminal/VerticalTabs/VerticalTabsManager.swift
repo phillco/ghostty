@@ -40,6 +40,9 @@ final class VerticalTabsManager: NSObject {
     /// What `agentd` last reported; empty while it isn't running.
     private(set) var agentSnapshot = VerticalTabs.Agent.Snapshot()
     private var agentClient: VerticalTabsAgentClient?
+    /// Each sidebar's grouped sessions; the client gets them merged, so one
+    /// window's report never replaces another's.
+    private var tabGroupReports: [ObjectIdentifier: [String: VerticalTabs.Agent.TabGroup]] = [:]
     /// A one-shot refresh for when an active turn's elapsed age next changes.
     private var agentTickTimer: Timer?
     /// The visibly focused split, and since when; see `evaluateAck`.
@@ -391,6 +394,8 @@ final class VerticalTabsManager: NSObject {
     private func host(for tabGroup: NSWindowTabGroup) -> VerticalTabsGroupHost {
         let key = ObjectIdentifier(tabGroup)
         if let host = hosts[key], host.tabGroup === tabGroup { return host }
+        // A reused identifier: the old group is gone, and so are its groups.
+        if let stale = hosts[key] { reportTabGroups(nil, from: stale) }
         let host = VerticalTabsGroupHost(tabGroup: tabGroup, manager: self)
         hosts[key] = host
         return host
@@ -466,7 +471,17 @@ final class VerticalTabsManager: NSObject {
             self?.agentDidUpdate(snapshot)
         }
         agentClient = client
+        client.setTabGroups(VerticalTabs.Agent.mergeTabGroups(tabGroupReports.values))
         client.start()
+    }
+
+    /// `host`'s grouped sessions (nil once it's gone), sent to `agentd` merged
+    /// with every other window's whenever the merge changes.
+    func reportTabGroups(_ groups: [String: VerticalTabs.Agent.TabGroup]?, from host: VerticalTabsGroupHost) {
+        let key = ObjectIdentifier(host)
+        guard tabGroupReports[key] != groups else { return }
+        tabGroupReports[key] = groups
+        agentClient?.setTabGroups(VerticalTabs.Agent.mergeTabGroups(tabGroupReports.values))
     }
 
     /// Sends Rename to/Dismiss for a session's suggested title.
