@@ -475,7 +475,10 @@ final class VerticalTabsGroupHost {
         _ arrangement: VerticalTabs.Arrangement?, renaming: Set<UUID> = [],
         prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
     ) {
-        guard let arrangement else { return }
+        guard var arrangement else { return }
+        // Recents rows hold their place in the tab order: a move in Open
+        // shouldn't reshuffle what Recents hides.
+        arrangement = arrangement.keepingSlots(of: Set(sections.recents.map(\.id)), from: self.arrangement)
         applyPins(arrangement)
         saveGroups(arrangement, renaming: renaming, prepare: prepare)
         reorderTabGroup(to: arrangement.native)
@@ -630,6 +633,8 @@ final class VerticalTabsGroupHost {
         // isn't reparented mid-event, then hand keyboard focus to the terminal.
         store.markSelected(id)
         pendingSelection = id
+        // Picked outright (Filter, even the tab already selected): never leave it in a collapsed group.
+        if let group = arrangement.groupOf[id] { updateGroup(group, refresh: false) { $0.isCollapsed = false } }
         // A click reads the tab: its reply acks at once, with no dwell.
         if let terminal = window as? TerminalWindow { manager.markExplicitSelection(terminal) }
         DispatchQueue.main.async { [weak self] in

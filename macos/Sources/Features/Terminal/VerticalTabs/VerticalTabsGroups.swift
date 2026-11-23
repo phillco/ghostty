@@ -254,6 +254,27 @@ extension VerticalTabs {
             return result
         }
 
+        /// Puts the `fixed` unpinned tabs (Recents rows, which a drag in Open
+        /// can't see) back in the slots they held in `old`; the other
+        /// unpinned tabs fill the remaining slots in their new order.
+        func keepingSlots(of fixed: Set<ID>, from old: Arrangement) -> Arrangement {
+            guard !fixed.isEmpty else { return self }
+            var moving = unpinned.filter { !fixed.contains($0) }.makeIterator()
+            var rebuilt: [ID] = []
+            for id in old.unpinned {
+                if fixed.contains(id) {
+                    if unpinned.contains(id) { rebuilt.append(id) }
+                } else if let next = moving.next() {
+                    rebuilt.append(next)
+                }
+            }
+            while let next = moving.next() { rebuilt.append(next) }
+            rebuilt += unpinned.filter { fixed.contains($0) && !rebuilt.contains($0) }
+            var result = self
+            result.unpinned = rebuilt
+            return result.normalized()
+        }
+
         /// Ungroups every tab of `group`, leaving them in place.
         func ungrouping(_ group: UUID) -> Arrangement {
             var result = self

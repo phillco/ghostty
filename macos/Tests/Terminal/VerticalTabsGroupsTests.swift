@@ -318,6 +318,20 @@ struct VerticalTabsGroupsTests {
         #expect(holdsInvariants(result))
     }
 
+    @Test func recentsKeepTheirSlotsWhenOpenReorders() throws {
+        // Native [2, R5, 6]; 5 sits in Recents, so Open shows [2, 6].
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 5, 6]))
+        let moved = try #require(a.movingTab(id(2), to: id(6), zone: .after))
+        #expect(moved.unpinned == ids([5, 6, 2]))
+        #expect(moved.keepingSlots(of: [id(5)], from: a).unpinned == ids([6, 5, 2]))
+        // Pinning a tab frees its slot; the rest close up around Recents.
+        let pinned = try #require(a.togglingPin(id(2)))
+        #expect(pinned.keepingSlots(of: [id(5)], from: a).unpinned == ids([6, 5]))
+        // A group that would straddle a Recents slot still ends up contiguous.
+        let grouped = try #require(a.movingTab(id(2), to: id(6), zone: .makeGroup))
+        #expect(holdsInvariants(grouped.keepingSlots(of: [id(5)], from: a)))
+    }
+
     @Test func ungroupingLeavesTabsInPlace() {
         let result = arrangement.ungrouping(g1)
         #expect(result.native == arrangement.native)
