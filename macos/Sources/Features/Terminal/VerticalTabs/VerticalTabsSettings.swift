@@ -71,6 +71,8 @@ final class VerticalTabsSettings: ObservableObject {
         static let recentsCollapsed = "VerticalTabsRecentsCollapsed"
         static let pins = "VerticalTabsPins"
         static let pinsSeen = "VerticalTabsPinsSeen"
+        /// JSON `[VerticalTabs.Group]`.
+        static let groups = "VerticalTabsGroups"
     }
 
     private let defaults: UserDefaults
@@ -232,6 +234,22 @@ final class VerticalTabsSettings: ObservableObject {
     /// Last time each pin key matched a live tab.
     private var pinsSeen: [String: Double]
 
+    /// Tab groups in every window; see `VerticalTabsGroups.swift`.
+    @Published var groups: [VerticalTabs.Group] {
+        didSet {
+            guard !isLoading, groups != oldValue else { return }
+            Self.store(groups, in: defaults)
+        }
+    }
+
+    private static func store(_ groups: [VerticalTabs.Group], in defaults: UserDefaults) {
+        if groups.isEmpty {
+            defaults.removeObject(forKey: Key.groups)
+        } else if let data = try? JSONEncoder().encode(groups) {
+            defaults.set(data, forKey: Key.groups)
+        }
+    }
+
     init(defaults: UserDefaults = .ghostty) {
         self.defaults = defaults
         let stored = Stored(defaults: defaults)
@@ -246,6 +264,7 @@ final class VerticalTabsSettings: ObservableObject {
         recentsCollapsed = stored.recentsCollapsed
         pins = stored.pins
         pinsSeen = stored.pinsSeen
+        groups = stored.groups
         stored.pruneExpiredPins(in: defaults)
         defaults.removeObject(forKey: Key.density)
         loadRowStyleOverride()
@@ -272,6 +291,7 @@ final class VerticalTabsSettings: ObservableObject {
         if showRecents != stored.showRecents { showRecents = stored.showRecents }
         if recentsCollapsed != stored.recentsCollapsed { recentsCollapsed = stored.recentsCollapsed }
         if pins != stored.pins { pins = stored.pins }
+        if groups != stored.groups { groups = stored.groups }
         pinsSeen = stored.pinsSeen
         stored.pruneExpiredPins(in: defaults)
     }
@@ -289,8 +309,10 @@ final class VerticalTabsSettings: ObservableObject {
         let recentsCollapsed: Bool
         let pins: VerticalTabs.Pins
         let pinsSeen: [String: Double]
+        let groups: [VerticalTabs.Group]
         /// Stored pin keys, before expiry.
         private let storedPins: [String]
+        private let storedGroupCount: Int
 
         init(defaults: UserDefaults) {
             enabled = defaults.bool(forKey: Key.enabled)
@@ -311,10 +333,17 @@ final class VerticalTabsSettings: ObservableObject {
             let live = storedPins.filter { now - (seen[$0] ?? now) < VerticalTabsSettings.pinExpiry }
             pins = .init(keys: live)
             pinsSeen = seen.filter { live.contains($0.key) }
+
+            // Groups expire like pins: unseen for the pin expiry.
+            let storedGroups = defaults.data(forKey: Key.groups)
+                .flatMap { try? JSONDecoder().decode([VerticalTabs.Group].self, from: $0) } ?? []
+            storedGroupCount = storedGroups.count
+            groups = storedGroups.filter { $0.lastSeen == 0 || now - $0.lastSeen < VerticalTabsSettings.pinExpiry }
         }
 
         func pruneExpiredPins(in defaults: UserDefaults) {
             if pins.keys != storedPins { defaults.set(pins.keys, forKey: Key.pins) }
+            if groups.count != storedGroupCount { VerticalTabsSettings.store(groups, in: defaults) }
         }
     }
 

@@ -21,6 +21,10 @@ final class VerticalTabsManager: NSObject {
     private var ageTimer: Timer?
     private var recentsCancellable: AnyCancellable?
     private var started = false
+    /// Set once the app is quitting: closing windows then mustn't dissolve groups.
+    private(set) var isTerminating = false
+    /// Surface keys seen on a live tab since launch; see `GroupKeyContext.seen`.
+    private var seenGroupKeys = Set<String>()
 
     // MARK: agentd state
 
@@ -78,6 +82,11 @@ final class VerticalTabsManager: NSObject {
         ) { [weak self] n in
             guard let window = n.object as? TerminalWindow else { return }
             self?.windowDidBecomeMain(window)
+        })
+        observers.append(center.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.isTerminating = true
         })
         observers.append(center.addObserver(
             forName: NSWindow.willCloseNotification, object: nil, queue: .main
@@ -387,6 +396,21 @@ final class VerticalTabsManager: NSObject {
         }
     }
 
+    /// Live surface keys outside `host`'s window, and every key seen since
+    /// launch (this window's included), for reconciling its groups.
+    func groupKeyContext(for host: VerticalTabsGroupHost) -> VerticalTabs.GroupKeyContext {
+        var context = VerticalTabs.GroupKeyContext()
+        for window in terminalWindows {
+            let keys = window.terminalController.map { $0.surfaceTree.map(\.id.uuidString) } ?? []
+            seenGroupKeys.formUnion(keys)
+            let home = window.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier(window)
+            guard window.tabGroup !== host.tabGroup || host.tabGroup == nil else { continue }
+            for key in keys { context.elsewhere[key] = home }
+        }
+        context.seen = seenGroupKeys
+        return context
+    }
+
     func tracker(for window: TerminalWindow) -> WindowTracker {
         let key = ObjectIdentifier(window)
         if let tracker = trackers[key] { return tracker }
@@ -674,6 +698,8 @@ final class WindowTracker {
     var shownActive: Date? { lastActive ?? lastLeft ?? firstLeft }
     /// The pin key this tab matched on the last refresh.
     var claimedPinKey: String?
+    /// The tab group (card) this tab was in on the last refresh.
+    var claimedGroupID: UUID?
     /// The agent platform seen last, kept across ambiguous spinner frames.
     var lastPlatform: VerticalTabs.Platform?
     /// Watches split focus for acknowledging agent replies.

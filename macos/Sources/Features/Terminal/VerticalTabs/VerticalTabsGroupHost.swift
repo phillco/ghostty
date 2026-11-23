@@ -24,6 +24,19 @@ struct VerticalTabRow: Identifiable, Equatable {
     var badge = VerticalTabs.Agent.Badge()
     /// Note and child job lines for the tooltip.
     var details: [String] = []
+    /// The tab group (card) this row is in.
+    var groupID: UUID?
+}
+
+/// A tab group as the sidebar draws it.
+struct VerticalTabGroupInfo: Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    var color: VerticalTabs.GroupColor
+    var isCollapsed: Bool
+    var isPinned: Bool
+    /// Tabs in this window.
+    var count: Int
 }
 
 /// What the sidebar view renders and the actions it can take.
@@ -35,18 +48,49 @@ final class VerticalTabsStore: ObservableObject {
     /// Show the Recents header (possibly collapsed) even when it has no rows.
     @Published var hasRecents: Bool = false
     @Published var renamingID: ObjectIdentifier?
+    /// Groups by ID, for the cards; rows say which they're in.
+    @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
+    @Published var renamingGroupID: UUID?
     /// Bumped to move keyboard focus into the filter field.
     @Published var filterFocusRequest: Int = 0
-    /// The row being dragged to reorder, and where it would land. A cancelled
-    /// drag leaves them set; `dragPayload` proves a drop is that drag.
+    /// The row (or group) being dragged, and where it would land. A
+    /// cancelled drag leaves them set; `dragPayload` proves a drop is that drag.
     var draggingID: ObjectIdentifier?
+    var draggingGroupID: UUID?
     var dragPayload: String?
-    @Published var dropTarget: DropTarget?
+    @Published var drop: DropIndicator?
+    /// The drop target that set `drop`, so leaving another target doesn't clear it.
+    var dropOwner: VerticalTabsDrop.Target?
 
-    struct DropTarget: Equatable {
-        let id: ObjectIdentifier
-        /// Lands after the target row rather than before it.
-        let after: Bool
+    /// A fresh token for a new drag.
+    func newDragPayload() -> String {
+        let payload = VerticalTabsDrop.marker + UUID().uuidString
+        dragPayload = payload
+        return payload
+    }
+
+    /// Groups in sidebar order.
+    var groupOrder: [UUID] {
+        var seen = Set<UUID>()
+        return (pinned + open).compactMap(\.groupID).filter { seen.insert($0).inserted }
+    }
+
+    /// What the sidebar draws for the drop under the pointer.
+    struct DropIndicator: Equatable {
+        enum Mark: Equatable {
+            /// An insertion line before or after a row.
+            case line(ObjectIdentifier, after: Bool)
+            /// The row outlined: dropping makes a group of the two tabs.
+            case makeGroup(ObjectIdentifier)
+            /// A line just outside a group's card.
+            case groupEdge(UUID, after: Bool)
+            /// Only the card brightens (a drop onto its header or pill).
+            case none
+        }
+
+        var mark: Mark
+        /// The card the drop lands in, drawn brighter.
+        var group: UUID?
     }
 
     weak var host: VerticalTabsGroupHost?
@@ -55,8 +99,15 @@ final class VerticalTabsStore: ObservableObject {
     var filteredRows: [VerticalTabRow] {
         guard let host else { return [] }
         let ids = VerticalTabs.filtered(host.sections, filter: filter).map(\.id)
-        let all = Dictionary((pinned + recents + open).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let all = Dictionary(allRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return ids.compactMap { all[$0] }
+    }
+
+    var allRows: [VerticalTabRow] { pinned + recents + open }
+
+    /// A group's rows in order.
+    func rows(in group: UUID) -> [VerticalTabRow] {
+        (pinned + open).filter { $0.groupID == group }
     }
 
     /// Moves the selection highlight now, before the window switch catches up.
@@ -109,6 +160,11 @@ final class VerticalTabsGroupHost {
     private var pendingSelection: ObjectIdentifier?
     /// Seconds until a visible active turn's elapsed age changes; nil for none.
     private(set) var nextAgentTick: TimeInterval?
+    /// The order and grouping as of the last refresh.
+    private(set) var arrangement = VerticalTabs.Arrangement(pinned: [], unpinned: [])
+    /// The selection a collapsed group last expanded for: a newly selected
+    /// tab (Filter, Cmd+N, AppleScript) inside a collapsed group expands it.
+    private var expandedForSelection: ObjectIdentifier?
 
     init(tabGroup: NSWindowTabGroup, manager: VerticalTabsManager) {
         self.tabGroup = tabGroup
@@ -232,27 +288,36 @@ final class VerticalTabsGroupHost {
                 lastActive: tracker.shownActive,
                 claimedPinKey: tracker.claimedPinKey,
                 agent: agent,
-                agentEdge: agentEdge
+                agentEdge: agentEdge,
+                groupID: tracker.claimedGroupID
             )
         }
 
         updatePinKeys()
 
         let pins = manager.settings.pins.keys
-        if enforceOrder, !isReordering, let order = VerticalTabs.pinnedFirstOrder(tabs: tabs, pins: pins) {
-            reorderTabGroup(to: order)
+        let pinnedOrder = VerticalTabs.sections(tabs: tabs, pins: pins, recentsLimit: 0).pinned.map(\.id)
+        arrangement = syncGroups(pinned: pinnedOrder)
+        if enforceOrder, !isReordering,
+           arrangement.pinned != pinnedOrder || arrangement.native != tabs.map(\.id) {
+            applyPins(arrangement)
+            reorderTabGroup(to: arrangement.native)
             refresh(enforceOrder: false)
             return
         }
+        expandForNewSelection(selectedID)
         // Collapsed or hidden Recents must not hide tabs: they stay in Open instead.
         let settings = manager.settings
         let limit = settings.config.recentsLimit
         let recentsOff = settings.recentsCollapsed || !settings.showRecents
+        let grouped = Set(arrangement.groupOf.keys)
         sections = VerticalTabs.sections(
             tabs: tabs, pins: pins, recentsLimit: recentsOff ? 0 : limit,
-            keepInRecents: keptRecents)
+            keepInRecents: keptRecents, grouped: grouped)
+        let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        sections.hidden = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
         let hasRecents = settings.showRecents && limit > 0
-            && VerticalTabs.hasRecentCandidates(tabs: tabs, pins: pins)
+            && VerticalTabs.hasRecentCandidates(tabs: tabs, pins: pins, grouped: grouped)
         if store.hasRecents != hasRecents { store.hasRecents = hasRecents }
         let now = Date()
         let icons = VerticalTabsProjectIconStore.shared
@@ -280,7 +345,8 @@ final class VerticalTabsGroupHost {
                     awaitingKind: tab.agent?.awaitingKind ?? "",
                     edge: tab.agentEdge,
                     badge: tab.agent?.badge ?? .init(),
-                    details: tab.agent?.details ?? []
+                    details: tab.agent?.details ?? [],
+                    groupID: arrangement.groupOf[tab.id]
                 )
             }
         }
@@ -290,6 +356,16 @@ final class VerticalTabsGroupHost {
         if store.pinned != pinnedRows { store.pinned = pinnedRows }
         if store.recents != recentRows { store.recents = recentRows }
         if store.open != openRows { store.open = openRows }
+        var infos: [UUID: VerticalTabGroupInfo] = [:]
+        for id in arrangement.groupIDs {
+            guard let record = groupRecords[id] else { continue }
+            let members = arrangement.members(of: id)
+            infos[id] = .init(
+                id: id, name: record.name, color: record.color, isCollapsed: record.isCollapsed,
+                isPinned: members.first.map(arrangement.isPinned) ?? false, count: members.count)
+        }
+        if store.groups != infos { store.groups = infos }
+        if let renaming = store.renamingGroupID, infos[renaming] == nil { store.renamingGroupID = nil }
         nextAgentTick = nextTick
         if let nextTick { manager.scheduleAgentTick(after: nextTick) }
 
@@ -322,6 +398,218 @@ final class VerticalTabsGroupHost {
             }
         }
         manager.settings.markSeen(matches.map(\.key))
+    }
+
+    // MARK: Groups
+
+    /// Resolves each tab's group, restores the group invariants and brings
+    /// the records in line, returning the arrangement to show.
+    private func syncGroups(pinned: [ObjectIdentifier]) -> VerticalTabs.Arrangement {
+        let context = manager.groupKeyContext(for: self)
+        let groups = manager.settings.groups
+        var groupOf = VerticalTabs.groupMembership(tabs: tabs, groups: groups)
+        for id in VerticalTabs.groupEvictions(groupOf: groupOf, tabs: tabs, groups: groups, context: context) {
+            groupOf[id] = nil
+        }
+        let pinnedSet = Set(pinned)
+        var result = VerticalTabs.Arrangement(
+            pinned: pinned, unpinned: tabs.map(\.id).filter { !pinnedSet.contains($0) }, groupOf: groupOf
+        ).normalized()
+        result.groupOf = saveGroups(result, context: context).groupOf
+        return result
+    }
+
+    /// Writes the records `arrangement` implies and each tab's claim.
+    @discardableResult
+    private func saveGroups(
+        _ arrangement: VerticalTabs.Arrangement, context: VerticalTabs.GroupKeyContext? = nil,
+        renaming: Set<UUID> = [], prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
+    ) -> (groups: [VerticalTabs.Group], groupOf: [ObjectIdentifier: UUID]) {
+        var groups = manager.settings.groups
+        prepare?(&groups)
+        let reconciled = VerticalTabs.reconcileGroups(
+            groups, arrangement: arrangement, tabs: tabs, names: groupNames(),
+            context: context ?? manager.groupKeyContext(for: self), renaming: renaming)
+        // Quitting may close windows first: their groups must survive it.
+        if !manager.isTerminating, manager.settings.groups != reconciled.groups {
+            manager.settings.groups = reconciled.groups
+        }
+        for index in tabs.indices {
+            let group = reconciled.groupOf[tabs[index].id]
+            tabs[index].groupID = group
+            if let window = windowsByID[tabs[index].id] { manager.tracker(for: window).claimedGroupID = group }
+        }
+        return reconciled
+    }
+
+    /// What an auto-named group is named after: each tab's project, else folder.
+    private func groupNames() -> [ObjectIdentifier: String] {
+        let icons = VerticalTabsProjectIconStore.shared
+        var names: [ObjectIdentifier: String] = [:]
+        for tab in tabs {
+            if let name = icons.icon(forPath: tab.path)?.project ?? tab.folder { names[tab.id] = name }
+        }
+        return names
+    }
+
+    /// Expands the collapsed group a newly selected tab is in, so the
+    /// selection is always visible.
+    private func expandForNewSelection(_ selected: ObjectIdentifier?) {
+        guard let selected, selected != expandedForSelection else { return }
+        expandedForSelection = selected
+        guard let group = arrangement.groupOf[selected] else { return }
+        updateGroup(group, refresh: false) { $0.isCollapsed = false }
+    }
+
+    private func updateGroup(_ id: UUID, refresh again: Bool = true, _ change: (inout VerticalTabs.Group) -> Void) {
+        var groups = manager.settings.groups
+        guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
+        change(&groups[index])
+        guard groups != manager.settings.groups else { return }
+        manager.settings.groups = groups
+        if again { refresh() }
+    }
+
+    /// Makes `arrangement` real: pins, group records, claims and tab order.
+    private func commit(
+        _ arrangement: VerticalTabs.Arrangement?, renaming: Set<UUID> = [],
+        prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
+    ) {
+        guard let arrangement else { return }
+        applyPins(arrangement)
+        saveGroups(arrangement, renaming: renaming, prepare: prepare)
+        reorderTabGroup(to: arrangement.native)
+        refresh()
+    }
+
+    private func applyPins(_ arrangement: VerticalTabs.Arrangement) {
+        let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var pins = manager.settings.pins
+        pins.setVisible(arrangement.pinned.compactMap { byID[$0] }, among: tabs)
+        if pins != manager.settings.pins { manager.settings.pins = pins }
+    }
+
+    /// Groups touched by a change from `old` to `new`: auto names follow them.
+    private func changedGroups(_ old: VerticalTabs.Arrangement, _ new: VerticalTabs.Arrangement?) -> Set<UUID> {
+        guard let new else { return [] }
+        let ids = Set(old.groupOf.values).union(new.groupOf.values)
+        return ids.filter { Set(old.members(of: $0)) != Set(new.members(of: $0)) }
+    }
+
+    /// What a drag dropped where.
+    enum Drop: Equatable {
+        case tab(ObjectIdentifier, onto: ObjectIdentifier, zone: VerticalTabs.DropZone)
+        case group(UUID, onto: ObjectIdentifier, after: Bool)
+    }
+
+    func perform(_ drop: Drop) {
+        refresh()
+        let old = arrangement
+        let new: VerticalTabs.Arrangement?
+        switch drop {
+        case let .tab(id, target, zone): new = old.movingTab(id, to: target, zone: zone)
+        case let .group(group, target, after): new = old.movingGroup(group, to: target, after: after)
+        }
+        commit(new, renaming: changedGroups(old, new))
+    }
+
+    func groupID(of id: ObjectIdentifier) -> UUID? { arrangement.groupOf[id] }
+
+    /// `New Group` on a tab: a group of just this tab, kept even alone.
+    func newGroup(with id: ObjectIdentifier) {
+        refresh()
+        guard arrangement.contains(id), arrangement.groupOf[id] == nil else { return }
+        let group = UUID()
+        var new = arrangement
+        new.groupOf[id] = group
+        let color = nextGroupColor()
+        commit(new, renaming: [group]) { $0.append(.init(id: group, color: color, keepsSingle: true)) }
+    }
+
+    func addToGroup(_ id: ObjectIdentifier, group: UUID) {
+        refresh()
+        guard let last = arrangement.members(of: group).last else { return }
+        let old = arrangement
+        let new = last == id ? nil : old.movingTab(id, to: last, zone: .after)
+        commit(new, renaming: changedGroups(old, new))
+    }
+
+    func removeFromGroup(_ id: ObjectIdentifier) {
+        refresh()
+        let old = arrangement
+        let new = old.removingFromGroup(id)
+        commit(new, renaming: changedGroups(old, new))
+    }
+
+    func ungroup(_ group: UUID) {
+        refresh()
+        commit(arrangement.ungrouping(group))
+    }
+
+    func setGroupPinned(_ group: UUID, _ pinned: Bool) {
+        refresh()
+        commit(arrangement.settingGroup(group, pinned: pinned))
+    }
+
+    func setGroupColor(_ group: UUID, _ color: VerticalTabs.GroupColor) {
+        updateGroup(group) { $0.color = color }
+    }
+
+    /// A rename (even to nothing) is the user's: the name stops following the tabs.
+    func renameGroup(_ group: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != groupName(group) else { return }
+        updateGroup(group) {
+            $0.name = trimmed
+            $0.nameIsAuto = false
+        }
+    }
+
+    func groupName(_ group: UUID) -> String {
+        manager.settings.groups.first { $0.id == group }?.name ?? ""
+    }
+
+    /// Collapsing the group holding the selected tab first selects the
+    /// nearest tab still visible, if any.
+    func setGroupCollapsed(_ group: UUID, _ collapsed: Bool) {
+        refresh()
+        if collapsed, let selected = tabs.first(where: \.isSelected), arrangement.groupOf[selected.id] == group {
+            let hidden = sections.hidden.union(arrangement.members(of: group))
+            if let nearest = VerticalTabs.nearestVisible(to: selected.id, in: sections.visual, hidden: hidden) {
+                select(nearest.id)
+            }
+        }
+        updateGroup(group) { $0.isCollapsed = collapsed }
+    }
+
+    /// Closes every tab in the group, confirming first like Ghostty's own
+    /// close commands when a process is running, and for several tabs.
+    func closeGroup(_ group: UUID) {
+        let controllers = arrangement.members(of: group).compactMap { windowsByID[$0]?.terminalController }
+        guard let first = controllers.first else { return }
+        let busy = controllers.contains { $0.surfaceTree.contains(where: { $0.needsConfirmQuit }) }
+        let closeAll = {
+            first.undoManager?.beginUndoGrouping()
+            for controller in controllers { controller.closeTabImmediately(registerRedo: false) }
+            first.undoManager?.setActionName("Close Group")
+            first.undoManager?.endUndoGrouping()
+        }
+        guard busy || controllers.count > 1 else {
+            DispatchQueue.main.async { closeAll() }
+            return
+        }
+        let anchor = (tabGroup?.selectedWindow as? TerminalWindow)?.terminalController ?? first
+        anchor.confirmClose(
+            messageText: "Close Group?",
+            informativeText: busy
+                ? "At least one tab in the group still has a running process. If you close the group the process will be killed."
+                : "All \(controllers.count) tabs in the group will close."
+        ) { closeAll() }
+    }
+
+    private func nextGroupColor() -> VerticalTabs.GroupColor {
+        let local = Set(arrangement.groupOf.values)
+        return .next(after: manager.settings.groups.filter { local.contains($0.id) }.map(\.color))
     }
 
     func window(for shortcut: VerticalTabs.Shortcut) -> NSWindow? {
@@ -357,26 +645,13 @@ final class VerticalTabsGroupHost {
         }
     }
 
+    /// A grouped tab leaves its group to change sections; a group's only
+    /// tab takes the group along.
     func togglePin(_ id: ObjectIdentifier) {
         refresh()
-        guard let tab = tabs.first(where: { $0.id == id }) else { return }
-        manager.settings.pins.toggle(tab, among: tabs)
-        refresh()
-        applyGroupOrder()
-    }
-
-    func movePinned(fromOffsets source: IndexSet, toOffset destination: Int) {
-        manager.settings.pins.move(
-            visible: sections.pinned, among: tabs, fromOffsets: source, toOffset: destination)
-        refresh()
-        applyGroupOrder()
-    }
-
-    func moveOpen(fromOffsets source: IndexSet, toOffset destination: Int) {
-        let order = VerticalTabs.move(
-            sections.open.map(\.id), in: tabs.map(\.id), fromOffsets: source, toOffset: destination)
-        reorderTabGroup(to: order)
-        refresh()
+        let old = arrangement
+        let new = old.togglingPin(id)
+        commit(new, renaming: changedGroups(old, new))
     }
 
     func close(_ id: ObjectIdentifier) {
@@ -500,12 +775,6 @@ final class VerticalTabsGroupHost {
     }
 
     // MARK: Tab group order
-
-    /// Keeps the real tab order Pinned-first so next/previous tab, AppleScript
-    /// and horizontal mode agree with the sidebar.
-    private func applyGroupOrder() {
-        reorderTabGroup(to: VerticalTabs.groupOrder(tabs: tabs, pins: manager.settings.pins.keys))
-    }
 
     private func reorderTabGroup(to order: [ObjectIdentifier]) {
         guard let tabGroup else { return }

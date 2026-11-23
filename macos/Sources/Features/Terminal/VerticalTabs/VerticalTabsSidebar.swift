@@ -108,22 +108,22 @@ struct VerticalTabsSidebar: View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
                 if isFiltering {
-                    rows(store.filteredRows, section: nil, move: nil)
+                    plainRows(store.filteredRows)
                 } else {
                     if !store.pinned.isEmpty {
                         sectionHeader { Text("Pinned") }
-                        rows(store.pinned, section: \.pinned) { store.host?.movePinned(fromOffsets: $0, toOffset: $1) }
+                        section(store.pinned)
                     }
 
                     if store.hasRecents {
                         sectionHeader { recentsHeader }
                         if !settings.recentsCollapsed {
-                            rows(store.recents, section: nil, move: nil)
+                            plainRows(store.recents)
                         }
                     }
 
                     sectionHeader { Text("Open Tabs") }
-                    rows(store.open, section: \.open) { store.host?.moveOpen(fromOffsets: $0, toOffset: $1) }
+                    section(store.open)
                 }
             }
             .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
@@ -173,31 +173,38 @@ struct VerticalTabsSidebar: View {
             activityIndicator: settings.config.activityIndicator)
     }
 
-    /// - Parameters:
-    ///   - section: the store's rows for this section, read again when a drop lands.
-    ///   - move: reorders this section (`onMove` offsets); nil when it can't be reordered.
-    @ViewBuilder
-    private func rows(
-        _ rows: [VerticalTabRow],
-        section: KeyPath<VerticalTabsStore, [VerticalTabRow]>?,
-        move: ((IndexSet, Int) -> Void)?
-    ) -> some View {
-        ForEach(rows) { row in
-            let view = self.row(row).id(row.id)
-            if let section, let move {
-                view
-                    .onDrag {
-                        let payload = VerticalTabsDrop.marker + UUID().uuidString
-                        store.draggingID = row.id
-                        store.dragPayload = payload
-                        return NSItemProvider(object: payload as NSString)
-                    }
-                    .onDrop(of: [.text], delegate: VerticalTabsDrop(
-                        target: row.id, section: section, store: store, move: move))
-            } else {
-                view
+    /// Rows that can't be dragged or dropped on: Recents and filter results.
+    private func plainRows(_ rows: [VerticalTabRow]) -> some View {
+        ForEach(rows) { row in self.row(row).id(row.id) }
+    }
+
+    /// A draggable section: loose rows and group cards, in order.
+    private func section(_ rows: [VerticalTabRow]) -> some View {
+        ForEach(VerticalTabsSidebarItem.items(rows, groups: store.groups)) { item in
+            switch item {
+            case .tab(let row):
+                draggableRow(row, first: false, last: false)
+            case let .group(info, members):
+                VerticalTabsGroupCard(
+                    info: info, rows: members, store: store, metrics: metrics,
+                    secondarySize: settings.secondaryFontSize
+                ) { row, first, last in
+                    AnyView(draggableRow(row, first: first, last: last))
+                }
             }
         }
+    }
+
+    private func draggableRow(_ row: VerticalTabRow, first: Bool, last: Bool) -> some View {
+        self.row(row)
+            .id(row.id)
+            .onDrag {
+                store.draggingID = row.id
+                store.draggingGroupID = nil
+                return NSItemProvider(object: store.newDragPayload() as NSString)
+            }
+            .modifier(VerticalTabsDropTarget(
+                target: .row(row.id, group: row.groupID, first: first, last: last), store: store))
     }
 
     private func row(_ row: VerticalTabRow) -> some View {
@@ -206,12 +213,40 @@ struct VerticalTabsSidebar: View {
                 Button(row.isPinned ? "Unpin Tab" : "Pin Tab") { store.host?.togglePin(row.id) }
                 Button("Rename Tab…") { store.renamingID = row.id }
                 Divider()
+                groupItems(for: row)
+                Divider()
                 Button("Copy Title") { store.host?.copyTitle(row.id) }
                 Button("Copy ID") { store.host?.copyID(row.id) }
                 Divider()
                 Button("Close Tab") { store.host?.close(row.id) }
                 Button("Close Other Tabs") { store.host?.closeOthers(row.id) }
             }
+    }
+
+    @ViewBuilder
+    private func groupItems(for row: VerticalTabRow) -> some View {
+        if row.groupID == nil {
+            Button("New Group") { store.host?.newGroup(with: row.id) }
+        }
+        let others = store.groupOrder.filter { $0 != row.groupID }.compactMap { store.groups[$0] }
+        if !others.isEmpty {
+            Menu("Add to Group") {
+                ForEach(others) { group in
+                    Button {
+                        store.host?.addToGroup(row.id, group: group.id)
+                    } label: {
+                        Label {
+                            Text(group.name.isEmpty ? "Unnamed Group" : group.name)
+                        } icon: {
+                            Image(nsImage: VerticalTabsGroupStyle.swatch(group.color))
+                        }
+                    }
+                }
+            }
+        }
+        if row.groupID != nil {
+            Button("Remove from Group") { store.host?.removeFromGroup(row.id) }
+        }
     }
 
     // MARK: Divider
@@ -354,6 +389,7 @@ private struct VerticalTabRowView: View {
                 .fill(Color.primary.opacity(row.isSelected ? 0.11 : hovering ? 0.05 : 0))
         )
         .overlay(alignment: dropAfter ? .bottom : .top) { dropIndicator }
+        .overlay { makeGroupOutline }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture {
@@ -389,11 +425,26 @@ private struct VerticalTabRowView: View {
 
     private var hasBadge: Bool { !row.badge.isEmpty }
 
-    private var dropAfter: Bool { store.dropTarget?.after ?? false }
+    private var dropAfter: Bool {
+        if case .line(_, let after) = store.drop?.mark { return after }
+        return false
+    }
+
+    @ViewBuilder
+    private var makeGroupOutline: some View {
+        if store.drop?.mark == .makeGroup(row.id) {
+            RoundedRectangle(cornerRadius: style.metrics.cornerRadius, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                .background(
+                    RoundedRectangle(cornerRadius: style.metrics.cornerRadius, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.12)))
+                .allowsHitTesting(false)
+        }
+    }
 
     @ViewBuilder
     private var dropIndicator: some View {
-        if store.dropTarget?.id == row.id {
+        if case .line(row.id, _) = store.drop?.mark {
             Capsule()
                 .fill(Color.accentColor)
                 .frame(height: 2)
@@ -930,65 +981,167 @@ private struct MiddleClickCatcher: NSViewRepresentable {
     }
 }
 
-/// Drag-to-reorder within one section. The dragged row's ID lives in the
-/// store; the pasteboard carries a per-drag token, so a cancelled drag's
-/// stale ID can't turn a later text drop into a reorder.
-private struct VerticalTabsDrop: DropDelegate {
+/// Measures its view so a drop can tell which zone the pointer is in.
+struct VerticalTabsDropTarget: ViewModifier {
+    let target: VerticalTabsDrop.Target
+    @ObservedObject var store: VerticalTabsStore
+    @State private var height: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { height = proxy.size.height }
+                    .onChange(of: proxy.size.height) { height = $0 }
+            })
+            .onDrop(of: [.text], delegate: VerticalTabsDrop(target: target, height: height, store: store))
+    }
+}
+
+/// Drag and drop for rows and groups. The dragged row's (or group's) ID
+/// lives in the store; the pasteboard carries a per-drag token, so a
+/// cancelled drag's stale ID can't turn a later text drop into a move.
+struct VerticalTabsDrop: DropDelegate {
     static let marker = "ghostty-vertical-tab:"
 
-    let target: ObjectIdentifier
-    /// The section's rows, in order, as the store has them now.
-    let section: KeyPath<VerticalTabsStore, [VerticalTabRow]>
+    /// What's under the pointer.
+    enum Target: Hashable {
+        case row(ObjectIdentifier, group: UUID?, first: Bool, last: Bool)
+        /// A named group's header.
+        case header(UUID)
+        /// A collapsed group.
+        case pill(UUID)
+        /// The gap just outside a group's card.
+        case edge(UUID, after: Bool)
+    }
+
+    let target: Target
+    let height: CGFloat
     let store: VerticalTabsStore
-    let move: (IndexSet, Int) -> Void
 
-    private var offsets: (from: Int, to: Int)? {
-        store.draggingID.flatMap { Self.offsets(moving: $0, onto: target, in: store[keyPath: section]) }
+    typealias Resolved = (drop: VerticalTabsGroupHost.Drop, indicator: VerticalTabsStore.DropIndicator)
+
+    func resolve(y: CGFloat) -> Resolved? {
+        if let id = store.draggingID { return tabDrop(id, y: y) }
+        if let group = store.draggingGroupID { return groupDrop(group, y: y) }
+        return nil
     }
 
-    private static func offsets(
-        moving source: ObjectIdentifier, onto target: ObjectIdentifier, in rows: [VerticalTabRow]
-    ) -> (from: Int, to: Int)? {
-        guard let from = rows.firstIndex(where: { $0.id == source }),
-              let to = rows.firstIndex(where: { $0.id == target }) else { return nil }
-        return (from, to)
+    private var fraction: (CGFloat) -> CGFloat {
+        { height > 0 ? $0 / height : 0.5 }
     }
 
-    func validateDrop(info: DropInfo) -> Bool { offsets != nil }
+    private func tabDrop(_ id: ObjectIdentifier, y: CGFloat) -> Resolved? {
+        switch target {
+        case let .row(row, group, first, last):
+            guard row != id else { return nil }
+            let zone = VerticalTabs.dropZone(
+                y: y, height: height, grouped: group != nil, firstInGroup: first, lastInGroup: last)
+            let mark: VerticalTabsStore.DropIndicator.Mark
+            switch zone {
+            case .before, .after: mark = .line(row, after: zone == .after)
+            case .makeGroup: mark = .makeGroup(row)
+            case .beforeGroup, .afterGroup: mark = group.map { .groupEdge($0, after: zone == .afterGroup) } ?? .none
+            }
+            let into = zone == .before || zone == .after ? group : nil
+            return (.tab(id, onto: row, zone: zone), .init(mark: mark, group: into))
 
-    func dropEntered(info: DropInfo) {
-        guard let offsets, offsets.from != offsets.to else { return }
-        let next = VerticalTabsStore.DropTarget(id: target, after: offsets.from < offsets.to)
-        if store.dropTarget != next { store.dropTarget = next }
+        case .header(let group):
+            let rows = store.rows(in: group).map(\.id)
+            guard let first = rows.first(where: { $0 != id }) else { return nil }
+            if fraction(y) < 0.35 {
+                return (.tab(id, onto: first, zone: .beforeGroup), .init(mark: .groupEdge(group, after: false)))
+            }
+            guard rows.first != id else { return nil }
+            return (.tab(id, onto: first, zone: .before), .init(mark: .none, group: group))
+
+        case .pill(let group):
+            let rows = store.rows(in: group).map(\.id)
+            guard let first = rows.first(where: { $0 != id }), let last = rows.last(where: { $0 != id }) else {
+                return nil
+            }
+            let f = fraction(y)
+            if f < 0.28 {
+                return (.tab(id, onto: first, zone: .beforeGroup), .init(mark: .groupEdge(group, after: false)))
+            }
+            if f > 0.72 {
+                return (.tab(id, onto: last, zone: .afterGroup), .init(mark: .groupEdge(group, after: true)))
+            }
+            guard !rows.contains(id) else { return nil }
+            return (.tab(id, onto: last, zone: .after), .init(mark: .none, group: group))
+
+        case let .edge(group, after):
+            let rows = store.rows(in: group).map(\.id).filter { $0 != id }
+            guard let anchor = after ? rows.last : rows.first else { return nil }
+            return (.tab(id, onto: anchor, zone: after ? .afterGroup : .beforeGroup),
+                    .init(mark: .groupEdge(group, after: after)))
+        }
     }
+
+    private func groupDrop(_ dragged: UUID, y: CGFloat) -> Resolved? {
+        let lowerHalf = fraction(y) > 0.5
+        switch target {
+        case let .row(row, group, first, _):
+            guard group != dragged else { return nil }
+            if let group {
+                // Groups don't nest: another group's rows place it before or after that whole group.
+                let after = !(first && !lowerHalf)
+                return (.group(dragged, onto: row, after: after), .init(mark: .groupEdge(group, after: after)))
+            }
+            return (.group(dragged, onto: row, after: lowerHalf), .init(mark: .line(row, after: lowerHalf)))
+
+        case .header(let group), .pill(let group):
+            guard group != dragged, let first = store.rows(in: group).first else { return nil }
+            return (.group(dragged, onto: first.id, after: lowerHalf),
+                    .init(mark: .groupEdge(group, after: lowerHalf)))
+
+        case let .edge(group, after):
+            guard group != dragged, let first = store.rows(in: group).first else { return nil }
+            return (.group(dragged, onto: first.id, after: after), .init(mark: .groupEdge(group, after: after)))
+        }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        store.draggingID != nil || store.draggingGroupID != nil
+    }
+
+    func dropEntered(info: DropInfo) { show(info) }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: offsets == nil ? .forbidden : .move)
+        DropProposal(operation: show(info) ? .move : .forbidden)
+    }
+
+    @discardableResult
+    private func show(_ info: DropInfo) -> Bool {
+        let resolved = resolve(y: info.location.y)
+        store.dropOwner = target
+        let indicator = resolved?.indicator
+        if store.drop != indicator { store.drop = indicator }
+        return resolved != nil
     }
 
     func dropExited(info: DropInfo) {
-        if store.dropTarget?.id == target { store.dropTarget = nil }
+        guard store.dropOwner == target else { return }
+        store.dropOwner = nil
+        if store.drop != nil { store.drop = nil }
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        let source = store.draggingID
+        let resolved = resolve(y: info.location.y)
         let expected = store.dragPayload
-        store.dropTarget = nil
+        store.drop = nil
+        store.dropOwner = nil
         store.draggingID = nil
+        store.draggingGroupID = nil
         store.dragPayload = nil
-        guard let source, source != target, let expected,
+        guard let resolved, let expected,
               let provider = info.itemProviders(for: [.text]).first else { return false }
-        let (store, section, target, move) = (store, section, target, move)
+        let store = store
         _ = provider.loadObject(ofClass: NSString.self) { object, _ in
             guard (object as? NSString) as String? == expected else { return }
-            DispatchQueue.main.async {
-                // Tabs may have closed or moved while the payload loaded: use
-                // current offsets, and drop the move if either row left.
-                guard let offsets = Self.offsets(moving: source, onto: target, in: store[keyPath: section]),
-                      offsets.from != offsets.to else { return }
-                // `onMove` semantics: insert before the destination offset.
-                move(IndexSet(integer: offsets.from), offsets.from < offsets.to ? offsets.to + 1 : offsets.to)
-            }
+            // Tabs may have closed or moved while the payload loaded; the
+            // host refreshes first and drops a move that no longer applies.
+            DispatchQueue.main.async { store.host?.perform(resolved.drop) }
         }
         return true
     }

@@ -197,8 +197,10 @@ enum VerticalTabs {
         /// The unread/activity bar, apart from `agent`: it survives an
         /// `unknown` status, which yields no summary.
         var agentEdge: Agent.EdgeMark?
+        /// The tab group this tab was in last refresh; see `groupMembership`.
+        var groupID: UUID?
 
-        /// The key a new pin for this tab is stored under.
+        /// The key a new pin (or group membership) for this tab is stored under.
         var pinKey: String? { surfaceIDs.first }
     }
 
@@ -214,6 +216,8 @@ enum VerticalTabs {
         var pinned: [Tab] = []
         var recents: [Tab] = []
         var open: [Tab] = []
+        /// Rows inside collapsed tab groups: previous/next tab skip them.
+        var hidden: Set<ObjectIdentifier> = []
 
         /// The rows `Cmd+1..9` address: Pinned then Open, skipping Recents.
         var numbered: [Tab] { pinned + open }
@@ -235,7 +239,10 @@ enum VerticalTabs {
 
         /// The tab a goto_tab shortcut selects. Numbers past the end pick the last
         /// numbered tab, matching Ghostty's horizontal behavior. Previous/next
-        /// wrap around the sidebar's visual order.
+        /// wrap around the sidebar's visual order, skipping rows hidden in
+        /// collapsed groups. With no other visible row they stay put, unless
+        /// the selection itself is hidden: then they step into the hidden
+        /// rows (selecting one expands its group).
         func tab(for shortcut: Shortcut) -> Tab? {
             switch shortcut {
             case .last:
@@ -246,9 +253,17 @@ enum VerticalTabs {
                 return list[min(n - 1, list.count - 1)]
             case .previous, .next:
                 let list = visual
-                guard let index = list.firstIndex(where: \.isSelected) else { return list.first }
+                guard let index = list.firstIndex(where: \.isSelected) else {
+                    return list.first { !hidden.contains($0.id) } ?? list.first
+                }
                 let step = shortcut == .next ? 1 : -1
-                return list[(index + step + list.count) % list.count]
+                let count = list.count
+                for distance in 1..<max(count, 1) {
+                    let candidate = list[((index + step * distance) % count + count) % count]
+                    if !hidden.contains(candidate.id) { return candidate }
+                }
+                // The only visible tab stays put; a hidden selection steps on.
+                return hidden.contains(list[index].id) ? list[(index + step + count) % count] : list[index]
             }
         }
     }
@@ -263,8 +278,10 @@ enum VerticalTabs {
     /// - `keepInRecents`: tabs selected from Recents (after quick clicks,
     ///   several) stay there even when tabs just left push them past
     ///   `recentsLimit`; the oldest other Recents yield.
+    /// - `grouped` tabs stay in their group's card, never in Recents.
     static func sections(
-        tabs: [Tab], pins: [String], recentsLimit: Int = recentsLimit, keepInRecents: Set<ObjectIdentifier> = []
+        tabs: [Tab], pins: [String], recentsLimit: Int = recentsLimit, keepInRecents: Set<ObjectIdentifier> = [],
+        grouped: Set<ObjectIdentifier> = []
     ) -> Sections {
         var result = Sections()
         var used = Set<ObjectIdentifier>()
@@ -277,7 +294,7 @@ enum VerticalTabs {
 
         if recentsLimit > 0 {
             let eligible = tabs
-                .filter { !used.contains($0.id) && $0.lastLeft != nil }
+                .filter { !used.contains($0.id) && !grouped.contains($0.id) && $0.lastLeft != nil }
                 .sorted { $0.lastLeft! > $1.lastLeft! }
             var recents = Array(eligible.prefix(recentsLimit))
             // Past the limit means Recents is full and `kept` is older than all of it.
@@ -353,8 +370,8 @@ enum VerticalTabs {
     /// Whether any tab could appear in Recents. With Recents collapsed, `sections`
     /// is called with `recentsLimit: 0` so those tabs stay visible in Open, and
     /// this keeps the collapsed header available for re-expanding.
-    static func hasRecentCandidates(tabs: [Tab], pins: [String]) -> Bool {
-        !sections(tabs: tabs, pins: pins, recentsLimit: 1).recents.isEmpty
+    static func hasRecentCandidates(tabs: [Tab], pins: [String], grouped: Set<ObjectIdentifier> = []) -> Bool {
+        !sections(tabs: tabs, pins: pins, recentsLimit: 1, grouped: grouped).recents.isEmpty
     }
 
     /// The tab group order that matches the sidebar: Pinned first, then every
@@ -413,6 +430,19 @@ enum VerticalTabs {
             let slots = visibleKeys.compactMap { keys.firstIndex(of: $0) }.sorted()
             visibleKeys.move(fromOffsets: source, toOffset: destination)
             for (slot, key) in zip(slots, visibleKeys) { keys[slot] = key }
+        }
+
+        /// Makes `order` the visible Pinned rows: tabs left out unpin, new ones
+        /// pin, and the visible pins take `order`'s order where the first of
+        /// them was. Pins for tabs not visible keep their relative order.
+        mutating func setVisible(_ order: [Tab], among tabs: [Tab]) {
+            let visible = Set(VerticalTabs.pinMatches(tabs: tabs, pins: keys).map(\.key))
+            let newKeys = order.compactMap { key(for: $0, among: tabs) ?? $0.pinKey }
+            let slot = keys.firstIndex(where: visible.contains) ?? keys.count
+            let insertAt = keys[..<slot].filter { !visible.contains($0) && !newKeys.contains($0) }.count
+            var rest = keys.filter { !visible.contains($0) && !newKeys.contains($0) }
+            rest.insert(contentsOf: newKeys, at: insertAt)
+            keys = rest
         }
 
         /// If a pinned tab's key surface closed but the tab lives on (splits),

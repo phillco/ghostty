@@ -1,0 +1,429 @@
+import Foundation
+
+/// Tab groups: flat, contiguous runs of tabs drawn as one tinted card.
+///
+/// Invariants every operation here keeps, and `normalized` restores:
+/// - A group's tabs are contiguous in the tab group's order, so a group
+///   moves as one block.
+/// - A group never mixes Pinned and Open tabs: Pinned rows always come
+///   first in the native order, so a mixed group couldn't stay contiguous.
+extension VerticalTabs {
+    /// The curated tints, in auto-color order.
+    enum GroupColor: String, CaseIterable, Codable, Equatable {
+        case indigo, teal, amber, coral, sage, violet, sky, slate
+
+        var title: String { rawValue.capitalized }
+
+        /// The first color no group uses, else the least used (palette order
+        /// breaks ties), so colors cycle deterministically past eight groups.
+        static func next(after used: [GroupColor]) -> GroupColor {
+            let counts = Dictionary(used.map { ($0, 1) }, uniquingKeysWith: +)
+            return allCases.min { counts[$0, default: 0] < counts[$1, default: 0] } ?? .indigo
+        }
+    }
+
+    struct Group: Equatable, Codable, Identifiable {
+        var id = UUID()
+        /// Empty: a headerless card.
+        var name = ""
+        /// The name follows the members' projects until the user names the group.
+        var nameIsAuto = true
+        var color: GroupColor = .indigo
+        var isCollapsed = false
+        /// One key (a surface UUID, like pins) per member tab, in order.
+        /// Keys of tabs not restored yet stay, so a relaunch regroups them.
+        var members: [String] = []
+        /// Made with `New Group` on one tab: a lone member keeps it. Groups
+        /// made by dragging dissolve once fewer than two tabs remain.
+        var keepsSingle = false
+        /// When a member last matched a live tab; long-unseen groups expire.
+        var lastSeen: Double = 0
+    }
+
+    // MARK: Naming
+
+    /// A name for a group from its members' project or folder names: the
+    /// shared name (`PopLab`, `PopLab` → `PopLab`), else their shared
+    /// leading word (`Clarc-observer`, `Clarc-mobile` → `Clarc`), else empty
+    /// for a headerless card. Home and root folders don't name anything.
+    static func autoGroupName(_ names: [String?]) -> String {
+        let names = names.compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "~" && $0 != "/" }
+        guard let first = names.first else { return "" }
+        if names.allSatisfy({ $0.lowercased() == first.lowercased() }) { return first }
+
+        let lowered = names.map { Array($0.lowercased()) }
+        var length = lowered.map(\.count).min() ?? 0
+        for index in 0..<length where lowered.contains(where: { $0[index] != lowered[0][index] }) {
+            length = index
+            break
+        }
+        // Back off to a word boundary every name shares.
+        let originals = names.map(Array.init)
+        while length > 0 {
+            let atBoundary = originals.allSatisfy { isWordBoundary($0, at: length) }
+            if atBoundary { break }
+            length -= 1
+        }
+        var prefix = String(originals[0].prefix(length))
+        while let last = prefix.last, wordDelimiters.contains(last) { prefix.removeLast() }
+        return prefix.count >= 2 ? prefix : ""
+    }
+
+    private static let wordDelimiters: Set<Character> = ["-", "_", ".", " "]
+
+    /// Whether a word ends before `index`: the name ends, a delimiter
+    /// follows, or camel case starts a new word (`PopLab|Web`).
+    private static func isWordBoundary(_ name: [Character], at index: Int) -> Bool {
+        guard index > 0 else { return false }
+        if index >= name.count { return true }
+        let before = name[index - 1], after = name[index]
+        if wordDelimiters.contains(after) || wordDelimiters.contains(before) { return true }
+        return before.isLowercase && after.isUppercase
+    }
+
+    // MARK: Dropping
+
+    /// Where a dragged tab lands on a row.
+    enum DropZone: Equatable {
+        /// Before or after the row; inside its group, if it has one.
+        case before, after
+        /// Onto an ungrouped row: the two become a new group.
+        case makeGroup
+        /// Just outside the row's group, before or after the whole block.
+        case beforeGroup, afterGroup
+    }
+
+    /// The zone at `y` (from the top) on a row `height` tall. Ungrouped rows
+    /// reorder at their edges and group in the middle; the outer edges of a
+    /// group's first and last rows drop outside the group.
+    static func dropZone(
+        y: Double, height: Double, grouped: Bool, firstInGroup: Bool = false, lastInGroup: Bool = false,
+        canMakeGroup: Bool = true
+    ) -> DropZone {
+        guard height > 0 else { return .before }
+        let fraction = min(max(y / height, 0), 1)
+        if grouped {
+            if firstInGroup, fraction < 0.22 { return .beforeGroup }
+            if lastInGroup, fraction > 0.78 { return .afterGroup }
+            return fraction < 0.5 ? .before : .after
+        }
+        if fraction < 0.28 { return .before }
+        if fraction > 0.72 { return .after }
+        guard canMakeGroup else { return fraction < 0.5 ? .before : .after }
+        return .makeGroup
+    }
+
+    // MARK: Arrangement
+
+    /// The order drags and group commands edit: Pinned (pin order), then
+    /// every other tab in tab group order (Open and Recents), and each
+    /// tab's group. The native tab order is `pinned + unpinned`.
+    struct Arrangement: Equatable {
+        typealias ID = ObjectIdentifier
+
+        var pinned: [ID]
+        var unpinned: [ID]
+        var groupOf: [ID: UUID] = [:]
+
+        var native: [ID] { pinned + unpinned }
+
+        func contains(_ id: ID) -> Bool { pinned.contains(id) || unpinned.contains(id) }
+        func isPinned(_ id: ID) -> Bool { pinned.contains(id) }
+
+        /// A group's tabs, in order.
+        func members(of group: UUID) -> [ID] {
+            native.filter { groupOf[$0] == group }
+        }
+
+        /// Groups in sidebar order.
+        var groupIDs: [UUID] {
+            var seen = Set<UUID>()
+            return native.compactMap { groupOf[$0] }.filter { seen.insert($0).inserted }
+        }
+
+        fileprivate mutating func remove(_ ids: [ID]) {
+            let set = Set(ids)
+            pinned.removeAll(where: set.contains)
+            unpinned.removeAll(where: set.contains)
+        }
+
+        /// Inserts into the section holding `anchor`, at its index (+1 after).
+        fileprivate mutating func insert(_ ids: [ID], at anchor: ID, after: Bool) {
+            if let index = pinned.firstIndex(of: anchor) {
+                pinned.insert(contentsOf: ids, at: index + (after ? 1 : 0))
+            } else if let index = unpinned.firstIndex(of: anchor) {
+                unpinned.insert(contentsOf: ids, at: index + (after ? 1 : 0))
+            }
+        }
+
+        /// Restores both invariants after state from elsewhere (a restore, a
+        /// pin made outside a group command): a group whose tabs straddle
+        /// Pinned and Open keeps the section most of them are in (ties: the
+        /// first tab's), and the rest leave it; each group then gathers at its
+        /// first tab, the rest following in order.
+        func normalized() -> Arrangement {
+            var result = self
+            for group in groupIDs {
+                let members = self.members(of: group)
+                let pinnedCount = members.filter(pinned.contains).count
+                guard pinnedCount > 0, pinnedCount < members.count else { continue }
+                let keepPinned = pinnedCount * 2 == members.count
+                    ? pinned.contains(members[0]) : pinnedCount * 2 > members.count
+                for id in members where pinned.contains(id) != keepPinned { result.groupOf[id] = nil }
+            }
+            func gathered(_ list: [ID]) -> [ID] {
+                var placed = Set<UUID>()
+                var out: [ID] = []
+                for id in list {
+                    guard let group = result.groupOf[id] else {
+                        out.append(id)
+                        continue
+                    }
+                    guard placed.insert(group).inserted else { continue }
+                    out += list.filter { result.groupOf[$0] == group }
+                }
+                return out
+            }
+            result.pinned = gathered(result.pinned)
+            result.unpinned = gathered(result.unpinned)
+            return result
+        }
+
+        /// Drops tab `id` on `target` in `zone`; nil when nothing would change.
+        /// The tab takes the target's section (pinned or not) and, for
+        /// `before`/`after`, the target's group. `makeGroup` puts both in
+        /// `newGroup`.
+        func movingTab(_ id: ID, to target: ID, zone: DropZone, newGroup: UUID = UUID()) -> Arrangement? {
+            guard id != target, contains(id), contains(target) else { return nil }
+            var result = self
+            let targetGroup = groupOf[target]
+            result.remove([id])
+            result.groupOf[id] = nil
+            switch zone {
+            case .makeGroup:
+                guard targetGroup == nil else { return nil }
+                result.insert([id], at: target, after: true)
+                result.groupOf[target] = newGroup
+                result.groupOf[id] = newGroup
+            case .before, .after:
+                result.insert([id], at: target, after: zone == .after)
+                result.groupOf[id] = targetGroup
+            case .beforeGroup, .afterGroup:
+                let block = targetGroup.map { result.members(of: $0) } ?? []
+                let anchor = (zone == .beforeGroup ? block.first : block.last) ?? target
+                result.insert([id], at: anchor, after: zone == .afterGroup)
+            }
+            return result == self ? nil : result
+        }
+
+        /// Moves a whole group before or after `target` (or, when `target` is
+        /// in another group, that group's block), into `target`'s section.
+        func movingGroup(_ group: UUID, to target: ID, after: Bool) -> Arrangement? {
+            let members = self.members(of: group)
+            guard !members.isEmpty, !members.contains(target), contains(target) else { return nil }
+            var result = self
+            result.remove(members)
+            let block = groupOf[target].map { result.members(of: $0) } ?? [target]
+            guard let anchor = after ? block.last : block.first else { return nil }
+            result.insert(members, at: anchor, after: after)
+            return result == self ? nil : result
+        }
+
+        /// Pins a group's tabs at the end of Pinned, or unpins them to the
+        /// start of Open, keeping their order.
+        func settingGroup(_ group: UUID, pinned pin: Bool) -> Arrangement? {
+            let members = self.members(of: group)
+            guard !members.isEmpty else { return nil }
+            var result = self
+            result.remove(members)
+            if pin { result.pinned += members } else { result.unpinned.insert(contentsOf: members, at: 0) }
+            return result == self ? nil : result
+        }
+
+        /// Takes `id` out of its group, placing it just after the rest of it.
+        func removingFromGroup(_ id: ID) -> Arrangement? {
+            guard let group = groupOf[id] else { return nil }
+            var result = self
+            result.groupOf[id] = nil
+            let rest = result.members(of: group)
+            if let last = rest.last {
+                result.remove([id])
+                result.insert([id], at: last, after: true)
+            }
+            return result
+        }
+
+        /// Ungroups every tab of `group`, leaving them in place.
+        func ungrouping(_ group: UUID) -> Arrangement {
+            var result = self
+            for (id, value) in groupOf where value == group { result.groupOf[id] = nil }
+            return result
+        }
+
+        /// Toggles one tab's pin. A tab in a larger group leaves it first (a
+        /// group can't straddle the sections); a group's only tab takes its
+        /// group along. Pinning appends to Pinned; unpinning leads Open.
+        func togglingPin(_ id: ID) -> Arrangement? {
+            guard contains(id) else { return nil }
+            let pin = !isPinned(id)
+            if let group = groupOf[id] {
+                if members(of: group).count == 1 { return settingGroup(group, pinned: pin) }
+                var result = self
+                result.groupOf[id] = nil
+                result.remove([id])
+                if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
+                return result.normalized()
+            }
+            var result = self
+            result.remove([id])
+            if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
+            return result
+        }
+    }
+
+    // MARK: Membership
+
+    /// Which group each tab is in: the group it claimed last refresh (it
+    /// keeps it while splits come and go), else one listing one of its
+    /// surfaces (a relaunch).
+    static func groupMembership(tabs: [Tab], groups: [Group]) -> [ObjectIdentifier: UUID] {
+        let ids = Set(groups.map(\.id))
+        var result: [ObjectIdentifier: UUID] = [:]
+        for tab in tabs {
+            if let claimed = tab.groupID {
+                if ids.contains(claimed) { result[tab.id] = claimed }
+                continue
+            }
+            let surfaces = Set(tab.surfaceIDs)
+            if let group = groups.first(where: { $0.members.contains(where: surfaces.contains) }) {
+                result[tab.id] = group.id
+            }
+        }
+        return result
+    }
+
+    /// What `reconcileGroups` knows about keys outside this window.
+    struct GroupKeyContext {
+        /// The tab group holding each live key outside this window.
+        var elsewhere: [String: ObjectIdentifier] = [:]
+        /// Keys seen on a live tab since launch. A listed key that's neither
+        /// live nor seen belongs to a tab not restored yet, so it stays.
+        var seen: Set<String> = []
+        var now: Double = Date().timeIntervalSince1970
+
+        func isPending(_ key: String, local: Set<String>) -> Bool {
+            !local.contains(key) && elsewhere[key] == nil && !seen.contains(key)
+        }
+    }
+
+    /// Tabs whose group lives mostly in another window (a tab moved there):
+    /// they leave the group, which stays with the window holding most of it
+    /// (ties: the window holding its first listed live key).
+    static func groupEvictions(
+        groupOf: [ObjectIdentifier: UUID], tabs: [Tab], groups: [Group], context: GroupKeyContext
+    ) -> Set<ObjectIdentifier> {
+        var evicted = Set<ObjectIdentifier>()
+        let local = Set(tabs.flatMap(\.surfaceIDs))
+        for group in groups {
+            let here = tabs.filter { groupOf[$0.id] == group.id }
+            guard !here.isEmpty else { continue }
+            var counts: [ObjectIdentifier: Int] = [:]
+            for key in group.members where !local.contains(key) {
+                if let home = context.elsewhere[key] { counts[home, default: 0] += 1 }
+            }
+            guard let most = counts.values.max(), most >= here.count else { continue }
+            if most == here.count {
+                // A tie goes to whichever window holds the first live key.
+                guard let first = group.members.first(where: { local.contains($0) || context.elsewhere[$0] != nil }),
+                      !local.contains(first) else { continue }
+            }
+            evicted.formUnion(here.map(\.id))
+        }
+        return evicted
+    }
+
+    /// Brings the group records in line with `arrangement`'s membership.
+    ///
+    /// - New group IDs get a record with the next free color.
+    /// - Members are this window's tabs in order (by `Tab.pinKey`), then keys
+    ///   that live in another window or belong to tabs not restored yet.
+    /// - A group with no members left goes; one with a single member goes
+    ///   too unless it `keepsSingle`.
+    /// - `renaming`: groups whose membership a command just changed; an
+    ///   auto-named one renames from its tabs' `names` (project or folder).
+    ///
+    /// Returns the records and the membership after any dissolve.
+    static func reconcileGroups(
+        _ groups: [Group], arrangement: Arrangement, tabs: [Tab], names: [ObjectIdentifier: String] = [:],
+        context: GroupKeyContext = .init(), renaming: Set<UUID> = []
+    ) -> (groups: [Group], groupOf: [ObjectIdentifier: UUID]) {
+        var groupOf = arrangement.groupOf.filter { arrangement.contains($0.key) }
+        let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let local = Set(tabs.flatMap(\.surfaceIDs))
+        var result = groups
+        let localGroups = Set(groupOf.values)
+        for id in arrangement.groupIDs where !result.contains(where: { $0.id == id }) {
+            let used = result.filter { localGroups.contains($0.id) }.map(\.color)
+            result.append(Group(id: id, color: .next(after: used)))
+        }
+
+        var dissolved = Set<UUID>()
+        for index in result.indices {
+            let id = result[index].id
+            let memberTabs = arrangement.native.filter { groupOf[$0] == id }.compactMap { byID[$0] }
+            let localKeys = memberTabs.compactMap(\.pinKey)
+            let kept = result[index].members.filter {
+                !local.contains($0) && (context.elsewhere[$0] != nil || context.isPending($0, local: local))
+            }
+            let members = localKeys + kept.filter { !localKeys.contains($0) }
+            if members.isEmpty || (members.count == 1 && !result[index].keepsSingle) {
+                dissolved.insert(id)
+                continue
+            }
+            if result[index].members != members { result[index].members = members }
+            // At most a write a day for an unchanged group.
+            if !memberTabs.isEmpty, context.now - result[index].lastSeen > 86_400 {
+                result[index].lastSeen = context.now
+            }
+            if renaming.contains(id), result[index].nameIsAuto {
+                result[index].name = autoGroupName(memberTabs.map { names[$0.id] ?? $0.folder })
+            }
+        }
+        result.removeAll { dissolved.contains($0.id) }
+        groupOf = groupOf.filter { !dissolved.contains($0.value) }
+        return (result, groupOf)
+    }
+
+    /// The nearest tab to `id` that isn't hidden in a collapsed group, after
+    /// it first at each distance; nil when every other tab is hidden.
+    static func nearestVisible(to id: ObjectIdentifier, in rows: [Tab], hidden: Set<ObjectIdentifier>) -> Tab? {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return nil }
+        for distance in 1..<max(rows.count, 1) {
+            for candidate in [index + distance, index - distance] where rows.indices.contains(candidate) {
+                if !hidden.contains(rows[candidate].id) { return rows[candidate] }
+            }
+        }
+        return nil
+    }
+}
+
+extension VerticalTabs.Group {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, nameIsAuto, color, isCollapsed, members, keepsSingle, lastSeen
+    }
+
+    /// Missing or unknown values fall back to defaults, so older or newer
+    /// records still load.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        nameIsAuto = try c.decodeIfPresent(Bool.self, forKey: .nameIsAuto) ?? true
+        color = (try? c.decodeIfPresent(VerticalTabs.GroupColor.self, forKey: .color)) ?? .indigo
+        isCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
+        members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
+        keepsSingle = try c.decodeIfPresent(Bool.self, forKey: .keepsSingle) ?? false
+        lastSeen = try c.decodeIfPresent(Double.self, forKey: .lastSeen) ?? 0
+    }
+}

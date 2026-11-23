@@ -1,0 +1,540 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+struct VerticalTabsGroupsTests {
+    private final class Token {}
+    private let tokens = (0..<12).map { _ in Token() }
+    private func id(_ index: Int) -> ObjectIdentifier { ObjectIdentifier(tokens[index]) }
+    private func ids(_ indices: [Int]) -> [ObjectIdentifier] { indices.map(id) }
+
+    private func tab(
+        _ index: Int, folder: String? = nil, selected: Bool = false, group: UUID? = nil, surfaces: [String]? = nil
+    ) -> VerticalTabs.Tab {
+        VerticalTabs.Tab(
+            id: id(index), surfaceIDs: surfaces ?? ["s\(index)"], title: "tab \(index)", folder: folder,
+            isSelected: selected, groupID: group)
+    }
+
+    private let g1 = UUID()
+    private let g2 = UUID()
+
+    /// Pinned [0, 1], unpinned [2, 3, 4, 5, 6]; group g1 = [3, 4].
+    private var arrangement: VerticalTabs.Arrangement {
+        .init(pinned: ids([0, 1]), unpinned: ids([2, 3, 4, 5, 6]), groupOf: [id(3): g1, id(4): g1])
+    }
+
+    /// Both invariants: every group contiguous and in one section.
+    private func holdsInvariants(_ a: VerticalTabs.Arrangement) -> Bool {
+        for group in a.groupIDs {
+            let members = a.members(of: group)
+            let indices = members.compactMap { a.native.firstIndex(of: $0) }
+            guard let first = indices.first, indices == Array(first..<(first + indices.count)) else { return false }
+            guard Set(members.map(a.isPinned)).count == 1 else { return false }
+        }
+        return true
+    }
+
+    // MARK: Colors
+
+    @Test func autoColorTakesTheFirstUnusedThenCycles() {
+        typealias Colors = VerticalTabs.GroupColor
+        #expect(Colors.next(after: []) == .indigo)
+        #expect(Colors.next(after: [.indigo]) == .teal)
+        #expect(Colors.next(after: [.teal, .indigo]) == .amber)
+        #expect(Colors.next(after: [.indigo, .amber]) == .teal)
+        #expect(Colors.allCases.count == 8)
+        #expect(Colors.next(after: Colors.allCases) == .indigo)
+        #expect(Colors.next(after: Colors.allCases + [.indigo]) == .teal)
+        #expect(Colors.next(after: Colors.allCases + Colors.allCases) == .indigo)
+    }
+
+    // MARK: Naming
+
+    @Test(arguments: [
+        (["PopLab", "PopLab"], "PopLab"),
+        (["poplab", "PopLab"], "poplab"),
+        (["Clarc-observer", "Clarc-mobile"], "Clarc"),
+        (["Clarc", "Clarc-mobile", "clarc_web"], "Clarc"),
+        (["PopLab", "PopLabWeb"], "PopLab"),
+        (["ghostty", "ghostly"], ""),
+        (["parrot", "PopLab"], ""),
+        (["~", "~"], ""),
+        (["Clarc-observer"], "Clarc-observer"),
+        (["a-x", "a-y"], ""),
+    ])
+    func autoName(names: [String], expected: String) {
+        #expect(VerticalTabs.autoGroupName(names) == expected)
+    }
+
+    @Test func autoNameIgnoresTabsWithoutAFolder() {
+        #expect(VerticalTabs.autoGroupName([nil, "Clarc-mobile", nil, "Clarc-observer"]) == "Clarc")
+        #expect(VerticalTabs.autoGroupName([nil, nil]) == "")
+    }
+
+    // MARK: Drop zones
+
+    @Test func ungroupedRowsReorderAtTheEdgesAndGroupInTheMiddle() {
+        func zone(_ y: Double, canGroup: Bool = true) -> VerticalTabs.DropZone {
+            VerticalTabs.dropZone(y: y, height: 40, grouped: false, canMakeGroup: canGroup)
+        }
+        #expect(zone(2) == .before)
+        #expect(zone(10) == .before)
+        #expect(zone(20) == .makeGroup)
+        #expect(zone(14) == .makeGroup)
+        #expect(zone(27) == .makeGroup)
+        #expect(zone(31) == .after)
+        #expect(zone(39) == .after)
+        #expect(zone(18, canGroup: false) == .before)
+        #expect(zone(22, canGroup: false) == .after)
+    }
+
+    @Test func groupedRowsDropInsideExceptAtTheGroupsOuterEdges() {
+        func zone(_ y: Double, first: Bool = false, last: Bool = false) -> VerticalTabs.DropZone {
+            VerticalTabs.dropZone(y: y, height: 40, grouped: true, firstInGroup: first, lastInGroup: last)
+        }
+        #expect(zone(2) == .before)
+        #expect(zone(38) == .after)
+        #expect(zone(20) == .after)
+        #expect(zone(2, first: true) == .beforeGroup)
+        #expect(zone(12, first: true) == .before)
+        #expect(zone(38, last: true) == .afterGroup)
+        #expect(zone(28, last: true) == .after)
+        #expect(zone(38, first: true) == .after)
+    }
+
+    // MARK: Moving tabs
+
+    @Test func droppingOnTheCenterOfATabMakesAGroup() throws {
+        let new = UUID()
+        let result = try #require(arrangement.movingTab(id(6), to: id(2), zone: .makeGroup, newGroup: new))
+        #expect(result.unpinned == ids([2, 6, 3, 4, 5]))
+        #expect(result.members(of: new) == ids([2, 6]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func makingAGroupTakesTheTargetsSection() throws {
+        let new = UUID()
+        let result = try #require(arrangement.movingTab(id(5), to: id(1), zone: .makeGroup, newGroup: new))
+        #expect(result.pinned == ids([0, 1, 5]))
+        #expect(result.members(of: new) == ids([1, 5]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func aGroupedTargetCantMakeANewGroup() {
+        #expect(arrangement.movingTab(id(6), to: id(3), zone: .makeGroup) == nil)
+    }
+
+    @Test func droppingBesideAGroupedRowJoinsTheGroup() throws {
+        let result = try #require(arrangement.movingTab(id(6), to: id(3), zone: .after))
+        #expect(result.unpinned == ids([2, 3, 6, 4, 5]))
+        #expect(result.members(of: g1) == ids([3, 6, 4]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func droppingIntoAPinnedGroupPinsTheTab() throws {
+        var a = arrangement
+        a.groupOf = [id(0): g2, id(1): g2]
+        let result = try #require(a.movingTab(id(5), to: id(1), zone: .after))
+        #expect(result.pinned == ids([0, 1, 5]))
+        #expect(result.members(of: g2) == ids([0, 1, 5]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func draggingAPinnedTabIntoAnOpenGroupUnpinsIt() throws {
+        let result = try #require(arrangement.movingTab(id(0), to: id(3), zone: .before))
+        #expect(result.pinned == ids([1]))
+        #expect(result.unpinned == ids([2, 0, 3, 4, 5, 6]))
+        #expect(result.members(of: g1) == ids([0, 3, 4]))
+    }
+
+    @Test func reorderingInsideAGroupKeepsItThere() throws {
+        let result = try #require(arrangement.movingTab(id(3), to: id(4), zone: .after))
+        #expect(result.unpinned == ids([2, 4, 3, 5, 6]))
+        #expect(result.members(of: g1) == ids([4, 3]))
+    }
+
+    @Test func droppingOutsideTheGroupsEdgesUngroups() throws {
+        let after = try #require(arrangement.movingTab(id(3), to: id(4), zone: .afterGroup))
+        #expect(after.unpinned == ids([2, 4, 3, 5, 6]))
+        #expect(after.groupOf[id(3)] == nil)
+        #expect(after.members(of: g1) == ids([4]))
+
+        let before = try #require(arrangement.movingTab(id(6), to: id(3), zone: .beforeGroup))
+        #expect(before.unpinned == ids([2, 6, 3, 4, 5]))
+        #expect(before.groupOf[id(6)] == nil)
+        #expect(holdsInvariants(before))
+    }
+
+    @Test func droppingBesideALooseRowLeavesTheGroup() throws {
+        let result = try #require(arrangement.movingTab(id(4), to: id(5), zone: .after))
+        #expect(result.unpinned == ids([2, 3, 5, 4, 6]))
+        #expect(result.groupOf[id(4)] == nil)
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func droppingAtTheSamePlaceChangesNothing() {
+        #expect(arrangement.movingTab(id(2), to: id(3), zone: .beforeGroup) == nil)
+        #expect(arrangement.movingTab(id(3), to: id(3), zone: .after) == nil)
+        #expect(arrangement.movingTab(id(3), to: id(4), zone: .before) == nil)
+    }
+
+    @Test func everyTabDropKeepsTheInvariants() {
+        let zones: [VerticalTabs.DropZone] = [.before, .after, .makeGroup, .beforeGroup, .afterGroup]
+        var a = arrangement
+        a.groupOf[id(0)] = g2
+        a.groupOf[id(1)] = g2
+        for source in 0...6 {
+            for target in 0...6 {
+                for zone in zones {
+                    if let result = a.movingTab(id(source), to: id(target), zone: zone) {
+                        #expect(holdsInvariants(result), "\(source) → \(target) \(zone)")
+                        #expect(result.native.count == 7)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Moving groups
+
+    @Test func aGroupMovesAsABlock() throws {
+        let result = try #require(arrangement.movingGroup(g1, to: id(6), after: true))
+        #expect(result.unpinned == ids([2, 5, 6, 3, 4]))
+        let up = try #require(arrangement.movingGroup(g1, to: id(2), after: false))
+        #expect(up.unpinned == ids([3, 4, 2, 5, 6]))
+        #expect(holdsInvariants(result) && holdsInvariants(up))
+    }
+
+    @Test func aGroupDroppedInPinnedPinsEveryTab() throws {
+        let result = try #require(arrangement.movingGroup(g1, to: id(0), after: true))
+        #expect(result.pinned == ids([0, 3, 4, 1]))
+        #expect(result.unpinned == ids([2, 5, 6]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func aGroupNeverLandsInsideAnother() throws {
+        var a = arrangement
+        a.groupOf[id(5)] = g2
+        a.groupOf[id(6)] = g2
+        // Onto g2's first row, before or after: g2 stays whole.
+        let after = try #require(a.movingGroup(g1, to: id(5), after: true))
+        #expect(after.unpinned == ids([2, 5, 6, 3, 4]))
+        let before = try #require(a.movingGroup(g2, to: id(4), after: false))
+        #expect(before.unpinned == ids([2, 5, 6, 3, 4]))
+        #expect(holdsInvariants(after) && holdsInvariants(before))
+    }
+
+    @Test func aGroupOntoItselfIsNothing() {
+        #expect(arrangement.movingGroup(g1, to: id(3), after: true) == nil)
+        #expect(arrangement.movingGroup(g1, to: id(2), after: true) == nil)
+    }
+
+    // MARK: Pins
+
+    @Test func pinningAGroupMovesEveryTab() throws {
+        let pinned = try #require(arrangement.settingGroup(g1, pinned: true))
+        #expect(pinned.pinned == ids([0, 1, 3, 4]))
+        #expect(pinned.unpinned == ids([2, 5, 6]))
+        let unpinned = try #require(pinned.settingGroup(g1, pinned: false))
+        #expect(unpinned.pinned == ids([0, 1]))
+        #expect(unpinned.unpinned == ids([3, 4, 2, 5, 6]))
+    }
+
+    @Test func pinningOneTabOfAGroupTakesItOut() throws {
+        let result = try #require(arrangement.togglingPin(id(3)))
+        #expect(result.pinned == ids([0, 1, 3]))
+        #expect(result.groupOf[id(3)] == nil)
+        #expect(result.members(of: g1) == ids([4]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func pinningAGroupsOnlyTabTakesTheGroup() throws {
+        var a = arrangement
+        a.groupOf = [id(5): g2]
+        let result = try #require(a.togglingPin(id(5)))
+        #expect(result.pinned == ids([0, 1, 5]))
+        #expect(result.groupOf[id(5)] == g2)
+    }
+
+    @Test func unpinningAPinnedGroupMemberLeadsOpen() throws {
+        var a = arrangement
+        a.groupOf = [id(0): g2, id(1): g2]
+        let result = try #require(a.togglingPin(id(0)))
+        #expect(result.pinned == ids([1]))
+        #expect(result.unpinned == ids([0, 2, 3, 4, 5, 6]))
+        #expect(result.groupOf[id(0)] == nil)
+    }
+
+    @Test func pinsTakeTheVisibleOrder() {
+        let tabs = (0...4).map { tab($0) }
+        var pins = VerticalTabs.Pins(keys: ["s0", "gone", "s1"])
+        pins.setVisible([tabs[1], tabs[3], tabs[0]], among: tabs)
+        #expect(pins.keys == ["s1", "s3", "s0", "gone"])
+        pins.setVisible([tabs[3]], among: tabs)
+        #expect(pins.keys == ["s3", "gone"])
+        pins.setVisible([], among: tabs)
+        #expect(pins.keys == ["gone"])
+        pins.setVisible([tabs[2]], among: tabs)
+        #expect(pins.keys == ["gone", "s2"])
+    }
+
+    // MARK: Normalizing
+
+    @Test func normalizingGathersAGroupAtItsFirstTab() {
+        var a = arrangement
+        a.unpinned = ids([3, 2, 5, 4, 6])
+        let result = a.normalized()
+        #expect(result.unpinned == ids([3, 4, 2, 5, 6]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func aGroupStraddlingTheSectionsKeepsTheMajoritysSection() {
+        var a = arrangement
+        a.groupOf = [id(1): g1, id(3): g1, id(4): g1]
+        let result = a.normalized()
+        #expect(result.groupOf[id(1)] == nil)
+        #expect(result.members(of: g1) == ids([3, 4]))
+
+        var tie = arrangement
+        tie.groupOf = [id(1): g2, id(5): g2]
+        let tied = tie.normalized()
+        #expect(tied.members(of: g2) == ids([1]))
+        #expect(holdsInvariants(result) && holdsInvariants(tied))
+    }
+
+    @Test func refreshingTwiceIsStable() {
+        let once = arrangement.normalized()
+        #expect(once == arrangement)
+        #expect(once.normalized() == once)
+    }
+
+    @Test func removingATabPlacesItAfterItsGroup() throws {
+        var a = arrangement
+        a.groupOf[id(5)] = g1
+        let result = try #require(a.removingFromGroup(id(3)))
+        #expect(result.unpinned == ids([2, 4, 5, 3, 6]))
+        #expect(result.groupOf[id(3)] == nil)
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func ungroupingLeavesTabsInPlace() {
+        let result = arrangement.ungrouping(g1)
+        #expect(result.native == arrangement.native)
+        #expect(result.groupOf.isEmpty)
+    }
+
+    // MARK: Membership and records
+
+    @Test func aClaimedGroupWinsOverSurfaceKeys() {
+        let groups = [
+            VerticalTabs.Group(id: g1, members: ["s1"]),
+            VerticalTabs.Group(id: g2, members: ["s2", "s3"]),
+        ]
+        let tabs = [tab(1, group: g2), tab(2), tab(3, group: UUID()), tab(4)]
+        let membership = VerticalTabs.groupMembership(tabs: tabs, groups: groups)
+        #expect(membership[id(1)] == g2)
+        #expect(membership[id(2)] == g2)
+        // A claim on a group that's gone ungroups the tab; keys don't resurrect it.
+        #expect(membership[id(3)] == nil)
+        #expect(membership[id(4)] == nil)
+    }
+
+    @Test func newGroupsGetTheNextColorAndAnAutoName() {
+        let tabs = [tab(2, folder: "Clarc-observer"), tab(6, folder: "Clarc-mobile"), tab(3), tab(4)]
+        let existing = VerticalTabs.Group(id: g1, color: .indigo, members: ["s3", "s4"])
+        let new = UUID()
+        var a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 6, 3, 4]), groupOf: [id(3): g1, id(4): g1])
+        a.groupOf[id(2)] = new
+        a.groupOf[id(6)] = new
+        let result = VerticalTabs.reconcileGroups([existing], arrangement: a, tabs: tabs, renaming: [new])
+        let record = result.groups.first { $0.id == new }
+        #expect(record?.color == .teal)
+        #expect(record?.name == "Clarc")
+        #expect(record?.members == ["s2", "s6"])
+        #expect(record?.nameIsAuto == true)
+    }
+
+    @Test func aRenamedGroupKeepsItsName() {
+        let tabs = [tab(2, folder: "parrot"), tab(3, folder: "parrot")]
+        let group = VerticalTabs.Group(id: g1, name: "", nameIsAuto: false, members: ["s2"])
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3]), groupOf: [id(2): g1, id(3): g1])
+        let result = VerticalTabs.reconcileGroups([group], arrangement: a, tabs: tabs, renaming: [g1])
+        #expect(result.groups.first?.name == "")
+        let auto = VerticalTabs.Group(id: g1, name: "", nameIsAuto: true, members: ["s2"])
+        #expect(VerticalTabs.reconcileGroups([auto], arrangement: a, tabs: tabs, renaming: [g1]).groups.first?.name
+            == "parrot")
+        // Unrelated folders: a headerless card.
+        let mixed = [tab(2, folder: "parrot"), tab(3, folder: "PopLab")]
+        #expect(VerticalTabs.reconcileGroups([auto], arrangement: a, tabs: mixed, renaming: [g1]).groups.first?.name
+            == "")
+    }
+
+    @Test func groupsDissolveBelowTwoTabsUnlessMadeForOne() {
+        let tabs = [tab(2), tab(3)]
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3]), groupOf: [id(2): g1, id(3): g2])
+        let dragged = VerticalTabs.Group(id: g1, members: ["s2", "s9"])
+        let single = VerticalTabs.Group(id: g2, members: ["s3"], keepsSingle: true)
+        let context = VerticalTabs.GroupKeyContext(seen: ["s2", "s3", "s9"])
+        let result = VerticalTabs.reconcileGroups([dragged, single], arrangement: a, tabs: tabs, context: context)
+        #expect(result.groups.map(\.id) == [g2])
+        #expect(result.groupOf == [id(3): g2])
+
+        // With no tabs at all, even a single-tab group goes.
+        let empty = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2]))
+        #expect(VerticalTabs.reconcileGroups([single], arrangement: empty, tabs: [tab(2)], context: context)
+            .groups.isEmpty)
+    }
+
+    @Test func keysOfTabsNotRestoredYetStay() {
+        let tabs = [tab(2), tab(3)]
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3]), groupOf: [id(2): g1])
+        let group = VerticalTabs.Group(id: g1, members: ["s2", "later", "closed", "other-window"])
+        let context = VerticalTabs.GroupKeyContext(
+            elsewhere: ["other-window": id(9)], seen: ["s2", "s3", "closed"])
+        let result = VerticalTabs.reconcileGroups([group], arrangement: a, tabs: tabs, context: context)
+        #expect(result.groups.first?.members == ["s2", "later", "other-window"])
+        // Another window's group, untouched by this one.
+        let away = VerticalTabs.Group(id: g2, members: ["other-window", "other-2"])
+        let kept = VerticalTabs.reconcileGroups(
+            [away], arrangement: a, tabs: tabs,
+            context: .init(elsewhere: ["other-window": id(9), "other-2": id(9)]))
+        #expect(kept.groups == [away])
+    }
+
+    @Test func aTabMovedToAnotherWindowLeavesItsGroup() {
+        let group = VerticalTabs.Group(id: g1, members: ["s1", "s2", "s3"])
+        // This window holds only s3; s1 and s2 live elsewhere.
+        let context = VerticalTabs.GroupKeyContext(elsewhere: ["s1": id(9), "s2": id(9)])
+        let evicted = VerticalTabs.groupEvictions(
+            groupOf: [id(3): g1], tabs: [tab(3)], groups: [group], context: context)
+        #expect(evicted == [id(3)])
+        // The window holding most of the group keeps it.
+        let home = VerticalTabs.groupEvictions(
+            groupOf: [id(1): g1, id(2): g1], tabs: [tab(1), tab(2)], groups: [group],
+            context: .init(elsewhere: ["s3": id(9)]))
+        #expect(home.isEmpty)
+        // A tie goes to the window with the first live key.
+        let pair = VerticalTabs.Group(id: g1, members: ["s1", "s2"])
+        #expect(VerticalTabs.groupEvictions(
+            groupOf: [id(1): g1], tabs: [tab(1)], groups: [pair], context: .init(elsewhere: ["s2": id(9)])).isEmpty)
+        #expect(VerticalTabs.groupEvictions(
+            groupOf: [id(2): g1], tabs: [tab(2)], groups: [pair], context: .init(elsewhere: ["s1": id(9)]))
+            == [id(2)])
+    }
+
+    @Test func recordsRoundTripAndToleratesMissingFields() throws {
+        let group = VerticalTabs.Group(
+            id: g1, name: "Clarc", nameIsAuto: false, color: .sage, isCollapsed: true, members: ["a", "b"],
+            keepsSingle: true, lastSeen: 12)
+        let data = try JSONEncoder().encode([group])
+        #expect(try JSONDecoder().decode([VerticalTabs.Group].self, from: data) == [group])
+        let sparse = Data(#"[{"id":"\#(g2.uuidString)","color":"chartreuse","members":["x"]}]"#.utf8)
+        let decoded = try JSONDecoder().decode([VerticalTabs.Group].self, from: sparse)
+        #expect(decoded == [VerticalTabs.Group(id: g2, color: .indigo, members: ["x"])])
+    }
+
+    @Test func groupsPersistInSettings() throws {
+        let suite = "VerticalTabsGroupsTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = VerticalTabsSettings(defaults: defaults)
+        let group = VerticalTabs.Group(id: g1, name: "PopLab", color: .coral, members: ["a", "b"],
+                                       lastSeen: Date().timeIntervalSince1970)
+        settings.groups = [group]
+        #expect(VerticalTabsSettings(defaults: defaults).groups == [group])
+        // Long unseen groups expire like pins.
+        settings.groups = [VerticalTabs.Group(id: g2, members: ["a", "b"], lastSeen: 1)]
+        #expect(VerticalTabsSettings(defaults: defaults).groups.isEmpty)
+    }
+
+    // MARK: Collapsed groups and tab cycling
+
+    /// Rows 0…5, selected 1; 2 and 3 hidden in a collapsed group.
+    private func sections(selected: Int, hidden: [Int]) -> VerticalTabs.Sections {
+        var sections = VerticalTabs.Sections()
+        sections.open = (0...5).map { tab($0, selected: $0 == selected) }
+        sections.hidden = Set(ids(hidden))
+        return sections
+    }
+
+    @Test func nextAndPreviousSkipCollapsedGroups() {
+        let s = sections(selected: 1, hidden: [2, 3])
+        #expect(s.tab(for: .next)?.id == id(4))
+        #expect(s.tab(for: .previous)?.id == id(0))
+        let fromFour = sections(selected: 4, hidden: [2, 3])
+        #expect(fromFour.tab(for: .previous)?.id == id(1))
+    }
+
+    @Test func cyclingWrapsAroundPastCollapsedGroups() {
+        let last = sections(selected: 5, hidden: [0, 1])
+        #expect(last.tab(for: .next)?.id == id(2))
+        let first = sections(selected: 2, hidden: [0, 1])
+        #expect(first.tab(for: .previous)?.id == id(5))
+        let wrapBack = sections(selected: 2, hidden: [0, 1, 4, 5])
+        #expect(wrapBack.tab(for: .previous)?.id == id(3))
+        #expect(wrapBack.tab(for: .next)?.id == id(3))
+    }
+
+    @Test func theOnlyVisibleTabStaysSelected() {
+        let s = sections(selected: 0, hidden: [1, 2, 3, 4, 5])
+        #expect(s.tab(for: .next)?.id == id(0))
+        #expect(s.tab(for: .previous)?.id == id(0))
+        // Selected tab itself hidden (collapsed with nothing else to go to).
+        let all = sections(selected: 0, hidden: [0, 1, 2, 3, 4, 5])
+        #expect(all.tab(for: .next)?.id == id(1))
+    }
+
+    @Test func numberShortcutsStillReachCollapsedTabs() {
+        let s = sections(selected: 0, hidden: [2, 3])
+        #expect(s.tab(for: .number(3))?.id == id(2))
+        #expect(s.shortcutNumber(for: id(4)) == 5)
+    }
+
+    @Test func collapsingTheSelectedGroupFindsTheNearestVisibleTab() {
+        let rows = (0...5).map { tab($0) }
+        #expect(VerticalTabs.nearestVisible(to: id(2), in: rows, hidden: Set(ids([2, 3])))?.id == id(1))
+        #expect(VerticalTabs.nearestVisible(to: id(3), in: rows, hidden: Set(ids([2, 3])))?.id == id(4))
+        #expect(VerticalTabs.nearestVisible(to: id(0), in: rows, hidden: Set(ids([0, 1])))?.id == id(2))
+        #expect(VerticalTabs.nearestVisible(to: id(0), in: rows, hidden: Set(ids([0, 1, 2, 3, 4, 5]))) == nil)
+    }
+
+    @Test func groupedTabsStayOutOfRecents() {
+        let tabs = (0...3).map { index in
+            VerticalTabs.Tab(
+                id: id(index), surfaceIDs: ["s\(index)"], title: "\(index)",
+                lastLeft: Date(timeIntervalSince1970: Double(index)))
+        }
+        let sections = VerticalTabs.sections(tabs: tabs, pins: [], recentsLimit: 4, grouped: Set(ids([2, 3])))
+        #expect(sections.recents.map(\.id) == ids([1, 0]))
+        #expect(sections.open.map(\.id) == ids([2, 3]))
+    }
+
+    // MARK: Sidebar items
+
+    @Test func runsOfGroupedRowsBecomeCards() {
+        func row(_ index: Int, _ group: UUID?) -> VerticalTabRow {
+            VerticalTabRow(
+                id: id(index), title: "", platform: .terminal, folder: nil, bell: false, age: nil, shortcut: nil,
+                isSelected: false, isPinned: false, groupID: group)
+        }
+        let info = { (group: UUID) in
+            VerticalTabGroupInfo(id: group, name: "", color: .indigo, isCollapsed: false, isPinned: false, count: 2)
+        }
+        let items = VerticalTabsSidebarItem.items(
+            [row(0, nil), row(1, g1), row(2, g1), row(3, g2), row(4, nil)], groups: [g1: info(g1), g2: info(g2)])
+        #expect(items.count == 4)
+        if case .group(let first, let rows) = items[1] {
+            #expect(first.id == g1)
+            #expect(rows.map(\.id) == ids([1, 2]))
+        } else {
+            Issue.record("expected a card")
+        }
+        if case .group(let second, let rows) = items[2] {
+            #expect(second.id == g2)
+            #expect(rows.map(\.id) == ids([3]))
+        } else {
+            Issue.record("expected a card")
+        }
+    }
+}
