@@ -168,6 +168,9 @@ class AppDelegate: NSObject,
     /// Signals
     private var signals: [DispatchSourceSignal] = []
 
+    /// Reloads the config when its files change on disk.
+    private lazy var configWatcher = ConfigWatcher { [weak self] in self?.ghostty.reloadConfig() }
+
     private let appIconUpdater = AppIconUpdater()
 
     @MainActor private lazy var menuShortcutManager = Ghostty.MenuShortcutManager()
@@ -626,6 +629,8 @@ class AppDelegate: NSObject,
 
         // We need to keep a strong reference to it so it isn't disabled.
         signals.append(sigusr2)
+
+        configWatcher.start()
     }
 
     // MARK: Notifications and Events
