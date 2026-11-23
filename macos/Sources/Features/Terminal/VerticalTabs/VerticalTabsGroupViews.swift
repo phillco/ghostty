@@ -132,7 +132,14 @@ struct VerticalTabsGroupCard: View {
         .overlay(shape.strokeBorder(
             tint.opacity(isDropTarget ? 0.75 : VerticalTabsGroupStyle.borderOpacity),
             lineWidth: isDropTarget ? 1.5 : 1))
-        // Headerless: the menu straddles the card's top edge, over the gap.
+        .contentShape(shape)
+        .onHover { hovering = $0 }
+        .contextMenu { menuItems }
+        .onDrag { dragGroup() }
+        // The tinted padding around the rows: a tab joins the group.
+        .modifier(VerticalTabsDropTarget(target: .card(info.id), store: store))
+        // Headerless: the menu straddles the card's top edge, over the gap;
+        // outside the card's content shape, which would clip its upper half.
         .overlay(alignment: .topTrailing) {
             if !showsHeader, showsMenuButton {
                 // Centered on the border; half the gap clears the card above.
@@ -141,12 +148,6 @@ struct VerticalTabsGroupCard: View {
                     .onHover { capsuleHovered = $0 }
             }
         }
-        .contentShape(shape)
-        .onHover { hovering = $0 }
-        .contextMenu { menuItems }
-        .onDrag { dragGroup() }
-        // The tinted padding around the rows: a tab joins the group.
-        .modifier(VerticalTabsDropTarget(target: .card(info.id), store: store))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(info.name.isEmpty ? "Tab group" : "Tab group \(info.name)")
     }
