@@ -102,6 +102,134 @@ struct VerticalTabsAgentTests {
         #expect(object == ["type": "ackReply", "id": "1", "key": "k", "replyId": "r"])
     }
 
+    @Test func decodesTitleFields() throws {
+        var state = Agent.Snapshot()
+        state.apply(try frame(#"""
+        {"type":"snapshot","sessions":[{"key":"a","manualTitle":true,"autoTitle":"Ghostty Italic Titles",\#
+        "autoTitleState":"provisional","suggestedTitle":"CopyNav Compat"}],"attachments":[]}
+        """#))
+        let session = try #require(state.sessions["a"])
+        #expect(session.manualTitle)
+        #expect(session.autoTitle == "Ghostty Italic Titles")
+        #expect(session.autoTitleState == "provisional")
+        #expect(session.suggestedTitle == "CopyNav Compat")
+    }
+
+    @Test func titleFieldsDefaultWhenOmitted() throws {
+        var state = Agent.Snapshot()
+        state.apply(try frame(Self.stage1Snapshot))
+        let session = try #require(state.sessions["claude://laptop/default/a"])
+        #expect(!session.manualTitle)
+        #expect(session.autoTitle.isEmpty && session.autoTitleState.isEmpty && session.suggestedTitle.isEmpty)
+    }
+
+    @Test func aTitleChangeIsADelta() throws {
+        var state = Agent.Snapshot()
+        state.apply(try frame(#"{"type":"snapshot","sessions":[{"key":"a","autoTitle":"Draft","autoTitleState":"provisional"}]}"#))
+        #expect(state.apply(try frame(
+            #"{"type":"delta","sessionsUpsert":[{"key":"a","autoTitle":"Draft","autoTitleState":"locked"}]}"#)))
+        #expect(state.sessions["a"]?.autoTitleState == "locked")
+    }
+
+    @Test(arguments: [Agent.TitleAction.accept, .dismiss, .clear])
+    func resolveTitleLineIsOneJSONLine(action: Agent.TitleAction) throws {
+        let line = Agent.resolveTitleLine(id: "1", key: "k", action: action)
+        #expect(line.last == 0x0A)
+        #expect(!line.dropLast().contains(0x0A))
+        let object = try #require(try JSONSerialization.jsonObject(with: line.dropLast()) as? [String: String])
+        #expect(object == ["type": "resolveTitle", "id": "1", "key": "k", "action": action.rawValue])
+    }
+
+    // MARK: Titles
+
+    private func titled(
+        manual: Bool = false, auto: String = "", state: String = "", suggested: String = ""
+    ) -> Agent.Session {
+        Agent.Session(
+            key: "k", title: "session title", manualTitle: manual, autoTitle: auto,
+            autoTitleState: state, suggestedTitle: suggested)
+    }
+
+    @Test func ghosttyRenameWinsOverEverything() {
+        let title = Agent.tabTitle(
+            terminalTitle: "My Rename", hasCustomTitle: true,
+            session: titled(auto: "Auto", state: "provisional", suggested: "Pivot"))
+        #expect(title == .init(text: "My Rename"))
+    }
+
+    @Test func aManuallyNamedSessionKeepsItsTitle() {
+        let title = Agent.tabTitle(
+            terminalTitle: "Named", hasCustomTitle: false,
+            session: titled(manual: true, auto: "Auto", state: "provisional", suggested: "Pivot"))
+        #expect(title == .init(text: "Named"))
+    }
+
+    @Test func aLockedAutoTitleIsUpright() {
+        let title = Agent.tabTitle(
+            terminalTitle: "Claude Code", hasCustomTitle: false, session: titled(auto: "Agentd Title Wire", state: "locked"))
+        #expect(title == .init(text: "Agentd Title Wire", isProvisional: false, replacedTitle: "Claude Code"))
+    }
+
+    @Test func aProvisionalAutoTitleIsItalic() {
+        let title = Agent.tabTitle(
+            terminalTitle: "Claude Code", hasCustomTitle: false, session: titled(auto: "Draft Title", state: "provisional"))
+        #expect(title.text == "Draft Title")
+        #expect(title.isProvisional)
+    }
+
+    @Test(arguments: ["", "weird"])
+    func anyOtherStateIsUpright(state: String) {
+        #expect(!Agent.tabTitle(terminalTitle: "t", hasCustomTitle: false, session: titled(auto: "A", state: state))
+            .isProvisional)
+    }
+
+    @Test func noAutoTitleFallsBackToTheTerminal() {
+        #expect(Agent.tabTitle(terminalTitle: "zsh", hasCustomTitle: false, session: nil) == .init(text: "zsh"))
+        // Blank or provisional-without-text never italicizes the terminal title.
+        #expect(Agent.tabTitle(
+            terminalTitle: "zsh", hasCustomTitle: false, session: titled(auto: "  ", state: "provisional"))
+            == .init(text: "zsh"))
+    }
+
+    @Test func autoTitleIsOneLine() {
+        let title = Agent.tabTitle(
+            terminalTitle: "t", hasCustomTitle: false, session: titled(auto: "Two\n  Lines", state: "locked"))
+        #expect(title.text == "Two Lines")
+    }
+
+    @Test func aSuggestionIsOfferedOnlyWithoutAManualName() {
+        let suggestion = Agent.TitleSuggestion(sessionKey: "k", title: "Pivot")
+        #expect(Agent.tabTitle(terminalTitle: "t", hasCustomTitle: false, session: titled(suggested: "Pivot"))
+            .suggestion == suggestion)
+        #expect(Agent.tabTitle(
+            terminalTitle: "t", hasCustomTitle: false, session: titled(auto: "A", state: "locked", suggested: "Pivot"))
+            .suggestion == suggestion)
+        #expect(Agent.tabTitle(terminalTitle: "t", hasCustomTitle: true, session: titled(suggested: "Pivot"))
+            .suggestion == nil)
+        #expect(Agent.tabTitle(terminalTitle: "t", hasCustomTitle: false, session: titled(manual: true, suggested: "Pivot"))
+            .suggestion == nil)
+        #expect(Agent.tabTitle(terminalTitle: "t", hasCustomTitle: false, session: titled(suggested: " "))
+            .suggestion == nil)
+    }
+
+    @Test func filterMatchesTheAutoTitleAndTheTitleItReplaced() {
+        final class Token {}
+        let tokens = [Token(), Token()]
+        func tab(_ i: Int, _ session: Agent.Session?) -> VerticalTabs.Tab {
+            let title = Agent.tabTitle(terminalTitle: "Claude Code \(i)", hasCustomTitle: false, session: session)
+            return VerticalTabs.Tab(
+                id: ObjectIdentifier(tokens[i]), surfaceIDs: ["s\(i)"], title: title.text,
+                isProvisionalTitle: title.isProvisional, replacedTitle: title.replacedTitle)
+        }
+        let tabs = [tab(0, titled(auto: "Vertical Tabs Italics", state: "provisional")), tab(1, nil)]
+        let sections = VerticalTabs.sections(tabs: tabs, pins: [])
+        #expect(VerticalTabs.filtered(sections, filter: "italics").map(\.id) == [tabs[0].id])
+        #expect(VerticalTabs.filtered(sections, filter: "vtab ital").map(\.id) == [tabs[0].id])
+        // The terminal title still finds both.
+        #expect(VerticalTabs.filtered(sections, filter: "claude code").count == 2)
+        #expect(VerticalTabs.filtered(sections, filter: "code 0").map(\.id) == [tabs[0].id])
+    }
+
     // MARK: Matching
 
     @Test(arguments: [
@@ -634,6 +762,14 @@ struct VerticalTabsAgentClientTests {
             try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String]
         })
         #expect(ack["type"] == "ackReply" && ack["key"] == "k" && ack["replyId"] == "r1")
+
+        client.resolveTitle(key: "k", action: .accept)
+        let resolveLine = await Task.detached { server.readLine() }.value
+        let resolve = try #require(resolveLine.flatMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String]
+        })
+        #expect(resolve["type"] == "resolveTitle" && resolve["key"] == "k" && resolve["action"] == "accept")
+        #expect(!(resolve["id"] ?? "").isEmpty)
 
         server.dropClient()
         await waitFor { updates.all.last?.isEmpty == true }

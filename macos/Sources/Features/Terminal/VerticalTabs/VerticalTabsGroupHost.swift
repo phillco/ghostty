@@ -5,6 +5,10 @@ import SwiftUI
 struct VerticalTabRow: Identifiable, Equatable {
     let id: ObjectIdentifier
     let title: String
+    /// A provisional `agentd` auto-title: drawn in italics.
+    var isProvisionalTitle = false
+    /// The rename `agentd` suggests, for the context menu.
+    var titleSuggestion: VerticalTabs.Agent.TitleSuggestion?
     let platform: VerticalTabs.Platform
     let folder: String?
     /// The working directory, `~`-abbreviated, for the tooltip.
@@ -295,6 +299,8 @@ final class VerticalTabsGroupHost {
             // The title is the focused split's, so its platform comes from that
             // split's session too, not whichever split's status ranks highest.
             var focusedProvider: String?
+            // Focused split first, so its session names the tab.
+            var titleSession: VerticalTabs.Agent.Session?
             if !agents.isEmpty, let controller {
                 focusedProvider = controller.focusedSurface
                     .flatMap { agents.session(for: Self.agentTerminal($0)) }?.provider
@@ -303,11 +309,19 @@ final class VerticalTabsGroupHost {
                 }
                 agent = VerticalTabs.Agent.summary(of: sessions)
                 agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
+                titleSession = sessions.first
             }
+            let tabTitle = VerticalTabs.Agent.tabTitle(
+                terminalTitle: parsed.text.isEmpty ? window.title : parsed.text,
+                hasCustomTitle: !(controller?.titleOverride ?? "").isEmpty,
+                session: titleSession)
             return VerticalTabs.Tab(
                 id: ObjectIdentifier(window),
                 surfaceIDs: surfaces.map(\.id.uuidString),
-                title: parsed.text.isEmpty ? window.title : parsed.text,
+                title: tabTitle.text,
+                isProvisionalTitle: tabTitle.isProvisional,
+                replacedTitle: tabTitle.replacedTitle,
+                titleSuggestion: tabTitle.suggestion,
                 folder: VerticalTabs.folderName(forPath: pwd),
                 path: pwd,
                 platform: VerticalTabs.platform(platform.shown, provider: focusedProvider),
@@ -360,6 +374,8 @@ final class VerticalTabsGroupHost {
                 return VerticalTabRow(
                     id: tab.id,
                     title: tab.title,
+                    isProvisionalTitle: tab.isProvisionalTitle,
+                    titleSuggestion: tab.titleSuggestion,
                     platform: tab.platform,
                     folder: tab.folder,
                     path: VerticalTabs.abbreviatedPath(tab.path),
@@ -710,6 +726,10 @@ final class VerticalTabsGroupHost {
     func newTab() {
         guard let controller = (tabGroup?.selectedWindow as? TerminalWindow)?.terminalController else { return }
         DispatchQueue.main.async { controller.newTab(nil) }
+    }
+
+    func resolveTitle(_ suggestion: VerticalTabs.Agent.TitleSuggestion, action: VerticalTabs.Agent.TitleAction) {
+        manager.resolveTitle(key: suggestion.sessionKey, action: action)
     }
 
     func copyTitle(_ id: ObjectIdentifier) {

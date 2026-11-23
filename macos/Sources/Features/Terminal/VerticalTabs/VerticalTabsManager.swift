@@ -469,6 +469,11 @@ final class VerticalTabsManager: NSObject {
         client.start()
     }
 
+    /// Sends Rename to/Dismiss for a session's suggested title.
+    func resolveTitle(key: String, action: VerticalTabs.Agent.TitleAction) {
+        agentClient?.resolveTitle(key: key, action: action)
+    }
+
     private func stopAgentClient() {
         agentClient?.stop()
         agentClient = nil

@@ -99,13 +99,24 @@ extension VerticalTabs.Agent {
         var hasNewActivity: Bool = false
         var note: Note?
         var childJobs: [ChildJob] = []
+        /// The session was named by hand (Claude `/rename`, a Codex thread
+        /// name, `ag /rename`): its own title stands and `autoTitle` never shows.
+        var manualTitle: Bool = false
+        /// `agentd-note-nudger`'s contrastive 2–4 word title, else "".
+        var autoTitle: String = ""
+        /// `provisional` (a draft, or Turn 1 in flight) or `locked`.
+        var autoTitleState: String = ""
+        /// A suggested rename after a pivot; only applied on request (`resolveTitle`).
+        var suggestedTitle: String = ""
 
         init(
             key: String, status: Status = .unknown, awaitingKind: String = "",
             turnSinceMs: Int64? = nil, lastPromptMs: Int64? = nil, lastReplyMs: Int64? = nil,
             lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
             note: Note? = nil, childJobs: [ChildJob] = [],
-            provider: String = "", peerName: String = "", title: String = ""
+            provider: String = "", peerName: String = "", title: String = "",
+            manualTitle: Bool = false, autoTitle: String = "", autoTitleState: String = "",
+            suggestedTitle: String = ""
         ) {
             self.key = key
             self.status = status
@@ -121,6 +132,10 @@ extension VerticalTabs.Agent {
             self.provider = provider
             self.peerName = peerName
             self.title = title
+            self.manualTitle = manualTitle
+            self.autoTitle = autoTitle
+            self.autoTitleState = autoTitleState
+            self.suggestedTitle = suggestedTitle
         }
 
         init(from decoder: Decoder) throws {
@@ -140,11 +155,16 @@ extension VerticalTabs.Agent {
             hasNewActivity = try c.decodeIfPresent(Bool.self, forKey: .hasNewActivity) ?? false
             note = try c.decodeIfPresent(Note.self, forKey: .note)
             childJobs = try c.decodeIfPresent([ChildJob].self, forKey: .childJobs) ?? []
+            manualTitle = try c.decodeIfPresent(Bool.self, forKey: .manualTitle) ?? false
+            autoTitle = try c.decodeIfPresent(String.self, forKey: .autoTitle) ?? ""
+            autoTitleState = try c.decodeIfPresent(String.self, forKey: .autoTitleState) ?? ""
+            suggestedTitle = try c.decodeIfPresent(String.self, forKey: .suggestedTitle) ?? ""
         }
 
         private enum CodingKeys: String, CodingKey {
             case key, provider, nativeId, peerName, title, status, awaitingKind, turnSinceMs, lastPromptMs
             case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs
+            case manualTitle, autoTitle, autoTitleState, suggestedTitle
         }
     }
 
@@ -193,6 +213,24 @@ extension VerticalTabs.Agent {
     /// `{"type":"ackReply",...}` as one NDJSON line, newline included.
     static func ackReplyLine(id: String, key: String, replyId: String) -> Data {
         let object = ["type": "ackReply", "id": id, "key": key, "replyId": replyId]
+        var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        data.append(0x0A)
+        return data
+    }
+
+    /// What `resolveTitle` does with a session's `suggestedTitle`.
+    enum TitleAction: String {
+        /// Rename to the suggestion.
+        case accept
+        /// Drop this suggestion.
+        case dismiss
+        /// Drop the auto-title state.
+        case clear
+    }
+
+    /// `{"type":"resolveTitle",...}` as one NDJSON line, newline included.
+    static func resolveTitleLine(id: String, key: String, action: TitleAction) -> Data {
+        let object = ["type": "resolveTitle", "id": id, "key": key, "action": action.rawValue]
         var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
         data.append(0x0A)
         return data
@@ -526,6 +564,47 @@ extension VerticalTabs.Agent {
             return summary.turnSince.map { elapsedText(since: $0, now: now) }
         }
         return VerticalTabs.ageText(since: summary.inactiveSince ?? fallback, now: now)
+    }
+}
+
+// MARK: - Titles
+
+extension VerticalTabs.Agent {
+    /// A rename `agentd` suggests for a tab's session.
+    struct TitleSuggestion: Equatable {
+        var sessionKey: String
+        var title: String
+    }
+
+    /// What a tab's title row shows.
+    struct TabTitle: Equatable {
+        var text: String
+        /// A live draft auto-title: drawn in italics.
+        var isProvisional = false
+        /// The rename to offer in the context menu, if any.
+        var suggestion: TitleSuggestion?
+        /// The terminal's own title when an auto-title replaced it, so the
+        /// filter still finds the tab by it.
+        var replacedTitle: String?
+    }
+
+    /// The title for a tab whose terminal title is `terminalTitle`, given
+    /// `session` (the focused split's, else the first matched split's).
+    /// Highest first: Ghostty's own rename (`hasCustomTitle`), a session
+    /// Phil named (`manualTitle`), `autoTitle` (italic while provisional),
+    /// then the terminal title.
+    static func tabTitle(terminalTitle: String, hasCustomTitle: Bool, session: Session?) -> TabTitle {
+        guard !hasCustomTitle, let session, !session.manualTitle else { return .init(text: terminalTitle) }
+        let suggested = oneLine(session.suggestedTitle)
+        let suggestion = suggested.map { TitleSuggestion(sessionKey: session.key, title: $0) }
+        guard let auto = oneLine(session.autoTitle) else {
+            return .init(text: terminalTitle, suggestion: suggestion)
+        }
+        return .init(
+            text: auto,
+            isProvisional: session.autoTitleState == "provisional",
+            suggestion: suggestion,
+            replacedTitle: auto == terminalTitle || terminalTitle.isEmpty ? nil : terminalTitle)
     }
 }
 

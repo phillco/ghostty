@@ -178,6 +178,12 @@ enum VerticalTabs {
         /// Surface UUIDs in this tab. A pin matches a tab when its key is one of these.
         var surfaceIDs: [String]
         var title: String
+        /// Draw `title` in italics: a provisional `agentd` auto-title.
+        var isProvisionalTitle = false
+        /// The terminal title an auto-title replaced; the filter matches it too.
+        var replacedTitle: String?
+        /// The rename `agentd` suggests, for the context menu.
+        var titleSuggestion: Agent.TitleSuggestion?
         var folder: String?
         /// The focused split's working directory, for the tooltip and project icon.
         var path: String?
@@ -474,7 +480,7 @@ enum VerticalTabs {
     static func matches(_ tab: Tab, filter: String) -> Bool {
         let terms = filter.lowercased().split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return true }
-        let haystacks = [tab.title.lowercased(), tab.folder?.lowercased() ?? ""]
+        let haystacks = [tab.title.lowercased(), tab.folder?.lowercased() ?? "", tab.replacedTitle?.lowercased() ?? ""]
         return terms.allSatisfy { term in
             haystacks.contains { $0.contains(term) || isSubsequence(term, of: $0) }
         }
@@ -489,6 +495,7 @@ enum VerticalTabs {
         let needle = trimmed.lowercased()
         let exact = matching.filter {
             $0.title.lowercased().contains(needle) || ($0.folder?.lowercased().contains(needle) ?? false)
+                || ($0.replacedTitle?.lowercased().contains(needle) ?? false)
         }
         let exactIDs = Set(exact.map(\.id))
         return exact + matching.filter { !exactIDs.contains($0.id) }

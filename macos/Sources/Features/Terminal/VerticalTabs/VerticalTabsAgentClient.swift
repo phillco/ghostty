@@ -68,9 +68,19 @@ final class VerticalTabsAgentClient {
     /// Best effort: dropped when disconnected. A short write would leave half
     /// a line for the next one to corrupt, so it drops the connection instead.
     func ackReply(key: String, replyId: String) {
+        send { VerticalTabs.Agent.ackReplyLine(id: $0, key: key, replyId: replyId) }
+    }
+
+    /// Accepts or dismisses a session's `suggestedTitle`; best effort, like `ackReply`.
+    func resolveTitle(key: String, action: VerticalTabs.Agent.TitleAction) {
+        send { VerticalTabs.Agent.resolveTitleLine(id: $0, key: key, action: action) }
+    }
+
+    /// Writes the line `make` builds from a fresh request ID.
+    private func send(_ make: @escaping (String) -> Data) {
         queue.async { [self] in
             guard fd >= 0 else { return }
-            let line = VerticalTabs.Agent.ackReplyLine(id: UUID().uuidString, key: key, replyId: replyId)
+            let line = make(UUID().uuidString)
             let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
             if written != line.count { lost() }
         }

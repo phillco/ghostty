@@ -249,6 +249,12 @@ struct VerticalTabsSidebar: View {
             .contextMenu {
                 Button(row.isPinned ? "Unpin Tab" : "Pin Tab") { store.host?.togglePin(row.id) }
                 Button("Rename Tab…") { store.renamingID = row.id }
+                if let suggestion = row.titleSuggestion {
+                    Button("Rename to \u{201C}\(suggestion.title)\u{201D}") {
+                        store.host?.resolveTitle(suggestion, action: .accept)
+                    }
+                    Button("Dismiss Title Suggestion") { store.host?.resolveTitle(suggestion, action: .dismiss) }
+                }
                 Divider()
                 groupItems(for: row)
                 Divider()
@@ -823,6 +829,7 @@ private struct VerticalTabRowView: View {
         } else {
             Text(row.title)
                 .font(.system(size: style.fontSize, weight: titleWeight))
+                .italic(row.isProvisionalTitle)
                 .foregroundStyle(Color.primary.opacity(titleOpacity))
                 .lineLimit(1)
                 .truncationMode(.tail)
