@@ -481,7 +481,9 @@ final class VerticalTabsGroupHost {
     /// Expands the collapsed group a newly selected tab is in, so the
     /// selection is always visible.
     private func expandForNewSelection(_ selected: ObjectIdentifier?) {
-        guard let selected, selected != expandedForSelection else { return }
+        // A reorder moves windows through the group, briefly making them
+        // main; those aren't selections.
+        guard !isReordering, let selected, selected != expandedForSelection else { return }
         expandedForSelection = selected
         guard let group = arrangement.groupOf[selected] else { return }
         updateGroup(group, refresh: false) { $0.isCollapsed = false }
