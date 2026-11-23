@@ -179,6 +179,25 @@ extension VerticalTabs {
                 let members = self.members(of: group)
                 let pinnedCount = members.filter(pinned.contains).count
                 guard pinnedCount > 0, pinnedCount < members.count else { continue }
+                // Tabs that just arrived (back from another window, where the
+                // group was pinned or unpinned without them) take the section
+                // of the members already here.
+                if let previous {
+                    let stayed = members.filter(previous.contains)
+                    let stayedPinned = Set(stayed.map(pinned.contains))
+                    if stayedPinned.count == 1, let keepPinned = stayedPinned.first {
+                        for id in members where !previous.contains(id) && pinned.contains(id) != keepPinned {
+                            if keepPinned {
+                                result.unpinned.removeAll { $0 == id }
+                                result.pinned.append(id)
+                            } else {
+                                result.pinned.removeAll { $0 == id }
+                                result.unpinned.insert(id, at: 0)
+                            }
+                        }
+                        continue
+                    }
+                }
                 let keepPinned = pinnedCount * 2 == members.count
                     ? pinned.contains(members[0]) : pinnedCount * 2 > members.count
                 for id in members where pinned.contains(id) != keepPinned { result.groupOf[id] = nil }

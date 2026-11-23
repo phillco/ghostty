@@ -367,6 +367,18 @@ struct VerticalTabsGroupsTests {
         #expect(moved.normalized().unpinned == ids([2, 3, 4, 5, 6]))
     }
 
+    @Test func aTabRejoiningItsGroupTakesTheGroupsSection() {
+        // g1 = A (2) here, pinned while B (5) was in another window; B comes back unpinned.
+        let before = VerticalTabs.Arrangement(pinned: ids([2]), unpinned: ids([3]), groupOf: [id(2): g1])
+        let back = VerticalTabs.Arrangement(pinned: ids([2]), unpinned: ids([3, 5]), groupOf: [id(2): g1, id(5): g1])
+        let result = back.normalized(previous: before)
+        #expect(result.pinned == ids([2, 5]))
+        #expect(result.unpinned == ids([3]))
+        #expect(result.groupOf[id(5)] == g1)
+        // Without history, the old majority rule applies.
+        #expect(back.normalized().groupOf[id(5)] == nil)
+    }
+
     @Test func addingARecentsTabToAGroupDoesntMoveTheGroup() throws {
         // Native [X, A, B, R]: R sits in Recents; A–B is g1. Add R to g1.
         let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4, 5]), groupOf: [id(3): g1, id(4): g1])
