@@ -9,6 +9,9 @@ struct VerticalTabRow: Identifiable, Equatable {
     var isProvisionalTitle = false
     /// The rename `agentd` suggests, for the context menu.
     var titleSuggestion: VerticalTabs.Agent.TitleSuggestion?
+    /// The terminal title an auto-title replaced. The filter matches it, so
+    /// it's here to republish rows (and refilter) when only it changes.
+    var replacedTitle: String?
     let platform: VerticalTabs.Platform
     let folder: String?
     /// The working directory, `~`-abbreviated, for the tooltip.
@@ -313,7 +316,7 @@ final class VerticalTabsGroupHost {
             }
             let tabTitle = VerticalTabs.Agent.tabTitle(
                 terminalTitle: parsed.text.isEmpty ? window.title : parsed.text,
-                hasCustomTitle: !(controller?.titleOverride ?? "").isEmpty,
+                hasCustomTitle: Self.hasCustomTitle(controller),
                 session: titleSession)
             return VerticalTabs.Tab(
                 id: ObjectIdentifier(window),
@@ -376,6 +379,7 @@ final class VerticalTabsGroupHost {
                     title: tab.title,
                     isProvisionalTitle: tab.isProvisionalTitle,
                     titleSuggestion: tab.titleSuggestion,
+                    replacedTitle: tab.replacedTitle,
                     platform: tab.platform,
                     folder: tab.folder,
                     path: VerticalTabs.abbreviatedPath(tab.path),
@@ -741,6 +745,14 @@ final class VerticalTabsGroupHost {
     static func orderedSurfaces(_ controller: BaseTerminalController) -> [Ghostty.SurfaceView] {
         let focused = controller.focusedSurface
         return [focused].compactMap { $0 } + controller.surfaceTree.filter { $0 !== focused }
+    }
+
+    /// Whether the tab was named in Ghostty: Rename Tab (the controller's
+    /// override) or Change Terminal Title (the focused split's).
+    static func hasCustomTitle(_ controller: BaseTerminalController?) -> Bool {
+        guard let controller else { return false }
+        if !(controller.titleOverride ?? "").isEmpty { return true }
+        return MainActor.assumeIsolated { !(controller.focusedSurface?.titleOverride ?? "").isEmpty }
     }
 
     /// What `agentd` matching needs from a split. Main thread only, like
