@@ -225,7 +225,9 @@ struct VerticalTabsGroupCard: View {
                 .accessibilityLabel("Collapsed tab group \(info.name.isEmpty ? "" : info.name), \(info.count) tabs")
             if showsMenuButton { menuButton(capsule: false).padding(.trailing, horizontal) }
         }
-        .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12)))
+        // The gaps around the ⋯ hit the background, which expands too.
+        .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12))
+            .onTapGesture { store.host?.setGroupCollapsed(info.id, false) })
         .overlay(shape.strokeBorder(
             tint.opacity(isDropTarget ? 0.75 : VerticalTabsGroupStyle.borderOpacity),
             lineWidth: isDropTarget ? 1.5 : 1))
