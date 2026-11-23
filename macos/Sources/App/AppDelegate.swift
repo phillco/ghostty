@@ -261,6 +261,11 @@ class AppDelegate: NSObject,
             matching: [.keyDown],
             handler: localEventHandler)
 
+        // Mouse back/forward (buttons 4 and 5) walk the tab history.
+        _ = NSEvent.addLocalMonitorForEvents(
+            matching: [.otherMouseDown, .otherMouseUp],
+            handler: tabHistoryMouseHandler)
+
         // Notifications
         NotificationCenter.default.addObserver(
             self,
@@ -714,7 +719,28 @@ class AppDelegate: NSObject,
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
-        syncFloatOnTopMenu(notification.object as? NSWindow)
+        let window = notification.object as? NSWindow
+        syncFloatOnTopMenu(window)
+        if let controller = window?.windowController as? TerminalController {
+            MainActor.assumeIsolated {
+                TabHistory.shared.visit(controller)
+            }
+        }
+    }
+
+    /// Consumes mouse back/forward in terminal windows so they navigate tab history
+    /// instead of reaching the terminal.
+    private func tabHistoryMouseHandler(event: NSEvent) -> NSEvent? {
+        // NSEvent buttonNumber 3 is back, 4 is forward.
+        guard event.buttonNumber == 3 || event.buttonNumber == 4 else { return event }
+        guard event.window?.windowController is TerminalController else { return event }
+        if event.type == .otherMouseDown {
+            let back = event.buttonNumber == 3
+            MainActor.assumeIsolated {
+                if back { TabHistory.shared.back() } else { TabHistory.shared.forward() }
+            }
+        }
+        return nil
     }
 
     @objc private func quickTerminalDidChangeVisibility(_ notification: Notification) {
