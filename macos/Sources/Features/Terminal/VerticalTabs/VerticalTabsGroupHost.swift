@@ -59,6 +59,30 @@ final class VerticalTabsStore: ObservableObject {
     var draggingGroupID: UUID?
     var dragPayload: String?
     @Published var drop: DropIndicator?
+    /// A drag is under way: an empty Pinned section shows a drop target.
+    @Published private(set) var isDragging = false
+    private var dragEndTimer: Timer?
+
+    /// Marks a drag started. The drag session swallows mouse events, and a
+    /// cancelled drag reports nothing, so the end is noticed by polling.
+    func beginDrag() {
+        if !isDragging { isDragging = true }
+        dragEndTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.3, repeats: true) { [weak self] timer in
+            guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            timer.invalidate()
+            self?.endDrag()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragEndTimer = timer
+    }
+
+    func endDrag() {
+        dragEndTimer?.invalidate()
+        dragEndTimer = nil
+        if isDragging { isDragging = false }
+        if drop != nil { drop = nil }
+    }
     /// The drop target that set `drop`, so leaving another target doesn't clear it.
     var dropOwner: VerticalTabsDrop.Target?
 
@@ -86,6 +110,8 @@ final class VerticalTabsStore: ObservableObject {
             case groupEdge(UUID, after: Bool)
             /// Only the card brightens (a drop onto its header or pill).
             case none
+            /// A section header: the drop lands at its end of Pinned or start of Open.
+            case section(pinned: Bool)
         }
 
         var mark: Mark
@@ -503,6 +529,9 @@ final class VerticalTabsGroupHost {
     enum Drop: Equatable {
         case tab(ObjectIdentifier, onto: ObjectIdentifier, zone: VerticalTabs.DropZone)
         case group(UUID, onto: ObjectIdentifier, after: Bool)
+        /// Onto a section header: the end of Pinned or the start of Open.
+        case tabToSection(ObjectIdentifier, pinned: Bool)
+        case groupToSection(UUID, pinned: Bool)
     }
 
     func perform(_ drop: Drop) {
@@ -512,6 +541,8 @@ final class VerticalTabsGroupHost {
         switch drop {
         case let .tab(id, target, zone): new = old.movingTab(id, to: target, zone: zone)
         case let .group(group, target, after): new = old.movingGroup(group, to: target, after: after)
+        case let .tabToSection(id, pinned): new = old.movingTab(id, intoSection: pinned)
+        case let .groupToSection(group, pinned): new = old.settingGroup(group, pinned: pinned)
         }
         commit(new, renaming: changedGroups(old, new))
     }

@@ -282,6 +282,17 @@ extension VerticalTabs {
             return result.normalized()
         }
 
+        /// Drops tab `id` on a section header: out of its group, to the end
+        /// of Pinned or the start of Open.
+        func movingTab(_ id: ID, intoSection pin: Bool) -> Arrangement? {
+            guard contains(id) else { return nil }
+            var result = self
+            result.remove([id])
+            result.groupOf[id] = nil
+            if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
+            return result == self ? nil : result
+        }
+
         /// Ungroups every tab of `group`, leaving them in place.
         func ungrouping(_ group: UUID) -> Arrangement {
             var result = self

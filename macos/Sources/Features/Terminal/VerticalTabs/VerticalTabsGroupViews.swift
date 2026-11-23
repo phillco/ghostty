@@ -286,7 +286,11 @@ struct VerticalTabsGroupCard: View {
 
     @ViewBuilder
     private var menuItems: some View {
-        Button("Rename Group…") { store.renamingGroupID = info.id }
+        Button("Rename Group…") {
+            // The editor lives in the expanded card's header.
+            if info.isCollapsed { store.host?.setGroupCollapsed(info.id, false) }
+            store.renamingGroupID = info.id
+        }
         Menu("Color") {
             ForEach(VerticalTabs.GroupColor.allCases, id: \.self) { color in
                 Toggle(isOn: Binding(
@@ -317,6 +321,7 @@ struct VerticalTabsGroupCard: View {
     private func dragGroup() -> NSItemProvider {
         store.draggingGroupID = info.id
         store.draggingID = nil
+        store.beginDrag()
         return NSItemProvider(object: store.newDragPayload() as NSString)
     }
 

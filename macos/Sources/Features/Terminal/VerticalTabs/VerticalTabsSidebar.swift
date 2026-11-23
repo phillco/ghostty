@@ -110,8 +110,8 @@ struct VerticalTabsSidebar: View {
                 if isFiltering {
                     plainRows(store.filteredRows)
                 } else {
-                    if !store.pinned.isEmpty {
-                        sectionHeader { Text("Pinned") }
+                    if !store.pinned.isEmpty || store.isDragging {
+                        dropHeader(pinned: true) { Text("Pinned") }
                         section(store.pinned)
                     }
 
@@ -122,7 +122,7 @@ struct VerticalTabsSidebar: View {
                         }
                     }
 
-                    sectionHeader { Text("Open Tabs") }
+                    dropHeader(pinned: false) { Text("Open Tabs") }
                     section(store.open)
                 }
             }
@@ -140,6 +140,24 @@ struct VerticalTabsSidebar: View {
             .padding(.horizontal, metrics.rowPadding)
             .padding(.top, metrics.headerTop)
             .padding(.bottom, metrics.headerBottom)
+    }
+
+    /// A section header that takes drops: the end of Pinned, the start of Open.
+    private func dropHeader<Label: View>(pinned: Bool, @ViewBuilder _ label: () -> Label) -> some View {
+        let active = store.drop?.mark == .section(pinned: pinned)
+        return sectionHeader {
+            HStack {
+                label()
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .overlay(alignment: .bottom) {
+            if active {
+                Capsule().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false)
+            }
+        }
+        .modifier(VerticalTabsDropTarget(target: .section(pinned: pinned), store: store))
     }
 
     private var recentsHeader: some View {
@@ -201,6 +219,7 @@ struct VerticalTabsSidebar: View {
             .onDrag {
                 store.draggingID = row.id
                 store.draggingGroupID = nil
+                store.beginDrag()
                 return NSItemProvider(object: store.newDragPayload() as NSString)
             }
             .modifier(VerticalTabsDropTarget(
@@ -1013,6 +1032,8 @@ struct VerticalTabsDrop: DropDelegate {
         case pill(UUID)
         /// The gap just outside a group's card.
         case edge(UUID, after: Bool)
+        /// A section header.
+        case section(pinned: Bool)
     }
 
     let target: Target
@@ -1075,6 +1096,9 @@ struct VerticalTabsDrop: DropDelegate {
             guard let anchor = after ? rows.last : rows.first else { return nil }
             return (.tab(id, onto: anchor, zone: after ? .afterGroup : .beforeGroup),
                     .init(mark: .groupEdge(group, after: after)))
+
+        case .section(let pinned):
+            return (.tabToSection(id, pinned: pinned), .init(mark: .section(pinned: pinned)))
         }
     }
 
@@ -1098,6 +1122,9 @@ struct VerticalTabsDrop: DropDelegate {
         case let .edge(group, after):
             guard group != dragged, let first = store.rows(in: group).first else { return nil }
             return (.group(dragged, onto: first.id, after: after), .init(mark: .groupEdge(group, after: after)))
+
+        case .section(let pinned):
+            return (.groupToSection(dragged, pinned: pinned), .init(mark: .section(pinned: pinned)))
         }
     }
 
@@ -1129,7 +1156,7 @@ struct VerticalTabsDrop: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         let resolved = resolve(y: info.location.y)
         let expected = store.dragPayload
-        store.drop = nil
+        store.endDrag()
         store.dropOwner = nil
         store.draggingID = nil
         store.draggingGroupID = nil

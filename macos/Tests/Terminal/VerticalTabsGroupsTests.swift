@@ -256,6 +256,23 @@ struct VerticalTabsGroupsTests {
 
     // MARK: Pins
 
+    @Test func aTabDroppedOnASectionHeaderLeavesItsGroup() throws {
+        let pinned = try #require(arrangement.movingTab(id(3), intoSection: true))
+        #expect(pinned.pinned == ids([0, 1, 3]))
+        #expect(pinned.groupOf[id(3)] == nil)
+        let open = try #require(arrangement.movingTab(id(0), intoSection: false))
+        #expect(open.unpinned == ids([0, 2, 3, 4, 5, 6]))
+        #expect(arrangement.movingTab(id(2), intoSection: false) == nil)
+        #expect(holdsInvariants(pinned) && holdsInvariants(open))
+    }
+
+    @Test func aGroupDroppedOnAnEmptyPinnedSectionPinsIt() throws {
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4]), groupOf: [id(3): g1, id(4): g1])
+        let result = try #require(a.settingGroup(g1, pinned: true))
+        #expect(result.pinned == ids([3, 4]))
+        #expect(result.unpinned == ids([2]))
+    }
+
     @Test func pinningAGroupMovesEveryTab() throws {
         let pinned = try #require(arrangement.settingGroup(g1, pinned: true))
         #expect(pinned.pinned == ids([0, 1, 3, 4]))
