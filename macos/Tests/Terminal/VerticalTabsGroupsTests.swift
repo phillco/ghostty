@@ -62,6 +62,8 @@ struct VerticalTabsGroupsTests {
         (["~", "~"], ""),
         (["Clarc-observer"], "Clarc-observer"),
         (["a-x", "a-y"], ""),
+        (["PopLab", "PopLab", "scratch"], "PopLab"),
+        (["parrot", "notes", "PopLab", "PopLab"], ""),
     ])
     func autoName(names: [String], expected: String) {
         #expect(VerticalTabs.autoGroupName(names) == expected)
@@ -118,6 +120,28 @@ struct VerticalTabsGroupsTests {
         let result = try #require(arrangement.movingTab(id(5), to: id(1), zone: .makeGroup, newGroup: new))
         #expect(result.pinned == ids([0, 1, 5]))
         #expect(result.members(of: new) == ids([1, 5]))
+        #expect(holdsInvariants(result))
+    }
+
+    @Test func aGroupedTabDroppedOnALooseTabsCenterLeavesForANewGroup() throws {
+        let new = UUID()
+        let result = try #require(arrangement.movingTab(id(3), to: id(6), zone: .makeGroup, newGroup: new))
+        #expect(result.unpinned == ids([2, 4, 5, 6, 3]))
+        #expect(result.members(of: g1) == ids([4]))
+        #expect(result.members(of: new) == ids([6, 3]))
+        #expect(holdsInvariants(result))
+    }
+
+    /// A collapsed pill's middle drops at the end of its group (`.after` its
+    /// last tab): from another group, into a pinned group's section.
+    @Test func aTabDroppedOnAPillMovesFromItsGroupIntoThatOne() throws {
+        var a = arrangement
+        a.groupOf[id(0)] = g2
+        a.groupOf[id(1)] = g2
+        let result = try #require(a.movingTab(id(4), to: id(1), zone: .after))
+        #expect(result.pinned == ids([0, 1, 4]))
+        #expect(result.members(of: g2) == ids([0, 1, 4]))
+        #expect(result.members(of: g1) == ids([3]))
         #expect(holdsInvariants(result))
     }
 
@@ -384,20 +408,27 @@ struct VerticalTabsGroupsTests {
             == "")
     }
 
-    @Test func groupsDissolveBelowTwoTabsUnlessMadeForOne() {
+    @Test func groupsLiveOnWithOneTabAndDissolveAtNone() {
         let tabs = [tab(2), tab(3)]
+        // g1 lost s9 (closed); g2 was made for one tab.
         let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3]), groupOf: [id(2): g1, id(3): g2])
         let dragged = VerticalTabs.Group(id: g1, members: ["s2", "s9"])
-        let single = VerticalTabs.Group(id: g2, members: ["s3"], keepsSingle: true)
+        let single = VerticalTabs.Group(id: g2, members: ["s3"])
         let context = VerticalTabs.GroupKeyContext(seen: ["s2", "s3", "s9"])
         let result = VerticalTabs.reconcileGroups([dragged, single], arrangement: a, tabs: tabs, context: context)
-        #expect(result.groups.map(\.id) == [g2])
-        #expect(result.groupOf == [id(3): g2])
+        #expect(result.groups.map(\.id) == [g1, g2])
+        #expect(result.groups.first?.members == ["s2"])
+        #expect(result.groupOf == [id(2): g1, id(3): g2])
 
-        // With no tabs at all, even a single-tab group goes.
+        // Its last tab closed or removed: the group goes.
         let empty = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2]))
         #expect(VerticalTabs.reconcileGroups([single], arrangement: empty, tabs: [tab(2)], context: context)
             .groups.isEmpty)
+        let removed = try? #require(a.removingFromGroup(id(3)))
+        #expect(removed.map {
+            VerticalTabs.reconcileGroups([dragged, single], arrangement: $0, tabs: tabs, context: context)
+                .groups.map(\.id)
+        } == [g1])
     }
 
     @Test func keysOfTabsNotRestoredYetStay() {
@@ -411,7 +442,7 @@ struct VerticalTabsGroupsTests {
         // Another window's group, untouched by this one.
         let away = VerticalTabs.Group(id: g2, members: ["other-window", "other-2"])
         let kept = VerticalTabs.reconcileGroups(
-            [away], arrangement: a, tabs: tabs,
+            [away], arrangement: .init(pinned: [], unpinned: ids([2, 3])), tabs: tabs,
             context: .init(elsewhere: ["other-window": id(9), "other-2": id(9)]))
         #expect(kept.groups == [away])
     }
@@ -440,7 +471,7 @@ struct VerticalTabsGroupsTests {
     @Test func recordsRoundTripAndToleratesMissingFields() throws {
         let group = VerticalTabs.Group(
             id: g1, name: "Clarc", nameIsAuto: false, color: .sage, isCollapsed: true, members: ["a", "b"],
-            keepsSingle: true, lastSeen: 12)
+            lastSeen: 12)
         let data = try JSONEncoder().encode([group])
         #expect(try JSONDecoder().decode([VerticalTabs.Group].self, from: data) == [group])
         let sparse = Data(#"[{"id":"\#(g2.uuidString)","color":"chartreuse","members":["x"]}]"#.utf8)

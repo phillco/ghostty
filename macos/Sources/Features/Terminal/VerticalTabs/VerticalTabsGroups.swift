@@ -33,9 +33,6 @@ extension VerticalTabs {
         /// One key (a surface UUID, like pins) per member tab, in order.
         /// Keys of tabs not restored yet stay, so a relaunch regroups them.
         var members: [String] = []
-        /// Made with `New Group` on one tab: a lone member keeps it. Groups
-        /// made by dragging dissolve once fewer than two tabs remain.
-        var keepsSingle = false
         /// When a member last matched a live tab; long-unseen groups expire.
         var lastSeen: Double = 0
     }
@@ -45,13 +42,23 @@ extension VerticalTabs {
     /// A name for a group from its members' project or folder names: the
     /// shared name (`PopLab`, `PopLab` → `PopLab`), else their shared
     /// leading word (`Clarc-observer`, `Clarc-mobile` → `Clarc`), else empty
-    /// for a headerless card. Home and root folders don't name anything.
+    /// for a headerless card. Short of that, a name most of them share
+    /// (`PopLab`, `PopLab`, `scratch` → `PopLab`), so one stray tab doesn't
+    /// erase a group's name. Home and root folders don't name anything.
     static func autoGroupName(_ names: [String?]) -> String {
         let names = names.compactMap { $0?.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != "~" && $0 != "/" }
         guard let first = names.first else { return "" }
         if names.allSatisfy({ $0.lowercased() == first.lowercased() }) { return first }
+        let shared = sharedPrefixName(names)
+        if !shared.isEmpty { return shared }
+        let counts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
+        guard let (top, count) = counts.max(by: { $0.value < $1.value }), count * 2 > names.count else { return "" }
+        return names.first { $0.lowercased() == top } ?? ""
+    }
 
+    /// The leading word every name shares, or empty.
+    private static func sharedPrefixName(_ names: [String]) -> String {
         let lowered = names.map { Array($0.lowercased()) }
         var length = lowered.map(\.count).min() ?? 0
         for index in 0..<length where lowered.contains(where: { $0[index] != lowered[0][index] }) {
@@ -369,8 +376,8 @@ extension VerticalTabs {
     /// - New group IDs get a record with the next free color.
     /// - Members are this window's tabs in order (by `Tab.pinKey`), then keys
     ///   that live in another window or belong to tabs not restored yet.
-    /// - A group with no members left goes; one with a single member goes
-    ///   too unless it `keepsSingle`.
+    /// - A group with no members left goes. A single tab keeps its group
+    ///   (a place to park tabs); only `Ungroup` or removing it ends one.
     /// - `renaming`: groups whose membership a command just changed; an
     ///   auto-named one renames from its tabs' `names` (project or folder).
     ///
@@ -398,7 +405,7 @@ extension VerticalTabs {
                 !local.contains($0) && (context.elsewhere[$0] != nil || context.isPending($0, local: local))
             }
             let members = localKeys + kept.filter { !localKeys.contains($0) }
-            if members.isEmpty || (members.count == 1 && !result[index].keepsSingle) {
+            if members.isEmpty {
                 dissolved.insert(id)
                 continue
             }
@@ -431,7 +438,7 @@ extension VerticalTabs {
 
 extension VerticalTabs.Group {
     private enum CodingKeys: String, CodingKey {
-        case id, name, nameIsAuto, color, isCollapsed, members, keepsSingle, lastSeen
+        case id, name, nameIsAuto, color, isCollapsed, members, lastSeen
     }
 
     /// Missing or unknown values fall back to defaults, so older or newer
@@ -444,7 +451,6 @@ extension VerticalTabs.Group {
         color = (try? c.decodeIfPresent(VerticalTabs.GroupColor.self, forKey: .color)) ?? .indigo
         isCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
         members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
-        keepsSingle = try c.decodeIfPresent(Bool.self, forKey: .keepsSingle) ?? false
         lastSeen = try c.decodeIfPresent(Double.self, forKey: .lastSeen) ?? 0
     }
 }

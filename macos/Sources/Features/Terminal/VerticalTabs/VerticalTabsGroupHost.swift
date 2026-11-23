@@ -518,15 +518,14 @@ final class VerticalTabsGroupHost {
 
     func groupID(of id: ObjectIdentifier) -> UUID? { arrangement.groupOf[id] }
 
-    /// `New Group` on a tab: a group of just this tab, kept even alone.
+    /// `New Group` on a tab: a group of just this tab, to park others in.
     func newGroup(with id: ObjectIdentifier) {
         refresh()
         guard arrangement.contains(id), arrangement.groupOf[id] == nil else { return }
         let group = UUID()
         var new = arrangement
         new.groupOf[id] = group
-        let color = nextGroupColor()
-        commit(new, renaming: [group]) { $0.append(.init(id: group, color: color, keepsSingle: true)) }
+        commit(new, renaming: [group])
     }
 
     func addToGroup(_ id: ObjectIdentifier, group: UUID) {
@@ -608,11 +607,6 @@ final class VerticalTabsGroupHost {
                 ? "At least one tab in the group still has a running process. If you close the group the process will be killed."
                 : "All \(controllers.count) tabs in the group will close."
         ) { closeAll() }
-    }
-
-    private func nextGroupColor() -> VerticalTabs.GroupColor {
-        let local = Set(arrangement.groupOf.values)
-        return .next(after: manager.settings.groups.filter { local.contains($0.id) }.map(\.color))
     }
 
     func window(for shortcut: VerticalTabs.Shortcut) -> NSWindow? {
