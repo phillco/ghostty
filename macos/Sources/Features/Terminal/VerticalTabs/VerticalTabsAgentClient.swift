@@ -94,6 +94,7 @@ final class VerticalTabsAgentClient {
     /// connection and drops it on disconnect, so it's sent again on every
     /// connect; an unchanged map isn't resent.
     func setTabGroups(_ groups: [String: VerticalTabs.Agent.TabGroup]) {
+        let groups = VerticalTabs.Agent.boundedTabGroups(groups)
         queue.async { [self] in
             tabGroups = groups
             sendTabGroupsIfChanged()

@@ -259,6 +259,32 @@ extension VerticalTabs.Agent {
         var name: String
     }
 
+    /// agentd refuses a report of more groups than this (`maxGroups`).
+    static let maxTabGroups = 4096
+    /// agentd keeps this much of a name (`maxTitleRunes`).
+    static let maxTabGroupNameLength = 60
+    /// agentd drops a connection whose line passes 1 MiB; a report stays well under it.
+    static let maxTabGroupsBytes = 768 << 10
+
+    /// `groups` as agentd will take it: names cut to what it keeps, then, past its
+    /// limits, the sessions whose keys sort first (so the cut is stable between reports).
+    /// An oversized report would make agentd drop the connection, and the reconnect would
+    /// replay it forever.
+    static func boundedTabGroups(_ groups: [String: TabGroup]) -> [String: TabGroup] {
+        var bytes = 0
+        var bounded: [String: TabGroup] = [:]
+        for key in groups.keys.sorted() {
+            guard var group = groups[key] else { continue }
+            group.name = String(group.name.prefix(maxTabGroupNameLength))
+            // Escaping can at most double a string; 32 covers the JSON around it.
+            let cost = 2 * (key.utf8.count + group.id.utf8.count + group.name.utf8.count) + 32
+            guard bounded.count < maxTabGroups, bytes + cost <= maxTabGroupsBytes else { break }
+            bytes += cost
+            bounded[key] = group
+        }
+        return bounded
+    }
+
     /// `{"type":"setTabGroups",...}` as one NDJSON line, newline included: every
     /// grouped session this connection reports, replacing the last report.
     static func setTabGroupsLine(id: String, groups: [String: TabGroup]) -> Data {

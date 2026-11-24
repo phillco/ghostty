@@ -182,6 +182,31 @@ struct VerticalTabsAgentTests {
         #expect((empty["groups"] as? [String: Any])?.isEmpty == true)
     }
 
+    @Test func tabGroupReportsStayWithinAgentdLimits() throws {
+        // Long names and keys: unbounded this would be several MiB, past agentd's 1 MiB line.
+        let name = String(repeating: "N", count: 500)
+        var huge: [String: Agent.TabGroup] = [:]
+        for i in 0..<6000 {
+            huge["claude://host/default/\(String(format: "%05d", i))-" + String(repeating: "k", count: 200)] =
+                .init(id: UUID().uuidString, name: name)
+        }
+        let bounded = Agent.boundedTabGroups(huge)
+        #expect(!bounded.isEmpty && bounded.count <= Agent.maxTabGroups)
+        #expect(bounded.values.allSatisfy { $0.name.count == Agent.maxTabGroupNameLength })
+        let line = Agent.setTabGroupsLine(id: UUID().uuidString, groups: bounded)
+        #expect(line.count < 1 << 20)
+        // A stable cut: the first keys in order.
+        let kept = Set(bounded.keys)
+        let first = huge.keys.sorted().prefix(bounded.count)
+        #expect(kept == Set(first))
+        // Over the count limit alone.
+        let many = Dictionary(uniqueKeysWithValues: (0..<5000).map { ("k\($0)", Agent.TabGroup(id: "G", name: "")) })
+        #expect(Agent.boundedTabGroups(many).count == Agent.maxTabGroups)
+        // Small reports pass through untouched.
+        let small: [String: Agent.TabGroup] = ["a": .init(id: "G", name: "Pod")]
+        #expect(Agent.boundedTabGroups(small) == small)
+    }
+
     @Test func tabGroupReportsMergeAcrossWindows() {
         let a: [String: Agent.TabGroup] = ["s1": .init(id: "A", name: "One"), "dup": .init(id: "Z", name: "Late")]
         let b: [String: Agent.TabGroup] = ["s2": .init(id: "B", name: "Two"), "dup": .init(id: "M", name: "Early")]
