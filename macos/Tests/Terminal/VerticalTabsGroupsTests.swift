@@ -711,6 +711,21 @@ struct VerticalTabsGroupsTests {
         #expect(pick == root)
     }
 
+    @Test func twoSpellingsOfOneFolderVoteTogether() {
+        let root = "\(src)/agentic", sub = "\(root)/ag", link = "/Users/me/ag"
+        let pick = VerticalTabs.groupWorkingDirectory(
+            pwds: [link, sub, "\(root)/agentd"], home: "/Users/me",
+            directoryExists: [root, link, sub, "\(root)/agentd"].contains, hasGitEntry: [root].contains,
+            resolvingSymlinks: { $0 == link ? sub : $0 })
+        #expect(pick == sub)
+        // Alone, the shortcut and its target are one folder, not a tie at the root.
+        let alone = VerticalTabs.groupWorkingDirectory(
+            pwds: [link, sub], home: "/Users/me",
+            directoryExists: [root, link, sub].contains, hasGitEntry: [root].contains,
+            resolvingSymlinks: { $0 == link ? sub : $0 })
+        #expect(alone == sub)
+    }
+
     @Test func fileURLsAndTrailingSlashesNormalize() {
         let a = "/tmp/a"
         #expect(newTabDirectory(["file:///tmp/a/", "/tmp/a//", "/tmp/b"], dirs: [a, "/tmp/b"]) == a)

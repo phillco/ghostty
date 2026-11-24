@@ -160,22 +160,29 @@ extension VerticalTabs {
                 .standardizedFileURL.path
             return directoryExists(path) ? path : nil
         }
-        let valid = dirs.compactMap { $0 }
+        // Votes go by real path: a symlinked spelling is the same folder, and
+        // finds its checkout.
+        let real = dirs.map { $0.map(resolve) }
+        let valid = real.compactMap { $0 }
         guard !valid.isEmpty else { return nil }
+        /// The selected tab's spelling of a real path, else the last tab's.
+        func spelling(_ path: String) -> String? {
+            if let selected, real.indices.contains(selected), real[selected] == path { return dirs[selected] }
+            return real.indices.last { real[$0] == path }.flatMap { dirs[$0] }
+        }
         let counts = Dictionary(valid.map { ($0, 1) }, uniquingKeysWith: +)
         let top = counts.values.max() ?? 0
         let leaders = Set(counts.filter { $0.value == top }.keys)
-        if leaders.count == 1 { return leaders.first }
+        if leaders.count == 1, let leader = leaders.first { return spelling(leader) }
 
-        // Real paths, so a symlinked shortcut into a checkout finds its root.
         let home = resolve(URL(fileURLWithPath: home).standardizedFileURL.path)
-        let roots = Set(counts.keys.map { gitRoot(of: resolve($0), home: home, hasGitEntry: hasGitEntry) })
+        let roots = Set(counts.keys.map { gitRoot(of: $0, home: home, hasGitEntry: hasGitEntry) })
         if roots.count == 1, let root = roots.first ?? nil, directoryExists(root) { return root }
 
-        if let selected, dirs.indices.contains(selected), let dir = dirs[selected], leaders.contains(dir) {
-            return dir
+        if let selected, real.indices.contains(selected), let path = real[selected], leaders.contains(path) {
+            return dirs[selected]
         }
-        return dirs.last { $0.map(leaders.contains) ?? false } ?? nil
+        return real.indices.last { real[$0].map(leaders.contains) ?? false }.flatMap { dirs[$0] }
     }
 
     /// The nearest folder at or above `path` with a `.git` file or folder,
