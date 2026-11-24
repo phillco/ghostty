@@ -98,8 +98,9 @@ struct VerticalTabsHistoryDrawer: View {
             .frame(height: CGFloat(visible) * metrics.rowHeight + metrics.listBottomPadding, alignment: .top)
             .padding(.bottom, 0)
             .onAppear { scrollToCurrent(proxy, anchor: .center) }
-            // The row, not just the tab: a promotion moves the current tab to the top.
+            // Both: a promotion moves the current tab's row; a visit puts a new tab in row 0.
             .onChange(of: history.currentRow) { _ in scrollToCurrent(proxy, anchor: nil) }
+            .onChange(of: history.currentID) { _ in scrollToCurrent(proxy, anchor: nil) }
         }
     }
 
