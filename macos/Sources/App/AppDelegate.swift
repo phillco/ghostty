@@ -197,9 +197,6 @@ class AppDelegate: NSObject,
             forEventClass: AEEventClass(kInternetEventClass),
             andEventID: AEEventID(kAEGetURL))
 
-        // Before launch finishes so a URL that launched us is handled.
-        MainActor.assumeIsolated { CyclePlaces.shared.install() }
-
         #if DEBUG
         if
             let suite = UserDefaults.ghosttySuite,
@@ -500,14 +497,16 @@ class AppDelegate: NSObject,
         return false
     }
 
-    /// External `ghostty-phil://` opens: message links navigate, focus links focus, and
-    /// copy links are ignored so other apps can't write the clipboard through us.
+    /// External `ghostty-phil://` opens: message links navigate, focus links focus, tab links
+    /// activate a tab for cycle-apps, and copy links are ignored so other apps can't write
+    /// the clipboard through us.
     @objc private func handleGetURLEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
         // Apple events are delivered on the main thread.
         MainActor.assumeIsolated {
             if MsgLink.handleExternal(url) { return }
-            _ = FocusLink.handle(url)
+            if FocusLink.handle(url) { return }
+            _ = CyclePlaces.shared.handleURL(url)
         }
     }
 

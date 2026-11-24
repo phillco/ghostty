@@ -19,16 +19,6 @@ final class CyclePlaces: NSObject {
         return (types?.first?["CFBundleURLSchemes"] as? [String])?.first
     }
 
-    /// Handles `<scheme>://` URLs. An Apple Event handler, not `application(_:open:)`, which
-    /// would stop AppKit calling `application(_:openFile:)`.
-    func install() {
-        NSAppleEventManager.shared().setEventHandler(
-            self,
-            andSelector: #selector(handleGetURL(_:withReplyEvent:)),
-            forEventClass: AEEventClass(kInternetEventClass),
-            andEventID: AEEventID(kAEGetURL))
-    }
-
     /// A tab became key: report it now and whenever its title changes while it stays key.
     func focused(_ controller: TerminalController) {
         guard let window = controller.window else { return }
@@ -59,20 +49,16 @@ final class CyclePlaces: NSObject {
         queue.async { Self.send(line, to: path) }
     }
 
-    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
-        if let string = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-           FocusLink.handle(string) {
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        guard let string = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-              let c = URLComponents(string: string),
-              c.scheme == scheme, c.host == "tab",
+    /// Handles `<scheme>://tab?id=<tab id>` URLs routed from `AppDelegate.handleGetURLEvent`.
+    func handleURL(_ string: String) -> Bool {
+        guard let c = URLComponents(string: string),
+              c.scheme?.lowercased() == scheme?.lowercased(), c.host == "tab",
               let id = c.queryItems?.first(where: { $0.name == "id" })?.value,
               let controller = TerminalController.all.first(where: { ScriptTab.stableID(controller: $0) == id }),
-              let window = controller.window else { return }
+              let window = controller.window else { return false }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        return true
     }
 
     private nonisolated static func send(_ line: String, to socketPath: String) {
