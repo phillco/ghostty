@@ -9,11 +9,13 @@ import Foundation
 // - Listen on `~/.local/state/ghostty-action/<own pid>.sock` (directory 0700, yours).
 // - Print `ghostty-phil://tty-action?pid=<own pid>&token=<token>` as an OSC 8 link.
 //   Tokens are 1–256 of `[A-Za-z0-9._:-]`; map them to actions yourself.
-// - A ⌘-click delivers one line, `{"token":"<token>"}\n`, then closes.
+// - A click on it (this fork opens OSC 8 links with or without ⌘) delivers one line,
+//   `{"token":"<token>"}\n`, then closes.
 //
-// Ghostty delivers only for in-surface clicks, only while `pid` is ours, live, in the clicked
-// terminal's foreground process group and on its tty, and only to a socket whose connected
-// peer is `pid` (LOCAL_PEERPID, getpeereid). External opens and every failure drop silently.
+// Ghostty delivers only for in-surface clicks in a terminal that isn't read-only, only while
+// `pid` is ours, live, in the clicked terminal's foreground process group and on its tty,
+// and only to a socket whose connected peer is `pid` (LOCAL_PEERPID, getpeereid). External
+// opens and every failure drop silently.
 
 /// A parsed tty-action link.
 struct TTYActionLink: Equatable {
