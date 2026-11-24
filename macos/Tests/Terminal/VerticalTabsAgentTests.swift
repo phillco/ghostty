@@ -191,6 +191,11 @@ struct VerticalTabsAgentTests {
         #expect(Agent.mergeTabGroups([a, b]) == expected)
         #expect(Agent.mergeTabGroups([b, a]) == expected)
         #expect(Agent.mergeTabGroups([[String: Agent.TabGroup]]()).isEmpty)
+        // A rename lands in every window's sessions, not just the window that refreshed.
+        let renamed = Agent.mergeTabGroups([a, b], names: ["A": "Renamed", "M": ""])
+        #expect(renamed["s1"] == .init(id: "A", name: "Renamed"))
+        #expect(renamed["dup"] == .init(id: "M", name: ""))
+        #expect(renamed["s2"] == .init(id: "B", name: "Two"))
     }
 
     @Test(arguments: [Agent.TitleAction.accept, .dismiss, .clear])

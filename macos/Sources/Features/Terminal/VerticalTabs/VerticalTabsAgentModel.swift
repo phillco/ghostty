@@ -271,14 +271,19 @@ extension VerticalTabs.Agent {
 
     /// Merges per-window reports into one: a session in two windows' groups
     /// (it can't be, short of a stale match) goes to the lowest group ID, so
-    /// the merge doesn't depend on dictionary order.
-    static func mergeTabGroups<S: Sequence>(_ reports: S) -> [String: TabGroup] where S.Element == [String: TabGroup] {
+    /// the merge doesn't depend on dictionary order. `names` (group ID → its
+    /// current name) wins over a report's, which may predate a rename.
+    static func mergeTabGroups<S: Sequence>(_ reports: S, names: [String: String] = [:]) -> [String: TabGroup]
+    where S.Element == [String: TabGroup] {
         var merged: [String: TabGroup] = [:]
         for report in reports {
             for (key, group) in report {
                 if let existing = merged[key], existing.id <= group.id { continue }
                 merged[key] = group
             }
+        }
+        for (key, group) in merged {
+            if let name = names[group.id] { merged[key]?.name = name }
         }
         return merged
     }

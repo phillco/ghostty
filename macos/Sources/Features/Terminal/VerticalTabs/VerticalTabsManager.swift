@@ -20,6 +20,7 @@ final class VerticalTabsManager: NSObject {
     private var distributedObservers: [NSObjectProtocol] = []
     private var ageTimer: Timer?
     private var recentsCancellable: AnyCancellable?
+    private var groupsCancellable: AnyCancellable?
     private var started = false
     /// Set once the app is quitting: closing windows then mustn't dissolve groups.
     private(set) var isTerminating = false
@@ -160,6 +161,11 @@ final class VerticalTabsManager: NSObject {
             .dropFirst()
             .removeDuplicates { $0 == $1 }
             .sink { [weak self] _ in DispatchQueue.main.async { self?.refreshAll() } }
+
+        // A group renamed in one window renames it in every window's report.
+        // `$groups` fires before the change lands, so read it after.
+        groupsCancellable = settings.$groups.dropFirst()
+            .sink { [weak self] _ in DispatchQueue.main.async { self?.sendTabGroups() } }
 
         if isEnabled { applyEnabled() }
     }
@@ -471,7 +477,7 @@ final class VerticalTabsManager: NSObject {
             self?.agentDidUpdate(snapshot)
         }
         agentClient = client
-        client.setTabGroups(VerticalTabs.Agent.mergeTabGroups(tabGroupReports.values))
+        sendTabGroups()
         client.start()
     }
 
@@ -481,7 +487,16 @@ final class VerticalTabsManager: NSObject {
         let key = ObjectIdentifier(host)
         guard tabGroupReports[key] != groups else { return }
         tabGroupReports[key] = groups
-        agentClient?.setTabGroups(VerticalTabs.Agent.mergeTabGroups(tabGroupReports.values))
+        sendTabGroups()
+    }
+
+    /// Every window's grouped sessions, merged, with each group's current name
+    /// (a rename in one window refreshes only that window's report). The client
+    /// skips an unchanged map.
+    private func sendTabGroups() {
+        guard let agentClient else { return }
+        let names = Dictionary(settings.groups.map { ($0.id.uuidString, $0.name) }, uniquingKeysWith: { a, _ in a })
+        agentClient.setTabGroups(VerticalTabs.Agent.mergeTabGroups(tabGroupReports.values, names: names))
     }
 
     /// Sends Rename to/Dismiss for a session's suggested title.
