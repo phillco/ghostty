@@ -74,7 +74,10 @@ enum PhilLink: Equatable {
         let pid = value("pid").flatMap { Int32($0) }.flatMap { $0 > 0 ? $0 : nil }
         switch c.host?.lowercased() {
         case "copy":
-            guard let pid, let gen = value("gen"), isHex(gen) else { return nil }
+            // Only reference keys: a link carrying anything else (`text=`) is a forgery, refused
+            // rather than followed with the extra key ignored.
+            guard items.allSatisfy({ copyKeys.contains($0.name) }),
+                  let pid, let gen = value("gen"), isHex(gen) else { return nil }
             var target: CopyTarget?
             if let t = value("target") {
                 guard let known = CopyTarget(rawValue: t) else { return nil }
@@ -111,6 +114,8 @@ enum PhilLink: Equatable {
         case .msg: return true
         }
     }
+
+    static let copyKeys: Set<String> = ["pid", "gen", "seg", "block", "turn", "target"]
 
     static func isHex(_ s: String) -> Bool {
         !s.isEmpty && s.count <= 32 && s.allSatisfy(\.isHexDigit)

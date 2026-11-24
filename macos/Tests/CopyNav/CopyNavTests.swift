@@ -33,8 +33,9 @@ struct PhilLinkTests {
         #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=session&turn=1", schemes: schemes) == nil)
         #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=peer&block=1", schemes: schemes) == nil)
         #expect(PhilLink.parse("ghostty-phil://copy?pid=42&target=peer", schemes: schemes) == nil)
-        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=peer&text=x", schemes: schemes)
-            == .copy(CopyRef(pid: 42, gen: "ab", target: .peer))) // text= is ignored, never copied
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=peer&text=x", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&seg=3&text=x", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&seg=3&fmt=plain", schemes: schemes) == nil)
         let link = PhilLink.parse("ghostty-phil://copy?pid=1&gen=ab&target=session", schemes: schemes)
         #expect(link?.allowed(from: .externalOpen) == false && link?.allowed(from: .surfaceClick) == true)
     }
