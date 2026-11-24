@@ -153,6 +153,22 @@ test "c_get: vertical tabs" {
     try testing.expectEqual(@as(c_uint, 12), chars);
 }
 
+test "c_get: tab history settle delay" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var c = try Config.default(alloc);
+    defer c.deinit();
+
+    var delay: f64 = undefined;
+    try testing.expect(get(&c, .@"tab-history-settle-delay", &delay));
+    try testing.expectEqual(@as(f64, 4.0), delay);
+
+    c.@"tab-history-settle-delay" = 0.5;
+    try testing.expect(get(&c, .@"tab-history-settle-delay", &delay));
+    try testing.expectEqual(@as(f64, 0.5), delay);
+}
+
 test "c_get: enum" {
     const testing = std.testing;
     const alloc = testing.allocator;

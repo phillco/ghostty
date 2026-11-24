@@ -24,13 +24,20 @@ struct TabHistoryTests {
         var focused: FakeTab?
         let history: TabHistory
         var persistAllowed = true
-        init(url: URL?, tabs: [FakeTab]) {
+        /// `tab-history-settle-delay`, read at each navigation.
+        var delay: TimeInterval
+        init(url: URL?, tabs: [FakeTab], delay: TimeInterval = TabHistory.defaultPromoteDelay) {
             self.tabs = tabs
+            self.delay = delay
             var live: () -> [FakeTab] = { [] }
             var allowed: () -> Bool = { true }
-            history = TabHistory(storageURL: url, liveTabs: { live() }, persistAllowed: { allowed() })
+            var promoteDelay: () -> TimeInterval = { 0 }
+            history = TabHistory(
+                storageURL: url, liveTabs: { live() }, persistAllowed: { allowed() },
+                promoteDelay: { promoteDelay() })
             allowed = { [unowned self] in self.persistAllowed }
             live = { [unowned self] in self.tabs }
+            promoteDelay = { [unowned self] in self.delay }
             for tab in tabs { tab.history = history }
         }
         func tab(_ name: String) -> FakeTab { tabs.first { $0.name == name }! }
@@ -49,9 +56,19 @@ struct TabHistoryTests {
     }
 
     /// A relaunch: fresh tabs that kept their surface UUIDs.
-    private func relaunch(_ names: [String], surfaces: [String: [String]] = [:], focused: String? = nil) -> Run {
-        let run = Run(url: url, tabs: names.map { FakeTab($0, surfaces: surfaces[$0]) })
+    private func relaunch(
+        _ names: [String], surfaces: [String: [String]] = [:], focused: String? = nil,
+        delay: TimeInterval = TabHistory.defaultPromoteDelay
+    ) -> Run {
+        let run = Run(url: url, tabs: names.map { FakeTab($0, surfaces: surfaces[$0]) }, delay: delay)
         run.history.start(focused: focused.map(run.tab))
+        return run
+    }
+
+    /// A launch whose restore settling is over, so visits are real ones.
+    private func fresh(_ names: [String], delay: TimeInterval = TabHistory.defaultPromoteDelay) -> Run {
+        let run = relaunch(names, delay: delay)
+        run.history.finishSettling()
         return run
     }
 
@@ -124,11 +141,12 @@ struct TabHistoryTests {
         #expect(second.current == "D")
         #expect(try saved().index == 3)
 
-        // Once settled, a visit is a real one again and drops forward history.
+        // Once settled, a visit is a real one again: it drops forward history
+        // and moves A's older entry to the end.
         second.history.back()
         second.history.finishSettling()
         second.visit("A")
-        #expect(second.names == ["A", "B", "C", "A"])
+        #expect(second.names == ["B", "C", "A"])
     }
 
     /// A restore-focused tab new to the history goes after the current entry, keeping the rest.
@@ -314,5 +332,298 @@ struct TabHistoryTests {
         #expect(second.names.count == TabHistory.limit)
         #expect(second.names.last == names.last)
         #expect(second.current == names.last)
+    }
+
+    // MARK: Unique entries
+
+    @Test func visitsKeepOneEntryPerTab() throws {
+        let run = fresh(["A", "B", "C"])
+        for name in ["C", "A", "B", "A", "B", "A"] { run.visit(name) }
+        #expect(run.names == ["C", "B", "A"])
+        #expect(run.current == "A")
+        // No A ↔ B trap: Back walks every tab.
+        run.history.back()
+        #expect(run.current == "B")
+        run.history.back()
+        #expect(run.current == "C")
+    }
+
+    @Test func visitMidStackDropsForwardThenMovesTheTab() throws {
+        let run = fresh(["A", "B", "C", "D"])
+        for name in ["A", "B", "C", "D"] { run.visit(name) }
+        run.history.back(); run.history.back()
+        #expect(run.current == "B")
+        run.visit("A")
+        #expect(run.names == ["B", "A"])
+        #expect(run.current == "A")
+    }
+
+    /// A history saved before entries were unique.
+    @Test(arguments: [
+        // [A, B, A] on the second A: the older A goes.
+        (#"{"version":1,"index":2,"entries":[{"surfaces":["A"]},{"surfaces":["B"]},{"surfaces":["A"]}]}"#,
+         ["B", "A"], "A"),
+        // On C: the nearest forward B stays, the back B goes.
+        (#"{"version":1,"index":2,"entries":[{"surfaces":["A"]},{"surfaces":["B"]},{"surfaces":["C"]},{"surfaces":["B"]},{"surfaces":["D"]}]}"#,
+         ["A", "C", "B", "D"], "C"),
+        // On B: the most recent back A stays.
+        (#"{"version":1,"index":3,"entries":[{"surfaces":["A"]},{"surfaces":["C"]},{"surfaces":["A"]},{"surfaces":["B"]},{"surfaces":["D"]}]}"#,
+         ["C", "A", "B", "D"], "B"),
+        // The current tab's other entries go, forward and back.
+        (#"{"version":1,"index":1,"entries":[{"surfaces":["A"]},{"surfaces":["B"]},{"surfaces":["C"]},{"surfaces":["A"]}]}"#,
+         ["B", "C", "A"], "B"),
+    ])
+    func restoreDeduplicatesOldHistory(json: String, names: [String], current: String) throws {
+        try write(json)
+        let run = Run(url: url, tabs: ["A", "B", "C", "D"].map { FakeTab($0, surfaces: [$0]) })
+        run.history.start(focused: nil)
+        #expect(run.names == names)
+        #expect(run.current == current)
+        #expect(Set(run.names).count == run.names.count)
+        // Rewritten unique.
+        #expect(try saved().entries.map(\.surfaces) == names.map { [$0] })
+        #expect(!run.history.isPromotionPending)
+    }
+
+    @Test func uniqueKeepsCurrentThenForwardThenBack() {
+        final class Item {}
+        let (a, b, c) = (Item(), Item(), Item())
+        let (kept, index) = TabHistory.unique([a, b, a, nil, c, b], index: 2, id: { ObjectIdentifier($0) })
+        // On the second a: forward c and b stay, so the back b goes.
+        #expect(kept.map(ObjectIdentifier.init) == [a, c, b].map(ObjectIdentifier.init))
+        #expect(index == 0)
+    }
+
+    // MARK: Jump
+
+    @Test func jumpKeepsForwardEntries() throws {
+        let run = fresh(["A", "B", "C", "D"])
+        for name in ["A", "B", "C", "D"] { run.visit(name) }
+        run.history.jump(to: 0)
+        #expect(run.current == "A")
+        #expect(run.names == ["A", "B", "C", "D"])
+        #expect(try saved().index == 0)
+        run.history.jump(to: 2)
+        #expect(run.current == "C")
+        run.history.forward()
+        #expect(run.current == "D")
+        // Out of range, or the current entry: nothing happens.
+        let revision = run.history.revision
+        run.history.jump(to: 9)
+        run.history.jump(to: -1)
+        run.history.jump(to: 3)
+        #expect(run.current == "D")
+        #expect(run.history.revision == revision)
+    }
+
+    @Test func jumpSkipsAnUnfocusableTab() throws {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.tab("A").tabHistoryCanFocus = false
+        run.history.jump(to: 0)
+        #expect(run.current == "C")
+    }
+
+    @Test func jumpToAClosedTabsEntryDoesNothing() throws {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.close("A")
+        run.history.jump(to: 0)
+        #expect(run.current == "C")
+    }
+
+    @Test func backAndForwardAvailability() throws {
+        let run = fresh(["A", "B"])
+        #expect(!run.history.canGoBack && !run.history.canGoForward)
+        run.visit("A"); run.visit("B")
+        #expect(run.history.canGoBack && !run.history.canGoForward)
+        run.history.back()
+        #expect(!run.history.canGoBack && run.history.canGoForward)
+    }
+
+    @Test func changesBumpTheRevision() throws {
+        let run = fresh(["A", "B", "C"])
+        var last = run.history.revision
+        func bumped() -> Bool {
+            defer { last = run.history.revision }
+            return run.history.revision != last
+        }
+        run.visit("A"); #expect(bumped())
+        run.visit("B"); #expect(bumped())
+        run.visit("B"); #expect(!bumped())
+        run.history.back(); #expect(bumped())
+        run.history.back(); #expect(!bumped())  // nothing further back
+        run.history.forward(); #expect(bumped())
+        run.close("A")
+        run.history.pruneClosedTabs(); #expect(bumped())
+        run.history.pruneClosedTabs(); #expect(!bumped())
+    }
+
+    // MARK: Promotion
+
+    private let short: TimeInterval = 0.05
+
+    private func rest(_ seconds: TimeInterval) async throws {
+        try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    @Test func oneBackThenRestSwapsTheLastTwo() async throws {
+        let run = fresh(["X", "A", "B"], delay: short)
+        for name in ["X", "A", "B"] { run.visit(name) }
+        run.history.back()
+        #expect(run.current == "A")
+        #expect(run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["X", "B", "A"])
+        #expect(run.current == "A")
+        #expect(!run.history.isPromotionPending)
+        #expect(try saved().index == 2)
+        // Back returns to the tab you came from.
+        run.history.back()
+        #expect(run.current == "B")
+    }
+
+    @Test func severalBacksThenRestPromotesOnlyTheCurrentTab() async throws {
+        let run = fresh(["D", "C", "A", "B"], delay: short)
+        for name in ["D", "C", "A", "B"] { run.visit(name) }
+        run.history.back(); run.history.back()
+        #expect(run.current == "C")
+        try await rest(short * 4)
+        #expect(run.names == ["D", "A", "B", "C"])
+        #expect(run.current == "C")
+        run.history.back()
+        #expect(run.current == "B")
+        run.history.back()
+        #expect(run.current == "A")
+        run.history.back()
+        #expect(run.current == "D")
+    }
+
+    @Test func aJumpThenRestPromotes() async throws {
+        let run = fresh(["A", "B", "C"], delay: short)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.jump(to: 0)
+        try await rest(short * 4)
+        #expect(run.names == ["B", "C", "A"])
+        #expect(run.current == "A")
+    }
+
+    @Test func navigatingAgainRestartsTheDelay() async throws {
+        // Wide margins: the suite runs in parallel and sleeps overshoot.
+        let run = fresh(["A", "B", "C", "D"], delay: 3)
+        for name in ["A", "B", "C", "D"] { run.visit(name) }
+        run.history.back()
+        try await rest(1.5)
+        run.history.back()
+        try await rest(2)
+        // Past the first Back's deadline, before the second's: not yet.
+        #expect(run.names == ["A", "B", "C", "D"])
+        #expect(run.history.isPromotionPending)
+        try await rest(2)
+        #expect(run.names == ["A", "C", "D", "B"])
+        #expect(run.current == "B")
+    }
+
+    @Test func reachingTheNewestEntryCancels() async throws {
+        let run = fresh(["A", "B"], delay: short)
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        run.history.forward()
+        #expect(!run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "B")
+    }
+
+    @Test func aDirectVisitCancels() async throws {
+        let run = fresh(["A", "B", "C"], delay: short)
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        run.visit("C")
+        #expect(!run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "C"])
+    }
+
+    @Test func closingTheNewerTabsCancels() async throws {
+        let run = fresh(["A", "B", "C"], delay: short)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        run.close("C")
+        run.history.pruneClosedTabs()
+        #expect(!run.history.isPromotionPending)
+        #expect(run.current == "B")
+    }
+
+    @Test func closingTheCurrentTabMeansNoPromotion() async throws {
+        let run = fresh(["A", "B", "C"], delay: short)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        run.close("B")
+        try await rest(short * 4)
+        run.history.pruneClosedTabs()
+        #expect(run.names == ["A", "C"])
+        #expect(run.current == "A")
+    }
+
+    @Test func stopCancels() async throws {
+        let run = fresh(["A", "B"], delay: short)
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        run.history.stop()
+        #expect(!run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+    }
+
+    @Test func zeroDelayNeverPromotes() async throws {
+        let run = fresh(["A", "B"], delay: 0)
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        #expect(!run.history.isPromotionPending)
+        try await rest(short * 2)
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "A")
+    }
+
+    @Test func aConfigReloadAppliesToTheNextNavigation() async throws {
+        let run = fresh(["A", "B", "C"], delay: 0)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        #expect(!run.history.isPromotionPending)
+        run.delay = short  // reloaded config
+        run.history.back()
+        #expect(run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["B", "C", "A"])
+    }
+
+    @Test func disablingWhilePendingCancels() async throws {
+        let run = fresh(["A", "B"], delay: short)
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        run.delay = 0  // reloaded config
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "A")
+    }
+
+    @Test func promotionSurvivesARestartAndRestoreDoesntArmIt() async throws {
+        let first = fresh(["A", "B", "C"], delay: short)
+        for name in ["A", "B", "C"] { first.visit(name) }
+        first.history.back(); first.history.back()
+        try await rest(short * 4)
+        #expect(first.names == ["B", "C", "A"])
+        first.history.back()  // on C, mid-stack, pending
+        first.history.willQuit()
+        first.history.stop()
+
+        let second = relaunch(["A", "B", "C"], focused: "C", delay: short)
+        #expect(second.names == ["B", "C", "A"])
+        #expect(second.current == "C")
+        // Launch isn't a navigation.
+        #expect(!second.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(second.names == ["B", "C", "A"])
     }
 }

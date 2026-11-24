@@ -164,6 +164,10 @@ extension Ghostty {
             min(Int(uint("vertical-tabs-recents-limit") ?? 4), 20)
         }
 
+        var tabHistorySettleDelay: TimeInterval {
+            Self.tabHistorySettleDelay(double("tab-history-settle-delay") ?? TabHistory.defaultPromoteDelay)
+        }
+
         var verticalTabsRecentsDwell: TimeInterval {
             Self.recentsDwell(double("vertical-tabs-recents-dwell") ?? 1)
         }
@@ -194,6 +198,11 @@ extension Ghostty {
         static func pointSize(_ value: Double?, in range: ClosedRange<CGFloat>) -> CGFloat? {
             guard let value, value.isFinite, value > 0 else { return nil }
             return min(max(CGFloat(value), range.lowerBound), range.upperBound)
+        }
+
+        /// Clamped to 0–60s; the 4s default when negative or not finite.
+        static func tabHistorySettleDelay(_ value: Double) -> TimeInterval {
+            value.isFinite && value >= 0 ? min(value, 60) : TabHistory.defaultPromoteDelay
         }
 
         /// A configured dwell capped at 30s; the 1s default when negative or not finite.

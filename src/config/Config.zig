@@ -3482,6 +3482,13 @@ keybind: Keybinds = .{},
 /// Recents. Clamped to 0–30. Changes apply on config reload.
 @"vertical-tabs-recents-dwell": f64 = 1.0,
 
+/// macOS only. Seconds a tab reached by tab history Back/Forward (mouse
+/// buttons 4/5, or the History drawer) must stay focused before it becomes
+/// the newest history entry, so the next Back returns to the tab you came
+/// from. Every other entry keeps its place. `0` disables this. Clamped to
+/// 0–60. Changes apply on config reload.
+@"tab-history-settle-delay": f64 = 4.0,
+
 /// macOS only. The most characters a vertical tabs folder pill shows before
 /// truncating with `…`. `0` removes the character limit. Either way a pill
 /// never takes more than 40% of the sidebar's width, so a long name still
