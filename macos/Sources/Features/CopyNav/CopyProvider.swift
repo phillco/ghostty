@@ -29,19 +29,21 @@ enum CopyProvider {
         }
     }
 
-    /// A copy chip or ⏺ click: copy the referenced block, segment or turn and confirm with
-    /// a toast. Beeps (clipboard untouched) when it can't be verified or resolved.
+    /// A copy chip, ⏺ or status line identifier click: copy the referenced block, segment,
+    /// turn or identifier and confirm with a toast. Beeps (clipboard untouched) when it can't
+    /// be verified or resolved. An identifier is plain text only: no rich flavors to paste.
     static func copyRef(_ ref: CopyRef, view: Ghostty.SurfaceView) {
         let pasteboard = NSPasteboard.general
         let ticket = CopyPasteboard.ticket(for: pasteboard)
         let id = UUID().uuidString
         resolve(pid: ref.pid, view: view, line: ResolveRequest.ref(id: id, ref), id: id) { response in
-            guard let response,
-                  CopyPasteboard.commit(RichClip(response), to: pasteboard, ticket: ticket) else {
+            guard let response, ref.target.map({ $0.accepts(response) }) ?? true,
+                  CopyPasteboard.commit(RichClip(response, markdownPlain: ref.target != nil),
+                                        to: pasteboard, ticket: ticket) else {
                 NSSound.beep()
                 return
             }
-            CopyToast.show("Copied", over: view)
+            CopyToast.show(ref.target?.toast ?? "Copied", over: view)
         }
     }
 

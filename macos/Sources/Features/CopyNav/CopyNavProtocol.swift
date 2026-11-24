@@ -5,13 +5,37 @@ import Darwin
 // `resolveCopy` clarc-ipc exchange. AppKit-free so it runs in hostless tests.
 // Design: ~/bin/docs/ghostty-ag-copy-nav.md.
 
-/// By-reference copy target: a segment (optionally one block of it) or a whole turn.
+/// By-reference copy target: a segment (optionally one block of it), a whole turn, or one of
+/// the status line's identifiers.
 struct CopyRef: Equatable {
     var pid: Int32
     var gen: String
     var seg: Int?
     var block: Int?
     var turn: Int?
+    var target: CopyTarget?
+}
+
+/// A status line identifier `ag` copies from its own live state: the link names which, never
+/// the value. `gen` is `ag`'s epoch for the conversation, so a link from before `/clear` or
+/// `/resume` is refused.
+enum CopyTarget: String, Equatable {
+    case peer, session, transcript
+
+    var toast: String {
+        switch self {
+        case .peer: return "Copied peer ID"
+        case .session: return "Copied session ID"
+        case .transcript: return "Copied transcript ID"
+        }
+    }
+
+    /// `ag`'s answer for this target: of its kind, one short line with no control characters.
+    func accepts(_ r: ResolveResponse) -> Bool {
+        guard r.kind == rawValue, let plain = r.plain, !plain.isEmpty, plain.count <= 256,
+              r.markdown == plain else { return false }
+        return !plain.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
 }
 
 /// A `ghostty-phil://msg` anchor.
@@ -37,8 +61,8 @@ enum PhilLink: Equatable {
     case msg(MsgRef)
 
     /// Parses `<scheme>://copy?…` or `<scheme>://msg?…`. Copy links are by-reference only
-    /// (`pid`, `gen`, and `seg` or `turn`): unverifiable inline `text=` payloads are not
-    /// accepted, so terminal output can't write the clipboard by itself.
+    /// (`pid`, `gen`, and one of `seg`, `turn` or a `target` identifier): unverifiable inline
+    /// `text=` payloads are not accepted, so terminal output can't write the clipboard by itself.
     static func parse(_ string: String, schemes: Set<String>) -> PhilLink? {
         guard let c = URLComponents(string: string),
               let scheme = c.scheme?.lowercased(), schemes.contains(scheme) else { return nil }
@@ -51,8 +75,14 @@ enum PhilLink: Equatable {
         switch c.host?.lowercased() {
         case "copy":
             guard let pid, let gen = value("gen"), isHex(gen) else { return nil }
-            let ref = CopyRef(pid: pid, gen: gen, seg: int("seg"), block: int("block"), turn: int("turn"))
-            guard (ref.seg != nil) != (ref.turn != nil), ref.block == nil || ref.seg != nil else { return nil }
+            var target: CopyTarget?
+            if let t = value("target") {
+                guard let known = CopyTarget(rawValue: t) else { return nil }
+                target = known
+            }
+            let ref = CopyRef(pid: pid, gen: gen, seg: int("seg"), block: int("block"), turn: int("turn"), target: target)
+            let picks = [ref.seg != nil, ref.turn != nil, ref.target != nil].filter { $0 }.count
+            guard picks == 1, ref.block == nil || ref.seg != nil else { return nil }
             return .copy(ref)
         case "msg":
             let gen = value("gen").flatMap { isHex($0) ? $0 : nil }
@@ -127,6 +157,7 @@ enum ResolveRequest {
         if let seg = ref.seg { r["seg"] = seg }
         if let block = ref.block { r["block"] = block }
         if let turn = ref.turn { r["turn"] = turn }
+        if let target = ref.target { r["target"] = target.rawValue }
         return line(r)
     }
 

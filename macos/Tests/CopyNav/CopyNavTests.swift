@@ -22,6 +22,38 @@ struct PhilLinkTests {
         #expect(PhilLink.parse("other://copy?pid=42&gen=ab&seg=3", schemes: schemes) == nil)
     }
 
+    @Test func statusLineTargetsAreTypedReferences() {
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab12&target=peer", schemes: schemes)
+            == .copy(CopyRef(pid: 42, gen: "ab12", target: .peer)))
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab12&target=transcript", schemes: schemes)
+            == .copy(CopyRef(pid: 42, gen: "ab12", target: .transcript)))
+        // Unknown targets, a target beside another reference, a value riding along, no epoch.
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=clipboard", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=peer&seg=1", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=session&turn=1", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=peer&block=1", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&target=peer", schemes: schemes) == nil)
+        #expect(PhilLink.parse("ghostty-phil://copy?pid=42&gen=ab&target=peer&text=x", schemes: schemes)
+            == .copy(CopyRef(pid: 42, gen: "ab", target: .peer))) // text= is ignored, never copied
+        let link = PhilLink.parse("ghostty-phil://copy?pid=1&gen=ab&target=session", schemes: schemes)
+        #expect(link?.allowed(from: .externalOpen) == false && link?.allowed(from: .surfaceClick) == true)
+    }
+
+    @Test func targetAnswersMustBeOneShortLineOfTheirKind() {
+        func r(_ kind: String?, _ v: String?, md: String? = nil) -> ResolveResponse {
+            ResolveResponse(id: "x", ok: true, markdown: md ?? v, plain: v, kind: kind)
+        }
+        #expect(CopyTarget.peer.accepts(r("peer", "agy-agentic-bee8")))
+        #expect(CopyTarget.session.accepts(r("session", "125baf20-845c-40f2-86fa-a71852410ef4")))
+        #expect(!CopyTarget.peer.accepts(r("session", "agy-agentic-bee8")))
+        #expect(!CopyTarget.peer.accepts(r("peer", "a\nb")))
+        #expect(!CopyTarget.peer.accepts(r("peer", "a\u{1b}]8;;x")))
+        #expect(!CopyTarget.peer.accepts(r("peer", "")))
+        #expect(!CopyTarget.peer.accepts(r("peer", String(repeating: "a", count: 257))))
+        #expect(!CopyTarget.peer.accepts(r("peer", "a", md: "**a**")))
+        #expect(CopyTarget.session.toast == "Copied session ID")
+    }
+
     @Test func msgLinks() throws {
         let raw = "ghostty-phil://msg?pid=7&gen=ff&seg=4&sid=S&rec=R&scroll=1"
         guard case .msg(let m)? = PhilLink.parse(raw, schemes: schemes) else {
@@ -78,7 +110,11 @@ struct ResolveRequestTests {
         let line = ResolveRequest.ref(id: "x", CopyRef(pid: 1, gen: "ab", seg: 3, block: 1))
         let obj = try #require(try JSONSerialization.jsonObject(with: line.dropLast()) as? [String: Any])
         #expect(obj["mode"] as? String == "ref" && obj["seg"] as? Int == 3 && obj["block"] as? Int == 1)
-        #expect(obj["turn"] == nil)
+        #expect(obj["turn"] == nil && obj["target"] == nil)
+        let t = ResolveRequest.ref(id: "y", CopyRef(pid: 1, gen: "ab", target: .peer))
+        let tobj = try #require(try JSONSerialization.jsonObject(with: t.dropLast()) as? [String: Any])
+        #expect(tobj["mode"] as? String == "ref" && tobj["target"] as? String == "peer" && tobj["gen"] as? String == "ab")
+        #expect(tobj["seg"] == nil && tobj["turn"] == nil)
     }
 }
 
