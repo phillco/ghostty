@@ -613,9 +613,9 @@ struct TabHistoryTests {
         run.visit("A"); run.visit("B")
         run.history.back()
         run.delay = 0
-        run.history.settleDelayChanged()  // the config reload
+        run.history.settleDelayChanged(to: 0)  // the config reload
         run.delay = short
-        run.history.settleDelayChanged()
+        run.history.settleDelayChanged(to: short)
         #expect(!run.history.isPromotionPending)
         try await rest(short * 4)
         #expect(run.names == ["A", "B"])

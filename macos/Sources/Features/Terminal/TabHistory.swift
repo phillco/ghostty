@@ -123,8 +123,12 @@ final class TabHistory: ObservableObject {
         configObserver = NotificationCenter.default.addObserver(
             forName: .ghosttyConfigDidChange, object: nil, queue: .main
         ) { notification in
-            guard notification.object == nil else { return }
-            MainActor.assumeIsolated { TabHistory.shared.settleDelayChanged() }
+            // The new config rides along: `ghostty.config` isn't updated yet when this posts.
+            guard notification.object == nil,
+                  let config = notification.userInfo?[Notification.Name.GhosttyConfigChangeKey] as? Ghostty.Config
+            else { return }
+            let delay = config.tabHistorySettleDelay
+            MainActor.assumeIsolated { TabHistory.shared.settleDelayChanged(to: delay) }
         }
         start(focused: NSApp.keyWindow?.windowController as? TerminalController)
         guard settling else { return }
@@ -282,9 +286,8 @@ final class TabHistory: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// Call after a config reload: a disabled delay cancels the pending promotion.
-    func settleDelayChanged() {
-        let delay = promoteDelay()
+    /// A config reload set the delay to `delay`: disabled cancels the pending promotion.
+    func settleDelayChanged(to delay: TimeInterval) {
         if !(delay.isFinite && delay > 0) { cancelPromotion() }
     }
 
