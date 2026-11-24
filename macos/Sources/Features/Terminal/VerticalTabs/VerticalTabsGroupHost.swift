@@ -768,16 +768,20 @@ final class VerticalTabsGroupHost {
         } ?? Ghostty.SurfaceConfiguration()
         config.context = GHOSTTY_SURFACE_CONTEXT_TAB
         if let directory = newTabDirectory(inGroup: group) { config.workingDirectory = directory }
-        // Just after the group's last tab, whatever `window-new-tab-position` says.
-        // Our own undo: the stock one redoes as a loose tab at the default spot.
+        // Just after the group's last tab, whatever `window-new-tab-position`
+        // says; never a standalone window. Claimed and expanded once
+        // attached, before it's selected: that selection refreshes the
+        // sidebar, which mustn't see it loose. Our own undo: the stock one
+        // redoes as a loose tab at the default spot.
         guard let controller = TerminalController.newTab(
-            parent.ghostty, from: anchor, withBaseConfig: config, registerUndo: false, ordered: .above),
-            let window = controller.window as? TerminalWindow,
-            window.tabGroup === tabGroup else { return }
+            parent.ghostty, from: anchor, withBaseConfig: config, registerUndo: false, ordered: .above,
+            requireTab: true, onTabCreated: { [weak self] controller in
+                guard let self, let window = controller.window as? TerminalWindow else { return }
+                manager.tracker(for: window).claimedGroupID = group
+                updateGroup(group, refresh: false) { $0.isCollapsed = false }
+            }),
+            let window = controller.window as? TerminalWindow else { return }
         registerNewTabUndo(controller, group: group, undoManager: parent.undoManager)
-        // Claimed before any refresh sees it, so it's never drawn loose.
-        manager.tracker(for: window).claimedGroupID = group
-        updateGroup(group, refresh: false) { $0.isCollapsed = false }
         refresh()
         // Normalizing could still have placed it elsewhere: put it last.
         let id = ObjectIdentifier(window)

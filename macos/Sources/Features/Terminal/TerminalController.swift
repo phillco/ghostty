@@ -448,7 +448,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         background: Bool = false,
         registerUndo: Bool = true,
         ordered: NSWindow.OrderingMode? = nil,
-        onTabCreated: (() -> Void)? = nil
+        requireTab: Bool = false,
+        onTabCreated: ((TerminalController) -> Void)? = nil
     ) -> TerminalController? {
         // Making sure that we're dealing with a TerminalController. If not,
         // then we just create a new window.
@@ -526,8 +527,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         // A failed attachment must leave the source tree and its undo stack intact.
-        // Ordinary new-tab requests retain upstream's fallback to a standalone window.
-        if tree != nil && !tabCreated {
+        // Ordinary new-tab requests retain upstream's fallback to a standalone window,
+        // unless the caller needs a tab (`requireTab`).
+        if (tree != nil || requireTab) && !tabCreated {
             controller.isPreparingPromotion = false
             window.close()
             return nil
@@ -535,7 +537,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // Promotion commits its source-tree mutation only after attachment succeeds,
         // before registering the destination's undo action or presenting either view.
-        onTabCreated?()
+        onTabCreated?(controller)
         if let tree {
             controller.surfaceTree = tree
             controller.focusedSurfaceDidChange(to: tree.root?.leftmostLeaf())
@@ -631,7 +633,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             withSurfaceTree: detached.detached,
             background: background,
             registerUndo: false,
-            onTabCreated: {
+            onTabCreated: { _ in
                 let detach = { _ = self.detachSurfaceToOwnTree(target, background: background) }
                 if let manager = self.undoManager {
                     manager.disableUndoRegistration(handler: detach)
