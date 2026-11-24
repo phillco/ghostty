@@ -736,10 +736,43 @@ struct VerticalTabsAgentTests {
     func edgeBarSitsInTheSidebarGutter(fontSize: CGFloat) {
         let metrics = VerticalTabsMetrics(fontSize: fontSize, secondarySize: fontSize - 2)
         let bar = VerticalTabsAgentBadges.EdgeBar(edge: .unread, metrics: metrics)
-        #expect(NSHostingView(rootView: bar).fittingSize.width == VerticalTabsAgentBadges.EdgeBar.width)
+        // Layout rounds the 3.5pt bar to whole points.
+        #expect(abs(NSHostingView(rootView: bar).fittingSize.width - VerticalTabsAgentBadges.EdgeBar.width) <= 0.5)
         // Left of the row, inside the sidebar's gutter.
-        #expect(VerticalTabsAgentBadges.EdgeBar.offset < 0)
-        #expect(-VerticalTabsAgentBadges.EdgeBar.offset <= VerticalTabsMetrics.sidebarGutter)
+        #expect(VerticalTabsAgentBadges.EdgeBar.offset(inCard: false) < 0)
+        #expect(-VerticalTabsAgentBadges.EdgeBar.offset(inCard: false) <= VerticalTabsMetrics.sidebarGutter)
+    }
+
+    @Test func groupedEdgeBarsShareTheLooseRowsRail() {
+        typealias Bar = VerticalTabsAgentBadges.EdgeBar
+        let gutter = VerticalTabsMetrics.sidebarGutter
+        // A loose row starts at the gutter; a card's row, innerPadding further in.
+        let loose = gutter + Bar.offset(inCard: false)
+        let grouped = gutter + VerticalTabsGroupStyle.innerPadding + Bar.offset(inCard: true)
+        #expect(loose == grouped)
+        // Never clipped by the sidebar's edge, and clear of the card's border
+        // (which starts at the gutter).
+        #expect(loose >= 0)
+        #expect(loose + Bar.width < gutter)
+    }
+
+    @Test func unreadEdgeBarIsBrightActivityDim() {
+        #expect(VerticalTabsAgentBadges.EdgeBar.width == 3.5)
+        #expect(VerticalTabsAgentBadges.EdgeBar.opacity(.unread) > VerticalTabsAgentBadges.EdgeBar.opacity(.activity))
+    }
+
+    @Test(arguments: [true, false])
+    func rowHighlightsStayDistinct(dark: Bool) {
+        typealias Hi = VerticalTabsRowHighlight
+        // Selection outranks hover; its rim is a soft edge, not a wireframe.
+        #expect(Hi.selectedFill(dark: dark) > Hi.hoverFill * 1.5)
+        #expect(Hi.selectedRim(dark: dark) > Hi.selectedFill(dark: dark))
+        #expect(Hi.selectedRim(dark: dark) <= 0.25)
+        // The unread wash fades left to right and stays a wash.
+        let wash = Hi.unreadWash(dark: dark)
+        #expect(wash.leading > wash.trailing)
+        #expect(wash.leading <= 0.16)
+        #expect(Hi.readTitleOpacity < 0.88)
     }
 
     @MainActor

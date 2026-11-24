@@ -225,14 +225,14 @@ struct VerticalTabsSidebar: View {
                     info: info, rows: members, store: store, metrics: metrics,
                     secondarySize: settings.secondaryFontSize
                 ) { row, first, last in
-                    AnyView(draggableRow(row, first: first, last: last))
+                    AnyView(draggableRow(row, first: first, last: last, inCard: true))
                 }
             }
         }
     }
 
-    private func draggableRow(_ row: VerticalTabRow, first: Bool, last: Bool) -> some View {
-        self.row(row)
+    private func draggableRow(_ row: VerticalTabRow, first: Bool, last: Bool, inCard: Bool = false) -> some View {
+        self.row(row, inCard: inCard)
             .id(row.id)
             .onDrag {
                 store.draggingID = row.id
@@ -244,8 +244,9 @@ struct VerticalTabsSidebar: View {
                 target: .row(row.id, group: row.groupID, first: first, last: last), store: store))
     }
 
-    private func row(_ row: VerticalTabRow) -> some View {
-        VerticalTabRowView(row: row, store: store, style: rowStyle)
+    /// `inCard`: drawn inside its group's card, not loose (as in Recents or a filter).
+    private func row(_ row: VerticalTabRow, inCard: Bool = false) -> some View {
+        VerticalTabRowView(row: row, store: store, style: rowStyle, inCard: inCard)
             .contextMenu {
                 Button(row.isPinned ? "Unpin Tab" : "Pin Tab") { store.host?.togglePin(row.id) }
                 Button("Rename Tab…") { store.renamingID = row.id }
@@ -380,6 +381,24 @@ struct VerticalTabsMetrics: Equatable {
     var headerBottom: CGFloat { max(1, (fontSize * 0.2).rounded() - rowGap / 2) }
 }
 
+/// A row's backgrounds: the selected tab's raised pill, the hover tint, and
+/// an unread reply's blue wash, tuned per appearance.
+enum VerticalTabsRowHighlight {
+    static let hoverFill = 0.05
+    /// A read two-line title, a step behind selected and unread ones (as in Slack).
+    static let readTitleOpacity = 0.74
+
+    /// The selected pill's neutral lift: over any group tint, still clearly
+    /// above hover.
+    static func selectedFill(dark: Bool) -> Double { dark ? 0.15 : 0.09 }
+    /// Its 1pt rim: just enough to edge the pill on a tinted card.
+    static func selectedRim(dark: Bool) -> Double { dark ? 0.22 : 0.16 }
+    /// The unread wash's blue, leading edge to trailing edge.
+    static func unreadWash(dark: Bool) -> (leading: Double, trailing: Double) {
+        dark ? (0.14, 0.025) : (0.12, 0.02)
+    }
+}
+
 /// How rows draw, from the View Options menu.
 private struct VerticalTabRowStyle: Equatable {
     let rowStyle: VerticalTabsSettings.RowStyle
@@ -401,7 +420,10 @@ private struct VerticalTabRowView: View {
     let row: VerticalTabRow
     @ObservedObject var store: VerticalTabsStore
     let style: VerticalTabRowStyle
+    /// In a group card: the unread bar reaches past the card's border.
+    var inCard = false
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
     @State private var renameText = ""
     @FocusState private var renameFocused: Bool
@@ -427,10 +449,7 @@ private struct VerticalTabRowView: View {
         .overlay(alignment: .leading) { if style.rowStyle == .compact { statusDot } }
         // Unread/activity: a bar in the gutter left of the row, independent of the dot.
         .overlay(alignment: .leading) { edgeBar }
-        .background(
-            RoundedRectangle(cornerRadius: style.metrics.cornerRadius, style: .continuous)
-                .fill(Color.primary.opacity(row.isSelected ? 0.11 : hovering ? 0.05 : 0))
-        )
+        .background { highlight }
         .overlay(alignment: dropAfter ? .bottom : .top) { dropIndicator }
         .overlay { makeGroupOutline }
         .contentShape(Rectangle())
@@ -467,6 +486,30 @@ private struct VerticalTabRowView: View {
     }
 
     private var hasBadge: Bool { !row.badge.isEmpty }
+
+    /// Selected: a raised neutral pill with a soft rim. Otherwise an unread
+    /// reply's blue wash, under the hover tint.
+    @ViewBuilder
+    private var highlight: some View {
+        let shape = RoundedRectangle(cornerRadius: style.metrics.cornerRadius, style: .continuous)
+        let dark = colorScheme == .dark
+        if row.isSelected {
+            shape.fill(Color.primary.opacity(VerticalTabsRowHighlight.selectedFill(dark: dark)))
+                .overlay(shape.strokeBorder(
+                    Color.primary.opacity(VerticalTabsRowHighlight.selectedRim(dark: dark)), lineWidth: 1))
+        } else {
+            ZStack {
+                if shownEdge == .unread {
+                    let wash = VerticalTabsRowHighlight.unreadWash(dark: dark)
+                    let blue = Color(nsColor: .systemBlue)
+                    shape.fill(LinearGradient(
+                        colors: [blue.opacity(wash.leading), blue.opacity(wash.trailing)],
+                        startPoint: .leading, endPoint: .trailing))
+                }
+                shape.fill(Color.primary.opacity(hovering ? VerticalTabsRowHighlight.hoverFill : 0))
+            }
+        }
+    }
 
     private var dropAfter: Bool {
         if case .line(_, let after) = store.drop?.mark { return after }
@@ -846,7 +889,8 @@ private struct VerticalTabRowView: View {
     }
 
     private var titleOpacity: Double {
-        style.rowStyle == .twoLine && !row.isSelected && row.edge != .unread ? 0.88 : 1
+        style.rowStyle == .twoLine && !row.isSelected && row.edge != .unread
+            ? VerticalTabsRowHighlight.readTitleOpacity : 1
     }
 
     private func finishRename(commit: Bool) {
@@ -887,7 +931,8 @@ private struct VerticalTabRowView: View {
         if let edge = shownEdge {
             VerticalTabsAgentBadges.EdgeBar(
                 edge: edge, metrics: style.metrics,
-                inset: style.rowStyle == .twoLine ? style.metrics.twoLineVerticalPadding : nil)
+                inset: style.rowStyle == .twoLine ? style.metrics.twoLineVerticalPadding : nil,
+                inCard: inCard)
                 .allowsHitTesting(false)
         }
     }

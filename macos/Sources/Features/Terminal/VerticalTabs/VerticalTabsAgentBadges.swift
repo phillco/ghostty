@@ -39,16 +39,25 @@ enum VerticalTabsAgentBadges {
     /// A Clarc-style capsule down the row's leading edge: bright blue for an
     /// unread reply, dim for new activity. It sits in the sidebar's outer
     /// gutter, left of the row, so it costs the row no width and never meets
-    /// the status dot or platform icon.
+    /// the status dot or platform icon. A group card's rows reach past the
+    /// card's border to the same column, so every bar lines up in one rail.
     struct EdgeBar: View {
         let edge: VerticalTabs.Agent.EdgeMark
         let metrics: VerticalTabsMetrics
         /// Space left above and below the bar; nil for the compact row's.
         var inset: CGFloat?
+        /// The row sits inside a group card, `innerPadding` further in.
+        var inCard = false
 
-        static let width: CGFloat = 3
-        /// Its leading offset from the row: into the gutter, 1.5pt clear of the row.
-        static let offset: CGFloat = -(width + 1.5)
+        static let width: CGFloat = 3.5
+        /// Between the bar and a loose row (or a card's border).
+        static let clearance: CGFloat = 1.5
+
+        /// Its leading offset from the row: into the sidebar's gutter, past a
+        /// card's padding and border for a row in a group.
+        static func offset(inCard: Bool) -> CGFloat {
+            -(width + clearance) - (inCard ? VerticalTabsGroupStyle.innerPadding : 0)
+        }
 
         static func opacity(_ edge: VerticalTabs.Agent.EdgeMark) -> Double {
             edge == .unread ? 1 : 0.4
@@ -59,7 +68,7 @@ enum VerticalTabsAgentBadges {
                 .fill(Color(nsColor: .systemBlue).opacity(Self.opacity(edge)))
                 .frame(width: Self.width)
                 .padding(.vertical, inset ?? (metrics.minRowHeight * 0.18).rounded())
-                .offset(x: Self.offset)
+                .offset(x: Self.offset(inCard: inCard))
                 .accessibilityLabel(edge == .unread ? "Unread" : "New activity")
         }
     }
