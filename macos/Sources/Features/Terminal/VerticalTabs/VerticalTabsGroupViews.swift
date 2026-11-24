@@ -65,7 +65,7 @@ enum VerticalTabsGroupStyle {
     /// The `⋯` glyph's box: the symbol alone is only as tall as its dots.
     static func menuGlyphHeight(_ size: CGFloat) -> CGFloat { (size * 1.25).rounded() }
     static let menuCapsulePadding: CGFloat = 1
-    /// The headerless card's `⋯` capsule, centered on the card's border.
+    /// The headerless card's `+ ⋯` capsule, centered on the card's border.
     static func menuCapsuleHeight(_ size: CGFloat) -> CGFloat { menuGlyphHeight(size) + 2 * menuCapsulePadding }
 
     /// A colored dot for menus (which otherwise draw images as templates).
@@ -138,12 +138,12 @@ struct VerticalTabsGroupCard: View {
         .onDrag { dragGroup() }
         // The tinted padding around the rows: a tab joins the group.
         .modifier(VerticalTabsDropTarget(target: .card(info.id), store: store))
-        // Headerless: the menu straddles the card's top edge, over the gap;
-        // outside the card's content shape, which would clip its upper half.
+        // Headerless: the buttons straddle the card's top edge, over the gap;
+        // outside the card's content shape, which would clip their upper half.
         .overlay(alignment: .topTrailing) {
             if !showsHeader, showsMenuButton {
                 // Centered on the border; half the gap clears the card above.
-                menuButton(capsule: true)
+                capsule
                     .offset(x: -8, y: -VerticalTabsGroupStyle.menuCapsuleHeight(menuSize(capsule: true)) / 2)
                     .onHover { capsuleHovered = $0 }
             }
@@ -182,7 +182,7 @@ struct VerticalTabsGroupCard: View {
                     .onTapGesture(count: 2) { store.renamingGroupID = info.id }
             }
             Spacer(minLength: 4)
-            if showsMenuButton, !isRenaming { menuButton(capsule: false) }
+            if showsMenuButton, !isRenaming { buttons(capsule: false) }
             count
         }
         .padding(.leading, max(2, metrics.rowPadding - VerticalTabsGroupStyle.innerPadding))
@@ -221,7 +221,7 @@ struct VerticalTabsGroupCard: View {
 
     private var pill: some View {
         let horizontal = max(4, metrics.rowPadding - 1)
-        // The ⋯ sits outside the expanding tap, which would otherwise win its clicks.
+        // The buttons sit outside the expanding tap, which would otherwise win their clicks.
         return HStack(spacing: 5) {
             pillLabel
                 .padding(.leading, horizontal)
@@ -231,14 +231,14 @@ struct VerticalTabsGroupCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel("Collapsed tab group \(info.name.isEmpty ? "" : info.name), \(info.count) tabs")
-            // Always laid out, so the rollup doesn't shift when it shows.
-            menuButton(capsule: false)
+            // Always laid out, so the rollup doesn't shift when they show.
+            buttons(capsule: false)
                 .padding(.trailing, horizontal)
                 .opacity(showsMenuButton ? 1 : 0)
                 .allowsHitTesting(showsMenuButton)
                 .accessibilityHidden(!showsMenuButton)
         }
-        // The gaps around the ⋯ hit the background, which expands too.
+        // The gaps around the buttons hit the background, which expands too.
         .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12))
             .onTapGesture { store.host?.setGroupCollapsed(info.id, false) })
         .overlay(shape.strokeBorder(
@@ -250,7 +250,7 @@ struct VerticalTabsGroupCard: View {
         .onDrag { dragGroup() }
         .modifier(VerticalTabsDropTarget(target: .pill(info.id), store: store))
         .help(rollupHelp)
-        // The label is the expand button; the ⋯ stays its own.
+        // The label is the expand button; `+` and `⋯` stay their own.
         .accessibilityElement(children: .contain)
     }
 
@@ -307,17 +307,46 @@ struct VerticalTabsGroupCard: View {
         return capsule ? min(10, size) : size
     }
 
-    private func menuButton(capsule: Bool) -> some View {
-        VerticalTabsGroupMenuButton(
-            capsule: capsule,
-            tint: tint,
-            size: menuSize(capsule: capsule),
-            isOpen: $menuOpen
-        ) { menuItems }
+    /// `+` then `⋯`.
+    private func buttons(capsule: Bool) -> some View {
+        HStack(spacing: capsule ? 0 : 2) {
+            VerticalTabsGroupNewTabButton(
+                capsule: capsule, tint: tint, size: menuSize(capsule: capsule), help: newTabHelp
+            ) { store.host?.newTab(inGroup: info.id) }
+            VerticalTabsGroupMenuButton(
+                capsule: capsule,
+                tint: tint,
+                size: menuSize(capsule: capsule),
+                isOpen: $menuOpen
+            ) { menuItems }
+        }
+    }
+
+    /// The headerless card's buttons, in one opaque capsule.
+    private var capsule: some View {
+        let lit = capsuleHovered || menuOpen
+        return buttons(capsule: true)
+            .background {
+                Capsule().fill(Color(nsColor: .windowBackgroundColor))
+                Capsule().fill(tint.opacity(0.18))
+            }
+            .overlay(Capsule().strokeBorder(tint.opacity(lit ? 0.8 : 0.45), lineWidth: 1).allowsHitTesting(false))
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.1), value: lit)
+    }
+
+    /// Names the folder the new tab opens in. Only looked up while the
+    /// buttons show: it reads the file system.
+    private var newTabHelp: String {
+        guard showsMenuButton, let directory = store.host?.newTabDirectory(inGroup: info.id),
+              let folder = VerticalTabs.folderName(forPath: directory) else { return "New Tab in Group" }
+        return "New Tab in Group (\(folder))"
     }
 
     @ViewBuilder
     private var menuItems: some View {
+        Button("New Tab in Group") { store.host?.newTab(inGroup: info.id) }
+        Divider()
         Button("Rename Group…") {
             // The editor lives in the expanded card's header.
             if info.isCollapsed { store.host?.setGroupCollapsed(info.id, false) }
@@ -383,11 +412,35 @@ struct VerticalTabsGroupCard: View {
     }
 }
 
+/// A group's `+`: a new tab at the end of the group.
+private struct VerticalTabsGroupNewTabButton: View {
+    /// In the headerless card's capsule.
+    let capsule: Bool
+    let tint: Color
+    let size: CGFloat
+    let help: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.system(size: size, weight: .bold))
+                .frame(height: VerticalTabsGroupStyle.menuGlyphHeight(size))
+        }
+        .buttonStyle(VerticalTabsGroupButtonStyle(capsule: capsule, tint: tint, hovered: hovered, open: false))
+        .onHover { hovered = $0 }
+        .help(help)
+        .accessibilityLabel("New Tab in Group")
+    }
+}
+
 /// A group's `⋯` menu: a plain button, which (unlike SwiftUI's `Menu`, an
 /// AppKit view that hides hover, pressed and open) draws all three, popping
 /// the group menu below itself.
 private struct VerticalTabsGroupMenuButton<Items: View>: View {
-    /// The headerless card's: an opaque capsule straddling the card's border.
+    /// In the headerless card's capsule.
     let capsule: Bool
     let tint: Color
     let size: CGFloat
@@ -400,7 +453,7 @@ private struct VerticalTabsGroupMenuButton<Items: View>: View {
     var body: some View {
         if #available(macOS 14.4, *) {
             Button(action: open) { ellipsis }
-                .buttonStyle(Style(capsule: capsule, tint: tint, hovered: hovered, open: isOpen))
+                .buttonStyle(VerticalTabsGroupButtonStyle(capsule: capsule, tint: tint, hovered: hovered, open: isOpen))
                 .background(MenuAnchor(ref: anchor))
                 .onHover { hovered = $0 }
                 .help("Group Options")
@@ -411,14 +464,7 @@ private struct VerticalTabsGroupMenuButton<Items: View>: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .padding(.horizontal, capsule ? 6 : 0)
-                .padding(.vertical, capsule ? 1 : 0)
-                .background {
-                    if capsule {
-                        Capsule().fill(Color(nsColor: .windowBackgroundColor))
-                        Capsule().fill(tint.opacity(0.18))
-                        Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1)
-                    }
-                }
+                .padding(.vertical, capsule ? VerticalTabsGroupStyle.menuCapsulePadding : 0)
                 .help("Group Options")
         }
     }
@@ -447,38 +493,40 @@ private struct VerticalTabsGroupMenuButton<Items: View>: View {
             isOpen = false
         }
     }
+}
 
-    private struct Style: ButtonStyle {
-        let capsule: Bool
-        let tint: Color
-        let hovered: Bool
-        let open: Bool
+/// `+` and `⋯`: inline, or a segment of the headerless card's capsule.
+private struct VerticalTabsGroupButtonStyle: ButtonStyle {
+    let capsule: Bool
+    let tint: Color
+    let hovered: Bool
+    let open: Bool
 
-        func makeBody(configuration: Configuration) -> some View {
-            let active = open || configuration.isPressed
-            let fill = active ? 0.32 : hovered ? 0.18 : 0
-            let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
-            return configuration.label
-                .foregroundStyle(tint.opacity(active || hovered ? 1 : 0.7))
-                .padding(.horizontal, capsule ? 6 : 4)
-                .padding(.vertical, capsule ? VerticalTabsGroupStyle.menuCapsulePadding : 2)
-                .background {
-                    if capsule {
-                        Capsule().fill(Color(nsColor: .windowBackgroundColor))
-                        Capsule().fill(tint.opacity(0.18 + fill))
-                        Capsule().strokeBorder(tint.opacity(active ? 1 : hovered ? 0.8 : 0.45), lineWidth: 1)
-                    } else {
-                        shape.fill(tint.opacity(fill))
-                        if active { shape.strokeBorder(tint.opacity(0.45), lineWidth: 1) }
-                    }
+    func makeBody(configuration: Configuration) -> some View {
+        let active = open || configuration.isPressed
+        let fill = active ? 0.32 : hovered ? 0.18 : 0
+        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        return configuration.label
+            .foregroundStyle(tint.opacity(active || hovered ? 1 : 0.7))
+            .padding(.horizontal, capsule ? 6 : 4)
+            .padding(.vertical, capsule ? VerticalTabsGroupStyle.menuCapsulePadding : 2)
+            .background {
+                // The capsule draws its own opaque fill and border.
+                if capsule {
+                    Capsule().fill(tint.opacity(fill))
+                    if active { Capsule().strokeBorder(tint.opacity(0.9), lineWidth: 1) }
+                } else {
+                    shape.fill(tint.opacity(fill))
+                    if active { shape.strokeBorder(tint.opacity(0.45), lineWidth: 1) }
                 }
-                .contentShape(capsule ? AnyShape(Capsule()) : AnyShape(shape))
-                .scaleEffect(configuration.isPressed ? 0.94 : 1)
-                // The inline button's taller hit target doesn't grow the header.
-                .padding(.vertical, capsule ? 0 : -2)
-                .animation(.easeOut(duration: 0.1), value: hovered)
-                .animation(.easeOut(duration: 0.08), value: active)
-        }
+            }
+            // Segments tile the capsule, leaving no dead notch between them.
+            .contentShape(capsule ? AnyShape(Rectangle()) : AnyShape(shape))
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            // The inline button's taller hit target doesn't grow the header.
+            .padding(.vertical, capsule ? 0 : -2)
+            .animation(.easeOut(duration: 0.1), value: hovered)
+            .animation(.easeOut(duration: 0.08), value: active)
     }
 }
 

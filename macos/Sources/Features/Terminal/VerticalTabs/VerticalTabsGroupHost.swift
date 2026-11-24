@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import SwiftUI
 
 /// One row as the sidebar draws it.
@@ -742,6 +743,64 @@ final class VerticalTabsGroupHost {
     func newTab() {
         guard let controller = (tabGroup?.selectedWindow as? TerminalWindow)?.terminalController else { return }
         DispatchQueue.main.async { controller.newTab(nil) }
+    }
+
+    /// Where `newTab(inGroup:)` would open: see `VerticalTabs.groupWorkingDirectory`.
+    func newTabDirectory(inGroup group: UUID) -> String? {
+        let members = arrangement.members(of: group)
+        let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let selected = tabGroup?.selectedWindow.map(ObjectIdentifier.init)
+        return VerticalTabs.groupWorkingDirectory(
+            pwds: members.map { byID[$0]?.path }, selected: selected.flatMap(members.firstIndex(of:)))
+    }
+
+    /// The group's `+`: a tab at the end of the group, selected, in the
+    /// directory its tabs share (not the selected tab's, which
+    /// `tab-inherit-working-directory` would pick).
+    func newTab(inGroup group: UUID) {
+        refresh()
+        guard let last = arrangement.members(of: group).last,
+              let anchor = windowsByID[last], let parent = anchor.terminalController else { return }
+        // The anchor's inherited settings (font size), as Cmd+T would give it.
+        // An explicit directory beats the one libghostty would inherit.
+        var config = parent.focusedSurface?.surface.map {
+            Ghostty.SurfaceConfiguration(from: ghostty_surface_inherited_config($0, GHOSTTY_SURFACE_CONTEXT_TAB))
+        } ?? Ghostty.SurfaceConfiguration()
+        config.context = GHOSTTY_SURFACE_CONTEXT_TAB
+        if let directory = newTabDirectory(inGroup: group) { config.workingDirectory = directory }
+        // Just after the group's last tab, whatever `window-new-tab-position` says.
+        // Our own undo: the stock one redoes as a loose tab at the default spot.
+        guard let controller = TerminalController.newTab(
+            parent.ghostty, from: anchor, withBaseConfig: config, registerUndo: false, ordered: .above),
+            let window = controller.window as? TerminalWindow,
+            window.tabGroup === tabGroup else { return }
+        registerNewTabUndo(controller, group: group, undoManager: parent.undoManager)
+        // Claimed before any refresh sees it, so it's never drawn loose.
+        manager.tracker(for: window).claimedGroupID = group
+        updateGroup(group, refresh: false) { $0.isCollapsed = false }
+        refresh()
+        // Normalizing could still have placed it elsewhere: put it last.
+        let id = ObjectIdentifier(window)
+        if arrangement.groupOf[id] != group || arrangement.members(of: group).last != id {
+            addToGroup(id, group: group)
+        }
+    }
+
+    /// Undo closes the tab, as Cmd+T's does; redo makes a new one in the group.
+    private func registerNewTabUndo(_ controller: TerminalController, group: UUID, undoManager: ExpiringUndoManager?) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: controller, expiresAfter: controller.undoExpiration) { [weak self] target in
+            // Deferred, like the stock undo (https://github.com/ghostty-org/ghostty/pull/9512).
+            DispatchQueue.main.async {
+                undoManager.disableUndoRegistration { target.closeTab(nil) }
+            }
+            // Registered while undoing, so it's the redo. Its new tab
+            // registers the next undo the same way.
+            undoManager.registerUndo(withTarget: target.ghostty, expiresAfter: target.undoExpiration) { _ in
+                self?.newTab(inGroup: group)
+            }
+        }
+        undoManager.setActionName("New Tab in Group")
     }
 
     func resolveTitle(_ suggestion: VerticalTabs.Agent.TitleSuggestion, action: VerticalTabs.Agent.TitleAction) {
