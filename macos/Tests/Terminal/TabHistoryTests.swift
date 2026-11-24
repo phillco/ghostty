@@ -219,6 +219,18 @@ struct TabHistoryTests {
         #expect(second.current == "A")
     }
 
+    @Test func unchangedHistoryNotRewrittenAtLaunch() throws {
+        let first = relaunch(["A", "B"])
+        first.visit("A"); first.visit("B")
+        first.history.willQuit()
+        let inode = { try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int }
+        let before = try inode()
+
+        let second = relaunch(["A", "B"], focused: "B")
+        second.history.willQuit()
+        #expect(try inode() == before)
+    }
+
     @Test func saveRefreshesSurfacesFromLiveTabs() throws {
         let run = relaunch(["A", "B"])
         run.visit("A"); run.visit("B")

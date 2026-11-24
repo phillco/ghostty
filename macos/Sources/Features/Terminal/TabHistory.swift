@@ -63,9 +63,11 @@ final class TabHistory {
     private var saving = false
     /// After `stop`, quit teardown can't change (or save) the history.
     private var stopped = false
-    /// Briefly after `start`, focus changes come from restoration (AppKit, or WindowSnapshot
-    /// recreating tabs), not the user: they move to the tab's entry instead of cutting history.
+    /// Until the first key or mouse press after `start` (at most `settleDelay`), focus changes
+    /// come from restoration (AppKit, or WindowSnapshot recreating tabs), not the user: they
+    /// move to the tab's entry instead of cutting history.
     private var settling = false
+    private var inputMonitor: Any?
     private static let settleDelay: TimeInterval = 1
     private var lastWritten: Data?
 
@@ -91,6 +93,15 @@ final class TabHistory {
     func start(_ ghostty: Ghostty.App) {
         persistAllowed = { [weak ghostty] in ghostty?.config.windowSaveState != "never" }
         start(focused: NSApp.keyWindow?.windowController as? TerminalController)
+        guard settling else { return }
+        // Local monitors run before the event is dispatched, so a Cmd+1 or tab click ends
+        // settling before its own focus change arrives.
+        inputMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { event in
+            MainActor.assumeIsolated { TabHistory.shared.finishSettling() }
+            return event
+        }
     }
 
     /// `focused` is the tab already key, whose didBecomeKey came before we were listening.
@@ -106,7 +117,11 @@ final class TabHistory {
         }
     }
 
-    func finishSettling() { settling = false }
+    func finishSettling() {
+        settling = false
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        inputMonitor = nil
+    }
 
     /// Saves while every window is still open (the quit may still be cancelled).
     func willQuit() {
@@ -237,8 +252,10 @@ final class TabHistory {
     private func restore() {
         guard let storageURL, FileManager.default.fileExists(atPath: storageURL.path) else { return }
         let saved: Saved
+        let data: Data
         do {
-            saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: storageURL))
+            data = try Data(contentsOf: storageURL)
+            saved = try JSONDecoder().decode(Saved.self, from: data)
         } catch {
             Self.logger.error("tab history unreadable; starting empty: \(error, privacy: .public)")
             return
@@ -247,6 +264,8 @@ final class TabHistory {
             Self.logger.error("tab history version \(saved.version, privacy: .public) unsupported; starting empty")
             return
         }
+        // An unchanged history then isn't rewritten at launch.
+        lastWritten = data
 
         var live: [String: any TabHistoryTab] = [:]
         for tab in liveTabs() {
