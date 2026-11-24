@@ -819,6 +819,7 @@ struct VerticalTabsModelTests {
         #expect(state.rows.map(\.entryIndex) == [4, 3, 2, 1, 0])
         #expect(state.rows.map(\.role) == [.forward, .forward, .current, .back, .back])
         #expect(state.currentID == id(2))
+        #expect(state.currentRow == 2)
         #expect(state.position! == (3, 5))
     }
 

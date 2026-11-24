@@ -56,5 +56,7 @@ extension VerticalTabs {
         }
 
         var currentID: ObjectIdentifier? { rows.first { $0.role == .current }?.id }
+        /// Where the current entry's row is, counting from the top.
+        var currentRow: Int? { rows.firstIndex { $0.role == .current } }
     }
 }

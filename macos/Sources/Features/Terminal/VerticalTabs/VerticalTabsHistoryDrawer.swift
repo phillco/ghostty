@@ -98,7 +98,8 @@ struct VerticalTabsHistoryDrawer: View {
             .frame(height: CGFloat(visible) * metrics.rowHeight + metrics.listBottomPadding, alignment: .top)
             .padding(.bottom, 0)
             .onAppear { scrollToCurrent(proxy, anchor: .center) }
-            .onChange(of: history.currentID) { _ in scrollToCurrent(proxy, anchor: nil) }
+            // The row, not just the tab: a promotion moves the current tab to the top.
+            .onChange(of: history.currentRow) { _ in scrollToCurrent(proxy, anchor: nil) }
         }
     }
 
@@ -171,7 +172,7 @@ private struct HistoryRowView: View {
         switch row.role {
         case .current:
             Text("▸")
-                .font(.system(size: metrics.fontSize, weight: .bold))
+                .font(.system(size: metrics.fontSize + 1.5, weight: .bold))
         case .forward:
             Image(systemName: "arrow.up")
                 .font(.system(size: metrics.fontSize - 3, weight: .semibold))
