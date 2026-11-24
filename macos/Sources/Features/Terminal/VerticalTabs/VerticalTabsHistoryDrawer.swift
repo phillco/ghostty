@@ -106,6 +106,8 @@ struct VerticalTabsHistoryDrawer: View {
             // Both: a promotion moves the current tab's row; a visit puts a new tab in row 0.
             .onChange(of: history.currentRow) { _ in scrollToCurrent(proxy, anchor: nil) }
             .onChange(of: history.currentID) { _ in scrollToCurrent(proxy, anchor: nil) }
+            // A shorter window shrinks the rows' viewport under the current one.
+            .onChange(of: height) { _ in scrollToCurrent(proxy, anchor: nil) }
         }
     }
 
