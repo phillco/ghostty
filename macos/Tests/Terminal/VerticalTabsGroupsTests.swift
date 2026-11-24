@@ -668,6 +668,16 @@ struct VerticalTabsGroupsTests {
         #expect(newTabDirectory([a, "/tmp/x"], dirs: [a, "/tmp/x"], git: [a]) == "/tmp/x")
     }
 
+    @Test func aCheckoutHoldingHomeIsNoRoot() {
+        // Tied folders outside home, under a repo that also holds home.
+        let base = "/data", home = "/data/home"
+        let a = "\(base)/shared/a", b = "\(base)/shared/b"
+        let pick = VerticalTabs.groupWorkingDirectory(
+            pwds: [a, b], selected: 0, home: home,
+            directoryExists: [base, a, b, home].contains, hasGitEntry: [base].contains)
+        #expect(pick == a)
+    }
+
     @Test func worktreesAreTheirOwnCheckouts() {
         // `main` holds a `.git` folder; each worktree's `.git` is a file. Both
         // count as entries, so worktrees stop at their own roots.

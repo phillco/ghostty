@@ -186,11 +186,11 @@ extension VerticalTabs {
     }
 
     /// The nearest folder at or above `path` with a `.git` file or folder,
-    /// short of the home folder and `/` (a dotfiles repo doesn't join
-    /// unrelated projects).
+    /// short of the home folder, any folder holding it, and `/` (a dotfiles
+    /// repo doesn't join unrelated projects).
     static func gitRoot(of path: String, home: String, hasGitEntry: (String) -> Bool) -> String? {
         var dir = path
-        while dir != home, dir != "/", !dir.isEmpty {
+        while dir != home, !home.hasPrefix(dir + "/"), dir != "/", !dir.isEmpty {
             if hasGitEntry(dir) { return dir }
             dir = (dir as NSString).deletingLastPathComponent
         }

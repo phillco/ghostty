@@ -228,6 +228,8 @@ struct VerticalTabsGroupCard: View {
                 .padding(.vertical, max(4, (metrics.fontSize * 0.36).rounded()))
                 .contentShape(Rectangle())
                 .onTapGesture { store.host?.setGroupCollapsed(info.id, false) }
+                // On the label only: the buttons keep their own tooltips.
+                .help(rollupHelp)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel("Collapsed tab group \(info.name.isEmpty ? "" : info.name), \(info.count) tabs")
@@ -249,7 +251,6 @@ struct VerticalTabsGroupCard: View {
         .contextMenu { menuItems }
         .onDrag { dragGroup() }
         .modifier(VerticalTabsDropTarget(target: .pill(info.id), store: store))
-        .help(rollupHelp)
         // The label is the expand button; `+` and `⋯` stay their own.
         .accessibilityElement(children: .contain)
     }

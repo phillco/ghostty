@@ -757,7 +757,15 @@ final class VerticalTabsGroupHost {
     /// The group's `+`: a tab at the end of the group, selected, in the
     /// directory its tabs share (not the selected tab's, which
     /// `tab-inherit-working-directory` would pick).
+    ///
+    /// After the current SwiftUI event, like `select`: the new tab's
+    /// selection reparents the sidebar, which mid-click loses a quick
+    /// second click.
     func newTab(inGroup group: UUID) {
+        DispatchQueue.main.async { [weak self] in self?.makeTab(inGroup: group) }
+    }
+
+    private func makeTab(inGroup group: UUID) {
         refresh()
         guard let last = arrangement.members(of: group).last,
               let anchor = windowsByID[last], let parent = anchor.terminalController else { return }
@@ -801,7 +809,8 @@ final class VerticalTabsGroupHost {
             // Registered while undoing, so it's the redo. Its new tab
             // registers the next undo the same way.
             undoManager.registerUndo(withTarget: target.ghostty, expiresAfter: target.undoExpiration) { _ in
-                self?.newTab(inGroup: group)
+                // Now, so its undo registers as this redo's inverse.
+                self?.makeTab(inGroup: group)
             }
         }
         undoManager.setActionName("New Tab in Group")
