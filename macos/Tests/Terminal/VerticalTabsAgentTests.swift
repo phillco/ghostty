@@ -766,7 +766,7 @@ struct VerticalTabsAgentTests {
         typealias Hi = VerticalTabsRowHighlight
         // Selection outranks hover; its rim is a soft edge, not a wireframe.
         #expect(Hi.selectedFill(dark: dark) > Hi.hoverFill * 1.5)
-        #expect(Hi.selectedRim(dark: dark) > Hi.selectedFill(dark: dark))
+        if dark { #expect(Hi.selectedRim(dark: dark) > Hi.selectedFill(dark: dark)) }
         #expect(Hi.selectedRim(dark: dark) <= 0.25)
         // The unread wash fades left to right and stays a wash.
         let wash = Hi.unreadWash(dark: dark)

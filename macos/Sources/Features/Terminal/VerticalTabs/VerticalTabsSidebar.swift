@@ -388,11 +388,13 @@ enum VerticalTabsRowHighlight {
     /// A read two-line title, a step behind selected and unread ones (as in Slack).
     static let readTitleOpacity = 0.74
 
-    /// The selected pill's neutral lift: over any group tint, still clearly
-    /// above hover.
-    static func selectedFill(dark: Bool) -> Double { dark ? 0.15 : 0.09 }
-    /// Its 1pt rim: just enough to edge the pill on a tinted card.
-    static func selectedRim(dark: Bool) -> Double { dark ? 0.22 : 0.16 }
+    /// The selected pill's neutral lift, as white's opacity: over any group
+    /// tint, still clearly above hover. A light sidebar gets a near-white
+    /// surface, since darkening it would read as sunken.
+    static func selectedFill(dark: Bool) -> Double { dark ? 0.15 : 0.72 }
+    /// Its 1pt rim, as the primary color's opacity: just enough to edge the
+    /// pill on a tinted card.
+    static func selectedRim(dark: Bool) -> Double { dark ? 0.22 : 0.14 }
     /// The unread wash's blue, leading edge to trailing edge.
     static func unreadWash(dark: Bool) -> (leading: Double, trailing: Double) {
         dark ? (0.14, 0.025) : (0.12, 0.02)
@@ -494,7 +496,7 @@ private struct VerticalTabRowView: View {
         let shape = RoundedRectangle(cornerRadius: style.metrics.cornerRadius, style: .continuous)
         let dark = colorScheme == .dark
         if row.isSelected {
-            shape.fill(Color.primary.opacity(VerticalTabsRowHighlight.selectedFill(dark: dark)))
+            shape.fill(Color.white.opacity(VerticalTabsRowHighlight.selectedFill(dark: dark)))
                 .overlay(shape.strokeBorder(
                     Color.primary.opacity(VerticalTabsRowHighlight.selectedRim(dark: dark)), lineWidth: 1))
         } else {
