@@ -100,6 +100,34 @@ struct TabHistoryTests {
         #expect(second.current == "C")
     }
 
+    /// WindowSnapshot recreating a missing tab can leave a tab other than the saved current
+    /// one key, at start or a tick later. That moves within history; it doesn't cut it.
+    @Test func restoreFocusElsewhereKeepsForwardHistory() throws {
+        let first = relaunch(["A", "B", "C", "D"])
+        first.visit("A"); first.visit("B"); first.visit("C"); first.visit("D")
+        first.history.back(); first.history.back()
+        #expect(first.current == "B")
+
+        let second = relaunch(["A", "B", "C", "D"], focused: "C")
+        #expect(second.names == ["A", "B", "C", "D"])
+        #expect(second.current == "C")
+        second.visit("D")  // a later restore-driven focus
+        #expect(second.names == ["A", "B", "C", "D"])
+        second.visit("B")
+        #expect(second.current == "B")
+        second.history.forward()
+        #expect(second.current == "C")
+        second.history.forward()
+        #expect(second.current == "D")
+        #expect(try saved().index == 3)
+
+        // Once settled, a visit is a real one again and drops forward history.
+        second.history.back()
+        second.history.finishSettling()
+        second.visit("A")
+        #expect(second.names == ["A", "B", "C", "A"])
+    }
+
     @Test func closedTabsDroppedAndNeighborsMergedOnRestore() throws {
         let first = relaunch(["A", "B", "C"])
         first.visit("A"); first.visit("B"); first.visit("A"); first.visit("C")

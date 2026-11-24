@@ -61,6 +61,10 @@ final class TabHistory {
     private var saving = false
     /// After `stop`, quit teardown can't change (or save) the history.
     private var stopped = false
+    /// Briefly after `start`, focus changes come from restoration (AppKit, or WindowSnapshot
+    /// recreating tabs), not the user: they move to the tab's entry instead of cutting history.
+    private var settling = false
+    private static let settleDelay: TimeInterval = 1
     private var lastWritten: Data?
 
     /// Set while back/forward focuses a tab, so that focus isn't recorded as a new visit.
@@ -88,10 +92,15 @@ final class TabHistory {
         guard storageURL != nil, !stopped else { return }
         restore()
         saving = true
-        // A no-op when it's the current entry, which keeps forward history.
+        settling = true
         if let focused { visit(focused) }
         save()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay) { [weak self] in
+            self?.finishSettling()
+        }
     }
+
+    func finishSettling() { settling = false }
 
     /// Saves while every window is still open (the quit may still be cancelled).
     func willQuit() {
@@ -119,6 +128,11 @@ final class TabHistory {
 
         prune()
         if index >= 0, entries[index].tab === tab { return }
+        if settling, let i = nearestEntry(of: tab) {
+            index = i
+            save()
+            return
+        }
 
         entries.removeSubrange((index + 1)...)
         entries.append(Entry(tab: tab))
@@ -127,6 +141,11 @@ final class TabHistory {
         }
         index = entries.count - 1
         save()
+    }
+
+    /// The entry showing `tab` closest to `index`, preferring the earlier one on a tie.
+    private func nearestEntry(of tab: any TabHistoryTab) -> Int? {
+        entries.indices.filter { entries[$0].tab === tab }.min { abs($0 - index) < abs($1 - index) }
     }
 
     func back() { move(by: -1) }
