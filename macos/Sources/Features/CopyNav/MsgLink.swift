@@ -73,6 +73,11 @@ enum MsgLink {
         }
         // The core opens links under the renderer lock; read the surface once it's released.
         DispatchQueue.main.async {
+            // Read-only terminals take no input, and a tty action is input to the app.
+            guard !view.readonly else {
+                CopyProvider.logger.info("ignored tty-action link in a read-only terminal")
+                return
+            }
             guard let model = view.surfaceModel, let tty = model.ttyName,
                   let fg = model.foregroundPID.flatMap({ Int32(exactly: $0) }) else {
                 CopyProvider.logger.info("tty-action: no foreground job")
