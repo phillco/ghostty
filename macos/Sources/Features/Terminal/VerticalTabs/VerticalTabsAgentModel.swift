@@ -276,13 +276,25 @@ extension VerticalTabs.Agent {
         for key in groups.keys.sorted() {
             guard var group = groups[key] else { continue }
             group.name = String(group.name.prefix(maxTabGroupNameLength))
-            // Escaping can at most double a string; 32 covers the JSON around it.
-            let cost = 2 * (key.utf8.count + group.id.utf8.count + group.name.utf8.count) + 32
+            // `"key":{"id":"…","name":"…"},` with each string as JSON escapes it.
+            let cost = jsonLength(key) + jsonLength(group.id) + jsonLength(group.name) + 24
             guard bounded.count < maxTabGroups, bytes + cost <= maxTabGroupsBytes else { break }
             bytes += cost
             bounded[key] = group
         }
         return bounded
+    }
+
+    /// Bytes `s` takes as a JSON string body: `"`, `\\` and `/` (which JSONSerialization
+    /// escapes) take 2, other control characters up to 6 (`\u001f`), the rest their UTF-8.
+    static func jsonLength(_ s: String) -> Int {
+        s.unicodeScalars.reduce(0) { total, scalar in
+            switch scalar.value {
+            case 0x22, 0x5C, 0x2F: return total + 2
+            case 0..<0x20: return total + 6
+            default: return total + String(scalar).utf8.count
+            }
+        }
     }
 
     /// `{"type":"setTabGroups",...}` as one NDJSON line, newline included: every

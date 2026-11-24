@@ -202,6 +202,18 @@ struct VerticalTabsAgentTests {
         // Over the count limit alone.
         let many = Dictionary(uniqueKeysWithValues: (0..<5000).map { ("k\($0)", Agent.TabGroup(id: "G", name: "")) })
         #expect(Agent.boundedTabGroups(many).count == Agent.maxTabGroups)
+        // Escapes: control characters cost 6 bytes each in JSON, quotes and slashes 2.
+        let nasty = String(repeating: "\u{01}\"/\\", count: 15)
+        var escaped: [String: Agent.TabGroup] = [:]
+        for i in 0..<4096 {
+            escaped["\u{01}\u{02}/\"\(i)" + String(repeating: "\u{1f}", count: 120)] = .init(id: "G", name: nasty)
+        }
+        let escapedLine = Agent.setTabGroupsLine(id: "x", groups: Agent.boundedTabGroups(escaped))
+        #expect(escapedLine.count < 1 << 20, "\(escapedLine.count) bytes")
+        for sample in ["plain", "a\"b", "x/y\\z", "\u{01}\n\t", "é✳", nasty] {
+            let encoded = try JSONSerialization.data(withJSONObject: [sample])
+            #expect(Agent.jsonLength(sample) >= encoded.count - 4, "\(sample)")  // minus `["` `"]`
+        }
         // Small reports pass through untouched.
         let small: [String: Agent.TabGroup] = ["a": .init(id: "G", name: "Pod")]
         #expect(Agent.boundedTabGroups(small) == small)
