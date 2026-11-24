@@ -770,18 +770,28 @@ final class VerticalTabsGroupHost {
     ///   another click at the same spot makes another tab here instead.
     func newTab(inGroup group: UUID, repeatClicks: Bool = false) {
         DispatchQueue.main.async { [weak self] in self?.makeTab(inGroup: group) }
-        if repeatClicks { catchRepeatClicks(inGroup: group) }
+        if repeatClicks, let event = NSApp.currentEvent, let spot = Self.screenLocation(of: event) {
+            catchRepeatClicks(inGroup: group, at: spot)
+        }
     }
 
-    private func catchRepeatClicks(inGroup group: UUID) {
+    /// Where a mouse click was, on screen; nil for anything else (an
+    /// accessibility press, a key).
+    private static func screenLocation(of event: NSEvent) -> NSPoint? {
+        guard [.leftMouseDown, .leftMouseUp].contains(event.type) else { return nil }
+        guard let window = event.window else { return event.locationInWindow }
+        return window.convertPoint(toScreen: event.locationInWindow)
+    }
+
+    private func catchRepeatClicks(inGroup group: UUID, at spot: NSPoint) {
         endRepeatClicks()
-        let spot = NSEvent.mouseLocation
         repeatClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            let here = NSEvent.mouseLocation
-            guard let self, event.clickCount >= 2, abs(here.x - spot.x) <= 4, abs(here.y - spot.y) <= 4 else {
-                return event
-            }
-            newTab(inGroup: group, repeatClicks: true)
+            guard let self, event.clickCount >= 2, let here = Self.screenLocation(of: event),
+                  abs(here.x - spot.x) <= 4, abs(here.y - spot.y) <= 4 else { return event }
+            // Now, inside this click's own event, so each tab is its own
+            // undo step; SwiftUI never sees the consumed click.
+            makeTab(inGroup: group)
+            catchRepeatClicks(inGroup: group, at: spot)
             return nil
         }
         let monitor = repeatClickMonitor
