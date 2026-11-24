@@ -135,6 +135,68 @@ extension VerticalTabs {
         return .makeGroup
     }
 
+    // MARK: New tab directory
+
+    /// Where a group's `+` opens its new tab, from its tabs' working
+    /// directories (`pwds`, in display order; only directories that still
+    /// exist count):
+    /// 1. The directory most of them are in, if one leads outright.
+    /// 2. Else, when every directory is in one git checkout, its root. A
+    ///    checkout is the nearest folder with a `.git` entry (a worktree's is
+    ///    a file), so separate worktrees or repos never meet above it.
+    /// 3. Else the selected tab's directory, if it's one of the leaders,
+    ///    else the last leader's.
+    ///
+    /// Nil when no directory exists: the new tab takes Ghostty's default.
+    static func groupWorkingDirectory(
+        pwds: [String?], selected: Int? = nil, home: String = NSHomeDirectory(),
+        directoryExists: (String) -> Bool = isDirectory,
+        hasGitEntry: (String) -> Bool = containsGitEntry
+    ) -> String? {
+        let dirs: [String?] = pwds.map { pwd in
+            guard let pwd, !pwd.isEmpty else { return nil }
+            let path = (URL(string: pwd).flatMap { $0.isFileURL ? $0 : nil } ?? URL(fileURLWithPath: pwd))
+                .standardizedFileURL.path
+            return directoryExists(path) ? path : nil
+        }
+        let valid = dirs.compactMap { $0 }
+        guard !valid.isEmpty else { return nil }
+        let counts = Dictionary(valid.map { ($0, 1) }, uniquingKeysWith: +)
+        let top = counts.values.max() ?? 0
+        let leaders = Set(counts.filter { $0.value == top }.keys)
+        if leaders.count == 1 { return leaders.first }
+
+        let home = URL(fileURLWithPath: home).standardizedFileURL.path
+        let roots = Set(counts.keys.map { gitRoot(of: $0, home: home, hasGitEntry: hasGitEntry) })
+        if roots.count == 1, let root = roots.first ?? nil, directoryExists(root) { return root }
+
+        if let selected, dirs.indices.contains(selected), let dir = dirs[selected], leaders.contains(dir) {
+            return dir
+        }
+        return dirs.last { $0.map(leaders.contains) ?? false } ?? nil
+    }
+
+    /// The nearest folder at or above `path` with a `.git` file or folder,
+    /// short of the home folder and `/` (a dotfiles repo doesn't join
+    /// unrelated projects).
+    static func gitRoot(of path: String, home: String, hasGitEntry: (String) -> Bool) -> String? {
+        var dir = path
+        while dir != home, dir != "/", !dir.isEmpty {
+            if hasGitEntry(dir) { return dir }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return nil
+    }
+
+    static func isDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    static func containsGitEntry(_ dir: String) -> Bool {
+        FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent(".git"))
+    }
+
     // MARK: Arrangement
 
     /// The order drags and group commands edit: Pinned (pin order), then

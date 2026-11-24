@@ -625,6 +625,148 @@ struct VerticalTabsGroupsTests {
         #expect(sections.open.map(\.id) == ids([2, 3]))
     }
 
+    // MARK: New tab directory
+
+    /// A fake file system: these folders exist, and these hold a `.git`.
+    private func newTabDirectory(
+        _ pwds: [String?], selected: Int? = nil, dirs: Set<String>, git: Set<String> = []
+    ) -> String? {
+        VerticalTabs.groupWorkingDirectory(
+            pwds: pwds, selected: selected, home: "/Users/me",
+            directoryExists: dirs.contains, hasGitEntry: git.contains)
+    }
+
+    private let src = "/Users/me/src"
+
+    @Test func newTabGoesWhereEveryTabIs() {
+        let ghostty = "\(src)/ports/ghostty"
+        #expect(newTabDirectory([ghostty, ghostty + "/", ghostty], dirs: [ghostty]) == ghostty)
+    }
+
+    @Test func newTabFollowsTheMajorityOverAStrayTab() {
+        let ghostty = "\(src)/ports/ghostty"
+        // The stray tab is last (the anchor) and selected: the majority still wins.
+        #expect(newTabDirectory([ghostty, ghostty, "/Users/me"], selected: 2, dirs: [ghostty, "/Users/me"]) == ghostty)
+    }
+
+    @Test func distinctFoldersInOneCheckoutMeetAtItsRoot() {
+        let root = "\(src)/agentic"
+        let dirs: Set = [root, "\(root)/ag", "\(root)/agentd"]
+        #expect(newTabDirectory(["\(root)/ag", "\(root)/agentd"], dirs: dirs, git: [root]) == root)
+        // The root itself counts as in the checkout.
+        #expect(newTabDirectory([root, "\(root)/ag/cmd"], dirs: dirs.union(["\(root)/ag/cmd"]), git: [root]) == root)
+    }
+
+    @Test func unrelatedReposNeverMeetAboveThem() {
+        let a = "\(src)/one", b = "\(src)/two"
+        // Even with a dotfiles repo at home, or `src` existing.
+        let pick = newTabDirectory([a, b], dirs: [a, b, src, "/Users/me"], git: [a, b, "/Users/me"])
+        #expect(pick == b)
+        // Plain folders outside any repo don't climb either.
+        #expect(newTabDirectory(["/tmp/x", "/tmp/y"], dirs: ["/tmp/x", "/tmp/y", "/tmp"]) == "/tmp/y")
+        // One repo and one plain folder: no shared root.
+        #expect(newTabDirectory([a, "/tmp/x"], dirs: [a, "/tmp/x"], git: [a]) == "/tmp/x")
+    }
+
+    @Test func worktreesAreTheirOwnCheckouts() {
+        // `main` holds a `.git` folder; each worktree's `.git` is a file. Both
+        // count as entries, so worktrees stop at their own roots.
+        let main = "\(src)/ports/ghostty"
+        let wt1 = "\(src)/ports/ghostty.worktrees/a", wt2 = "\(src)/ports/ghostty.worktrees/b"
+        let dirs: Set = [main, wt1, wt2, "\(wt1)/macos", "\(wt1)/src", "\(src)/ports/ghostty.worktrees"]
+        let git: Set = [main, wt1, wt2]
+        #expect(newTabDirectory(["\(wt1)/macos", "\(wt1)/src"], dirs: dirs, git: git) == wt1)
+        #expect(newTabDirectory([wt1, wt2], dirs: dirs, git: git) == wt2)
+        #expect(newTabDirectory([main, wt1], dirs: dirs, git: git) == wt1)
+    }
+
+    @Test func aTieGoesToTheSelectedTabThenTheLast() {
+        let a = "/tmp/a", b = "/tmp/b", c = "/tmp/c"
+        let dirs: Set = [a, b, c]
+        #expect(newTabDirectory([a, b, c], selected: 0, dirs: dirs) == a)
+        #expect(newTabDirectory([a, b, c], selected: nil, dirs: dirs) == c)
+        // A selected tab outside the leaders doesn't break the tie.
+        #expect(newTabDirectory([a, b, a, b, c], selected: 4, dirs: dirs) == b)
+        // The last leader, skipping tabs with no directory.
+        #expect(newTabDirectory([a, b, nil], dirs: dirs) == b)
+    }
+
+    @Test func missingFoldersDontCount() {
+        let a = "/tmp/a", gone = "/tmp/deleted-worktree"
+        #expect(newTabDirectory([gone, gone, a], dirs: [a]) == a)
+        #expect(newTabDirectory([gone, "", nil], dirs: [a]) == nil)
+        #expect(newTabDirectory([nil, nil], dirs: [a]) == nil)
+        #expect(newTabDirectory([], dirs: [a]) == nil)
+        // The checkout root must exist too.
+        let root = "/tmp/repo"
+        #expect(newTabDirectory(["\(root)/x", "\(root)/y"], dirs: ["\(root)/x", "\(root)/y"], git: [root]) == "\(root)/y")
+    }
+
+    @Test func fileURLsAndTrailingSlashesNormalize() {
+        let a = "/tmp/a"
+        #expect(newTabDirectory(["file:///tmp/a/", "/tmp/a//", "/tmp/b"], dirs: [a, "/tmp/b"]) == a)
+    }
+
+    @Test func realFileSystemDefaultsFindAWorktreeFile() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("vtabs-newtab-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let wt = base.appendingPathComponent("wt")
+        for sub in ["a", "b"] {
+            try FileManager.default.createDirectory(
+                at: wt.appendingPathComponent(sub), withIntermediateDirectories: true)
+        }
+        try Data("gitdir: /elsewhere\n".utf8).write(to: wt.appendingPathComponent(".git"))
+        let root = wt.standardizedFileURL.path
+        let pick = VerticalTabs.groupWorkingDirectory(pwds: [root + "/a", root + "/b", root + "/gone"])
+        #expect(pick == root)
+    }
+
+    // MARK: New tab in a group
+
+    private func index(of tabID: ObjectIdentifier) -> Int? { tokens.indices.first { id($0) == tabID } }
+
+    /// What a refresh makes of a new tab claimed into a group: it joins at the end.
+    private func arrive(
+        _ new: Int, after anchor: Int, in old: VerticalTabs.Arrangement, group: UUID
+    ) -> VerticalTabs.Arrangement {
+        var native = old.native
+        native.insert(id(new), at: (native.firstIndex(of: id(anchor)) ?? native.count - 1) + 1)
+        let tabs = native.compactMap { tabID in
+            index(of: tabID).map { tab($0, group: $0 == new ? group : old.groupOf[tabID]) }
+        }
+        let groups = old.groupIDs.map { VerticalTabs.Group(id: $0) }
+        let groupOf = VerticalTabs.groupMembership(tabs: tabs, groups: groups)
+        // Pins are by tab: a new tab isn't pinned yet.
+        let pinned = old.pinned
+        return VerticalTabs.Arrangement(
+            pinned: pinned, unpinned: native.filter { !pinned.contains($0) }, groupOf: groupOf
+        ).normalized(previous: old)
+    }
+
+    @Test func aNewTabJoinsItsGroupAtTheEnd() {
+        let one = arrive(7, after: 4, in: arrangement, group: g1)
+        #expect(one.members(of: g1) == ids([3, 4, 7]))
+        #expect(one.unpinned == ids([2, 3, 4, 7, 5, 6]))
+        #expect(holdsInvariants(one))
+        // A second `+` before anything else changes: anchored on the first new tab.
+        let two = arrive(8, after: 7, in: one, group: g1)
+        #expect(two.members(of: g1) == ids([3, 4, 7, 8]))
+        #expect(holdsInvariants(two))
+        let records = VerticalTabs.reconcileGroups(
+            [VerticalTabs.Group(id: g1, members: ["s3", "s4"])], arrangement: two,
+            tabs: two.native.compactMap { index(of: $0).map { tab($0) } })
+        #expect(records.groups.first?.members == ["s3", "s4", "s7", "s8"])
+    }
+
+    @Test func aNewTabInAPinnedGroupIsPinnedWithIt() {
+        let pinnedGroup = VerticalTabs.Arrangement(
+            pinned: ids([0, 1]), unpinned: ids([2, 3]), groupOf: [id(0): g1, id(1): g1])
+        let result = arrive(7, after: 1, in: pinnedGroup, group: g1)
+        #expect(result.pinned == ids([0, 1, 7]))
+        #expect(result.members(of: g1) == ids([0, 1, 7]))
+        #expect(holdsInvariants(result))
+    }
+
     // MARK: Sidebar items
 
     @Test func runsOfGroupedRowsBecomeCards() {
