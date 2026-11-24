@@ -37,6 +37,11 @@ struct TTYActionLinkTests {
         "ghostty-phil://tty-action?pid=5&token=t#frag",
         "ghostty-phil://user@tty-action?pid=5&token=t",
         "ghostty-phil://tty-action:80?pid=5&token=t",
+        "ghostty-phil://tty-action:?pid=5&token=t",
+        "ghostty-phil://tty-action:/?pid=5&token=t",
+        "ghostty-phil://@tty-action?pid=5&token=t",
+        "ghostty-phil://tty%2Daction?pid=5&token=t",
+        "ghostty-phil://tty-action.?pid=5&token=t",
         "https://tty-action?pid=5&token=t",
         "ghostty-phil://copy?pid=5&token=t",
     ])
@@ -77,9 +82,9 @@ struct TTYActionProcessTests {
         .init(pid: 51, pgid: pgid, uid: uid ?? getuid(), stat: stat, tdev: tdev, tpgid: tpgid)
     }
 
-    private func check(_ f: TTYActionProcess.Facts?, fg: Int32 = 50, dev: dev_t? = 9, uses: Bool = true) -> TTYActionError? {
+    private func check(_ f: TTYActionProcess.Facts?, fg: Int32 = 50, dev: dev_t? = 9) -> TTYActionError? {
         do {
-            try TTYActionProcess.check(f, myUID: me, foregroundPGID: fg, ttyDevice: dev, usesTTY: uses)
+            try TTYActionProcess.check(f, myUID: me, foregroundPGID: fg, ttyDevice: dev)
             return nil
         } catch {
             return error as? TTYActionError
@@ -99,10 +104,10 @@ struct TTYActionProcessTests {
         #expect(check(facts(pgid: 49)) != nil)
         #expect(check(facts(tpgid: 49)) != nil)
         #expect(check(facts(), fg: 0) != nil)
-        // Another terminal, none, or not using this one.
+        // Another controlling terminal, or none.
         #expect(check(facts(tdev: 8)) != nil)
+        #expect(check(facts(tdev: -1)) != nil)
         #expect(check(facts(), dev: nil) != nil)
-        #expect(check(facts(), uses: false) != nil)
     }
 
     @Test func liveCheckRejectsANonForegroundProcess() {

@@ -39,7 +39,8 @@ struct TTYActionLink: Equatable {
         guard let c = URLComponents(string: string), let scheme = c.scheme?.lowercased(),
               schemes.contains(scheme), c.host?.lowercased() == host,
               c.path.isEmpty || c.path == "/", c.user == nil, c.port == nil, c.fragment == nil,
-              let items = c.queryItems, items.count == 2 else { return nil }
+              let items = c.queryItems, items.count == 2,
+              rawAuthority(string)?.lowercased() == host else { return nil }
         func one(_ name: String) -> String? {
             let matches = items.filter { $0.name == name }
             return matches.count == 1 ? matches[0].value : nil
@@ -49,6 +50,13 @@ struct TTYActionLink: Equatable {
               let pid = Int32(rawPID), pid > 0,
               let token = one("token"), isValidToken(token) else { return nil }
         return TTYActionLink(pid: pid, token: token)
+    }
+
+    /// The authority exactly as written: URLComponents reads `tty-action:` (an empty port)
+    /// and `tty%2Daction` as host `tty-action`, so the parser also checks the raw text.
+    private static func rawAuthority(_ string: String) -> Substring? {
+        guard let sep = string.range(of: "://") else { return nil }
+        return string[sep.upperBound...].prefix { $0 != "?" && $0 != "/" && $0 != "#" }
     }
 
     static func isValidToken(_ token: String) -> Bool {
@@ -70,7 +78,10 @@ enum TTYActionError: Error, Equatable {
     case io(String)
 }
 
-/// Process checks: `pid` is ours, live, in the terminal's foreground group and on its tty.
+/// Process checks: `pid` is ours, live, in the terminal's foreground group, and that terminal
+/// is its controlling tty. Its stdio isn't checked: a TUI may redirect it and open
+/// `/dev/tty` (whose fd shows that generic path), and the kernel's foreground group on the
+/// controlling tty is already what "the job in front on this terminal" means.
 enum TTYActionProcess {
     struct Facts: Equatable {
         var pid: Int32
@@ -101,24 +112,8 @@ enum TTYActionProcess {
         return st.st_rdev
     }
 
-    /// Whether one of `pid`'s stdin, stdout or stderr is `/dev/<tty>`.
-    static func usesTTY(_ pid: Int32, tty: String) -> Bool {
-        let device = "/dev/" + ClarcReady.bareTTY(tty)
-        return (0...2).contains { fdPath(pid, fd: $0) == device }
-    }
-
-    private static func fdPath(_ pid: Int32, fd: Int32) -> String? {
-        var info = vnode_fdinfowithpath()
-        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-        guard proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
-        return withUnsafeBytes(of: info.pvip.vip_path) { raw in
-            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
-        }
-    }
-
     /// The trust decision on gathered facts, separated for tests.
-    static func check(_ facts: Facts?, myUID: uid_t, foregroundPGID: Int32, ttyDevice: dev_t?,
-                      usesTTY: Bool) throws {
+    static func check(_ facts: Facts?, myUID: uid_t, foregroundPGID: Int32, ttyDevice: dev_t?) throws {
         guard let facts else { throw TTYActionError.notForeground("no such process") }
         guard facts.uid == myUID else { throw TTYActionError.untrusted("uid \(facts.uid)") }
         guard facts.stat != Int8(SZOMB), facts.stat != Int8(SSTOP) else {
@@ -127,15 +122,14 @@ enum TTYActionProcess {
         guard foregroundPGID > 0, facts.pgid == foregroundPGID, facts.tpgid == foregroundPGID else {
             throw TTYActionError.notForeground("pgid \(facts.pgid), terminal's \(foregroundPGID)")
         }
-        guard let ttyDevice, facts.tdev == ttyDevice, usesTTY else {
+        guard let ttyDevice, facts.tdev == ttyDevice else {
             throw TTYActionError.notForeground("not on the clicked tty")
         }
     }
 
     /// `pid` against the clicked terminal's foreground group and tty, from live facts.
     static func verify(pid: Int32, foregroundPGID: Int32, tty: String) throws {
-        try check(facts(pid), myUID: getuid(), foregroundPGID: foregroundPGID,
-                  ttyDevice: device(tty: tty), usesTTY: usesTTY(pid, tty: tty))
+        try check(facts(pid), myUID: getuid(), foregroundPGID: foregroundPGID, ttyDevice: device(tty: tty))
     }
 }
 
