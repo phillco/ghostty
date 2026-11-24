@@ -1,53 +1,147 @@
 import AppKit
+import OSLog
+
+/// A tab as `TabHistory` sees it. `TerminalController` in the app; fakes in tests.
+@MainActor
+protocol TabHistoryTab: AnyObject {
+    /// Stable surface UUIDs of the tab's panes, which survive a restart via state restoration.
+    var tabHistorySurfaceIDs: [String] { get }
+    var tabHistoryCanFocus: Bool { get }
+    /// Makes the tab key. Its didBecomeKey visit is swallowed as navigation.
+    func tabHistoryFocus()
+}
+
+extension TerminalController: TabHistoryTab {
+    var tabHistorySurfaceIDs: [String] { surfaceTree.map { $0.id.uuidString } }
+    var tabHistoryCanFocus: Bool { window != nil }
+    func tabHistoryFocus() { window?.makeKeyAndOrderFront(nil) }
+}
 
 /// App-wide back/forward history of focused terminal tabs (each tab is a window).
-/// Spans windows, so going back can return to a tab in another window.
+/// Spans windows, so going back can return to a tab in another window. Saved to
+/// tab-history.json as each tab's surface UUIDs, so it survives a restart.
 @MainActor
 final class TabHistory {
-    static let shared = TabHistory()
+    static let shared = TabHistory(storageURL: defaultStorageURL, liveTabs: { TerminalController.all })
 
-    private static let limit = 100
+    static let limit = 100
 
-    private struct Entry {
-        weak var controller: TerminalController?
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.mitchellh.ghostty",
+        category: "TabHistory")
+
+    /// Debug builds share the release bundle's Application Support folder; leave Phil's history alone.
+    private static var defaultStorageURL: URL? {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["GHOSTTY_TAB_HISTORY"] == "1" else { return nil }
+        #endif
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let bundleID = Bundle.main.bundleIdentifier else { return nil }
+        return dir.appendingPathComponent(bundleID).appendingPathComponent("tab-history.json")
     }
 
+    struct Saved: Codable, Equatable {
+        struct Entry: Codable, Equatable { var surfaces: [String] }
+        var version = 1
+        var index: Int
+        var entries: [Entry]
+    }
+
+    private struct Entry {
+        weak var tab: (any TabHistoryTab)?
+    }
+
+    private let storageURL: URL?
+    private let liveTabs: () -> [any TabHistoryTab]
+
     private var entries: [Entry] = []
-    private var index = -1
+    private(set) var index = -1
+
+    /// Saving starts once `start` has restored, and ends at `stop`.
+    private var saving = false
+    /// After `stop`, quit teardown can't change (or save) the history.
+    private var stopped = false
+    private var lastWritten: Data?
 
     /// Set while back/forward focuses a tab, so that focus isn't recorded as a new visit.
-    private var navigating: TerminalController?
+    private var navigating: (any TabHistoryTab)?
+
+    init(storageURL: URL?, liveTabs: @escaping () -> [any TabHistoryTab]) {
+        self.storageURL = storageURL
+        self.liveTabs = liveTabs
+    }
+
+    /// Tabs in history order, for tests.
+    var tabs: [(any TabHistoryTab)?] { entries.map(\.tab) }
+
+    // MARK: Lifecycle
+
+    /// Call after AppKit state restoration and WindowSnapshot, so restored tabs have their
+    /// old surface UUIDs. Restores the saved history, then saves on every change.
+    func start(_ ghostty: Ghostty.App) {
+        guard ghostty.config.windowSaveState != "never" else { return }
+        start(focused: NSApp.keyWindow?.windowController as? TerminalController)
+    }
+
+    /// `focused` is the tab already key, whose didBecomeKey came before we were listening.
+    func start(focused: (any TabHistoryTab)?) {
+        guard storageURL != nil, !stopped else { return }
+        restore()
+        saving = true
+        // A no-op when it's the current entry, which keeps forward history.
+        if let focused { visit(focused) }
+        save()
+    }
+
+    /// Saves while every window is still open (the quit may still be cancelled).
+    func willQuit() {
+        guard saving else { return }
+        prune()
+        save()
+    }
+
+    /// Freezes the history, so windows torn down while quitting don't rewrite it.
+    func stop() {
+        stopped = true
+        saving = false
+    }
+
+    // MARK: Navigation
 
     /// Records a tab becoming key. Drops any forward entries, like a browser.
-    func visit(_ controller: TerminalController) {
-        if navigating === controller {
+    func visit(_ tab: any TabHistoryTab) {
+        guard !stopped else { return }
+        if navigating === tab {
             navigating = nil
             return
         }
         navigating = nil
 
         prune()
-        if index >= 0, entries[index].controller === controller { return }
+        if index >= 0, entries[index].tab === tab { return }
 
         entries.removeSubrange((index + 1)...)
-        entries.append(Entry(controller: controller))
+        entries.append(Entry(tab: tab))
         if entries.count > Self.limit {
             entries.removeFirst(entries.count - Self.limit)
         }
         index = entries.count - 1
+        save()
     }
 
     func back() { move(by: -1) }
     func forward() { move(by: 1) }
 
     private func move(by delta: Int) {
+        guard !stopped else { return }
         prune()
         var i = index + delta
         while entries.indices.contains(i) {
-            if let controller = entries[i].controller, let window = controller.window {
+            if let tab = entries[i].tab, tab.tabHistoryCanFocus {
                 index = i
-                navigating = controller
-                window.makeKeyAndOrderFront(nil)
+                save()
+                navigating = tab
+                tab.tabHistoryFocus()
                 return
             }
             i += delta
@@ -55,16 +149,80 @@ final class TabHistory {
     }
 
     /// Removes closed tabs, keeping `index` on the same entry (or the nearest earlier one).
+    /// Neighbors left showing the same tab merge, so a step always changes tabs.
     private func prune() {
-        let open = Set(TerminalController.all.map(ObjectIdentifier.init))
+        let open = Set(liveTabs().map { ObjectIdentifier($0) })
+        (entries, index) = Self.compact(entries.map { $0.tab }, index: index) {
+            $0.map { open.contains(ObjectIdentifier($0)) } ?? false
+        }
+    }
+
+    /// Keeps tabs passing `keep`, merging neighbors that are the same tab, and maps `index`
+    /// to its entry or the nearest earlier survivor (else the first, or -1 when empty).
+    private static func compact(
+        _ tabs: [(any TabHistoryTab)?], index: Int, keep: ((any TabHistoryTab)?) -> Bool
+    ) -> ([Entry], Int) {
         var kept: [Entry] = []
         var newIndex = -1
-        for (i, entry) in entries.enumerated() {
-            guard let controller = entry.controller, open.contains(ObjectIdentifier(controller)) else { continue }
-            kept.append(entry)
+        for (i, tab) in tabs.enumerated() {
+            guard let tab, keep(tab) else { continue }
+            if kept.last?.tab !== tab { kept.append(Entry(tab: tab)) }
             if i <= index { newIndex = kept.count - 1 }
         }
+        if newIndex < 0, !kept.isEmpty, index >= 0 { newIndex = 0 }
+        return (kept, newIndex)
+    }
+
+    // MARK: Persistence
+
+    private func save() {
+        guard saving, let storageURL else { return }
+        let saved = Saved(index: index, entries: entries.map {
+            Saved.Entry(surfaces: $0.tab?.tabHistorySurfaceIDs ?? [])
+        })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(saved), data != lastWritten else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: storageURL, options: .atomic)
+            lastWritten = data
+        } catch {
+            Self.logger.error("tab history save failed: \(error, privacy: .public)")
+        }
+    }
+
+    /// Replaces the history with the saved one, matched to live tabs by surface UUID.
+    private func restore() {
+        guard let storageURL, FileManager.default.fileExists(atPath: storageURL.path) else { return }
+        let saved: Saved
+        do {
+            saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: storageURL))
+        } catch {
+            Self.logger.error("tab history unreadable; starting empty: \(error, privacy: .public)")
+            return
+        }
+        guard saved.version == 1 else {
+            Self.logger.error("tab history version \(saved.version, privacy: .public) unsupported; starting empty")
+            return
+        }
+
+        var live: [String: any TabHistoryTab] = [:]
+        for tab in liveTabs() {
+            for id in tab.tabHistorySurfaceIDs where live[id] == nil { live[id] = tab }
+        }
+        let tabs = saved.entries.map { $0.surfaces.lazy.compactMap { live[$0] }.first }
+        let clamped = min(saved.index, saved.entries.count - 1)
+        var (kept, newIndex) = Self.compact(tabs, index: clamped) { $0 != nil }
+        if kept.count > Self.limit {
+            let drop = kept.count - Self.limit
+            kept.removeFirst(drop)
+            newIndex = max(newIndex - drop, 0)
+        }
         entries = kept
-        index = newIndex
+        index = kept.isEmpty ? -1 : newIndex
+        Self.logger.notice(
+            "restored \(kept.count, privacy: .public) of \(saved.entries.count, privacy: .public) history entries")
     }
 }

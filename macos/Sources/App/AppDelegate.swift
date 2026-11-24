@@ -253,7 +253,11 @@ class AppDelegate: NSObject,
         NSApp.servicesMenu = menuServices
 
         // AppKit has restored windows by now; recreate any tabs it dropped, then keep saving.
-        MainActor.assumeIsolated { WindowSnapshot.shared.start(ghostty) }
+        // Then match the saved tab history to those tabs, before we start recording visits.
+        MainActor.assumeIsolated {
+            WindowSnapshot.shared.start(ghostty)
+            TabHistory.shared.start(ghostty)
+        }
 
         // Setup a local event monitor for app-level keyboard shortcuts. See
         // localEventHandler for more info why.
@@ -408,7 +412,10 @@ class AppDelegate: NSObject,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated { WindowSnapshot.shared.willQuit() }
+        MainActor.assumeIsolated {
+            WindowSnapshot.shared.willQuit()
+            TabHistory.shared.willQuit()
+        }
         let windows = NSApplication.shared.windows
         if windows.isEmpty { return .terminateNow }
 
@@ -443,7 +450,10 @@ class AppDelegate: NSObject,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { WindowSnapshot.shared.stop() }
+        MainActor.assumeIsolated {
+            WindowSnapshot.shared.stop()
+            TabHistory.shared.stop()
+        }
 
         // We have no notifications we want to persist after death,
         // so remove them all now. In the future we may want to be
