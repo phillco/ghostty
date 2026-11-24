@@ -269,15 +269,6 @@ struct VerticalTabsGroupsTests {
         #expect(holdsInvariants(pinned) && holdsInvariants(open))
     }
 
-    @Test func tabsMadeLooseInOpenAreTheOnesDropped() throws {
-        let dropped = try #require(arrangement.movingTab(id(3), intoSection: false))
-        #expect(VerticalTabs.newlyLoose(from: arrangement, to: dropped) == [id(3)])
-        let unpinned = try #require(arrangement.movingTab(id(0), to: id(6), zone: .after))
-        #expect(VerticalTabs.newlyLoose(from: arrangement, to: unpinned) == [id(0)])
-        let reordered = try #require(arrangement.movingTab(id(2), to: id(6), zone: .after))
-        #expect(VerticalTabs.newlyLoose(from: arrangement, to: reordered).isEmpty)
-    }
-
     @Test func aGroupDroppedOnAnEmptyPinnedSectionPinsIt() throws {
         let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4]), groupOf: [id(3): g1, id(4): g1])
         let result = try #require(a.settingGroup(g1, pinned: true))
@@ -382,13 +373,6 @@ struct VerticalTabsGroupsTests {
         #expect(back.normalized().groupOf[id(5)] == nil)
     }
 
-    @Test func addingARecentsTabToAGroupDoesntMoveTheGroup() throws {
-        // Native [X, A, B, R]: R sits in Recents; A–B is g1. Add R to g1.
-        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4, 5]), groupOf: [id(3): g1, id(4): g1])
-        let added = try #require(a.movingTab(id(5), to: id(4), zone: .after))
-        #expect(added.keepingSlots(of: [id(5)], from: a).unpinned == ids([2, 3, 4, 5]))
-    }
-
     @Test func refreshingTwiceIsStable() {
         let once = arrangement.normalized()
         #expect(once == arrangement)
@@ -402,20 +386,6 @@ struct VerticalTabsGroupsTests {
         #expect(result.unpinned == ids([2, 4, 5, 3, 6]))
         #expect(result.groupOf[id(3)] == nil)
         #expect(holdsInvariants(result))
-    }
-
-    @Test func recentsKeepTheirSlotsWhenOpenReorders() throws {
-        // Native [2, R5, 6]; 5 sits in Recents, so Open shows [2, 6].
-        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 5, 6]))
-        let moved = try #require(a.movingTab(id(2), to: id(6), zone: .after))
-        #expect(moved.unpinned == ids([5, 6, 2]))
-        #expect(moved.keepingSlots(of: [id(5)], from: a).unpinned == ids([6, 5, 2]))
-        // Pinning a tab frees its slot; the rest close up around Recents.
-        let pinned = try #require(a.togglingPin(id(2)))
-        #expect(pinned.keepingSlots(of: [id(5)], from: a).unpinned == ids([6, 5]))
-        // A group that would straddle a Recents slot still ends up contiguous.
-        let grouped = try #require(a.movingTab(id(2), to: id(6), zone: .makeGroup))
-        #expect(holdsInvariants(grouped.keepingSlots(of: [id(5)], from: a)))
     }
 
     @Test func ungroupingLeavesTabsInPlace() {
@@ -613,17 +583,6 @@ struct VerticalTabsGroupsTests {
         #expect(VerticalTabs.nearestVisible(to: id(3), in: rows, hidden: Set(ids([2, 3])))?.id == id(4))
         #expect(VerticalTabs.nearestVisible(to: id(0), in: rows, hidden: Set(ids([0, 1])))?.id == id(2))
         #expect(VerticalTabs.nearestVisible(to: id(0), in: rows, hidden: Set(ids([0, 1, 2, 3, 4, 5]))) == nil)
-    }
-
-    @Test func groupedTabsStayOutOfRecents() {
-        let tabs = (0...3).map { index in
-            VerticalTabs.Tab(
-                id: id(index), surfaceIDs: ["s\(index)"], title: "\(index)",
-                lastLeft: Date(timeIntervalSince1970: Double(index)))
-        }
-        let sections = VerticalTabs.sections(tabs: tabs, pins: [], recentsLimit: 4, grouped: Set(ids([2, 3])))
-        #expect(sections.recents.map(\.id) == ids([1, 0]))
-        #expect(sections.open.map(\.id) == ids([2, 3]))
     }
 
     // MARK: New tab directory

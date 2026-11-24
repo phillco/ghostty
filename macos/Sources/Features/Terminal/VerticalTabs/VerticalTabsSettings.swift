@@ -37,7 +37,9 @@ final class VerticalTabsSettings: ObservableObject {
         var fontSize: CGFloat?
         /// nil: derived from the title size.
         var secondaryFontSize: CGFloat?
-        var recentsLimit = VerticalTabs.recentsLimit
+        /// History drawer rows before it scrolls; `0` hides it.
+        var recentsLimit = VerticalTabs.historyRowLimit
+        /// The ack dwell after previous/next; see `Agent.ackDwell`.
         var recentsDwell: TimeInterval = 1
         /// 0: no character limit (pills still stop at 40% of the sidebar).
         var pillMaxChars = 12
@@ -67,8 +69,9 @@ final class VerticalTabsSettings: ObservableObject {
         static let showIdleTime = "VerticalTabsShowIdleTime"
         static let showShortcuts = "VerticalTabsShowShortcuts"
         static let showIcons = "VerticalTabsShowIcons"
-        static let showRecents = "VerticalTabsShowRecents"
-        static let recentsCollapsed = "VerticalTabsRecentsCollapsed"
+        /// New keys, not the retired Recents section's: hiding Recents said nothing about History.
+        static let showHistory = "VerticalTabsShowHistory"
+        static let historyCollapsed = "VerticalTabsHistoryCollapsed"
         static let pins = "VerticalTabsPins"
         static let pinsSeen = "VerticalTabsPinsSeen"
         /// JSON `[VerticalTabs.Group]`.
@@ -214,13 +217,14 @@ final class VerticalTabsSettings: ObservableObject {
         didSet { save(showIcons, Key.showIcons) }
     }
 
-    /// The Recents section; when off its tabs stay in Open.
-    @Published var showRecents: Bool {
-        didSet { save(showRecents, Key.showRecents) }
+    /// The History drawer at the bottom of the sidebar.
+    @Published var showHistory: Bool {
+        didSet { save(showHistory, Key.showHistory) }
     }
 
-    @Published var recentsCollapsed: Bool {
-        didSet { save(recentsCollapsed, Key.recentsCollapsed) }
+    /// The History drawer folded down to its header bar.
+    @Published var historyCollapsed: Bool {
+        didSet { save(historyCollapsed, Key.historyCollapsed) }
     }
 
     @Published var pins: VerticalTabs.Pins {
@@ -260,8 +264,8 @@ final class VerticalTabsSettings: ObservableObject {
         showIdleTime = stored.showIdleTime
         showShortcuts = stored.showShortcuts
         showIcons = stored.showIcons
-        showRecents = stored.showRecents
-        recentsCollapsed = stored.recentsCollapsed
+        showHistory = stored.showHistory
+        historyCollapsed = stored.historyCollapsed
         pins = stored.pins
         pinsSeen = stored.pinsSeen
         groups = stored.groups
@@ -288,8 +292,8 @@ final class VerticalTabsSettings: ObservableObject {
         if showIdleTime != stored.showIdleTime { showIdleTime = stored.showIdleTime }
         if showShortcuts != stored.showShortcuts { showShortcuts = stored.showShortcuts }
         if showIcons != stored.showIcons { showIcons = stored.showIcons }
-        if showRecents != stored.showRecents { showRecents = stored.showRecents }
-        if recentsCollapsed != stored.recentsCollapsed { recentsCollapsed = stored.recentsCollapsed }
+        if showHistory != stored.showHistory { showHistory = stored.showHistory }
+        if historyCollapsed != stored.historyCollapsed { historyCollapsed = stored.historyCollapsed }
         if pins != stored.pins { pins = stored.pins }
         if groups != stored.groups { groups = stored.groups }
         pinsSeen = stored.pinsSeen
@@ -305,8 +309,8 @@ final class VerticalTabsSettings: ObservableObject {
         let showIdleTime: Bool
         let showShortcuts: Bool
         let showIcons: Bool
-        let showRecents: Bool
-        let recentsCollapsed: Bool
+        let showHistory: Bool
+        let historyCollapsed: Bool
         let pins: VerticalTabs.Pins
         let pinsSeen: [String: Double]
         let groups: [VerticalTabs.Group]
@@ -323,8 +327,8 @@ final class VerticalTabsSettings: ObservableObject {
             showIdleTime = defaults.object(forKey: Key.showIdleTime) as? Bool ?? true
             showShortcuts = defaults.object(forKey: Key.showShortcuts) as? Bool ?? true
             showIcons = defaults.object(forKey: Key.showIcons) as? Bool ?? true
-            showRecents = defaults.object(forKey: Key.showRecents) as? Bool ?? true
-            recentsCollapsed = defaults.bool(forKey: Key.recentsCollapsed)
+            showHistory = defaults.object(forKey: Key.showHistory) as? Bool ?? true
+            historyCollapsed = defaults.bool(forKey: Key.historyCollapsed)
             let seen = defaults.dictionary(forKey: Key.pinsSeen) as? [String: Double] ?? [:]
 
             // Drop pins whose tab has been gone for a long time (closed tabs never come back).

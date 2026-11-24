@@ -618,18 +618,6 @@ struct VerticalTabsAgentTests {
         #expect(Agent.ageText(summary: nil, fallback: fallback, now: now) == "2h")
     }
 
-    @Test func agentStatusNeverReordersRecents() {
-        final class Token {}
-        let tokens = [Token(), Token()]
-        let left = Date(timeIntervalSince1970: 100)
-        let older = VerticalTabs.Tab(id: ObjectIdentifier(tokens[0]), surfaceIDs: ["a"], title: "a",
-                                     lastLeft: left, agent: Agent.summary(of: [session("k", .awaiting)]))
-        let newer = VerticalTabs.Tab(id: ObjectIdentifier(tokens[1]), surfaceIDs: ["b"], title: "b",
-                                     lastLeft: left.addingTimeInterval(10))
-        let recents = VerticalTabs.sections(tabs: [older, newer], pins: []).recents.map(\.id)
-        #expect(recents == [newer.id, older.id])
-    }
-
     // MARK: Acknowledging replies
 
     private let dwell: TimeInterval = 3

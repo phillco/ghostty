@@ -160,8 +160,9 @@ extension Ghostty {
             Self.pointSize(double("vertical-tabs-secondary-font-size"), in: 7...28)
         }
 
+        /// The History drawer's visible rows; `0` hides it.
         var verticalTabsRecentsLimit: Int {
-            min(Int(uint("vertical-tabs-recents-limit") ?? 4), 20)
+            min(Int(uint("vertical-tabs-recents-limit") ?? UInt32(VerticalTabs.historyRowLimit)), 20)
         }
 
         var tabHistorySettleDelay: TimeInterval {

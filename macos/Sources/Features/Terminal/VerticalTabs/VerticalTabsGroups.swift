@@ -209,7 +209,7 @@ extension VerticalTabs {
     // MARK: Arrangement
 
     /// The order drags and group commands edit: Pinned (pin order), then
-    /// every other tab in tab group order (Open and Recents), and each
+    /// every other tab in tab group order (Open), and each
     /// tab's group. The native tab order is `pinned + unpinned`.
     struct Arrangement: Equatable {
         typealias ID = ObjectIdentifier
@@ -398,30 +398,6 @@ extension VerticalTabs {
             return result
         }
 
-        /// Puts the `fixed` unpinned tabs (Recents rows, which a drag in Open
-        /// can't see) back in the slots they held in `old`; the other
-        /// unpinned tabs fill the remaining slots in their new order.
-        func keepingSlots(of fixed: Set<ID>, from old: Arrangement) -> Arrangement {
-            // Only tabs still loose in Open hold their slot; one a command
-            // grouped or pinned goes where the command put it.
-            let fixed = fixed.filter { groupOf[$0] == nil && !isPinned($0) }
-            guard !fixed.isEmpty else { return self }
-            var moving = unpinned.filter { !fixed.contains($0) }.makeIterator()
-            var rebuilt: [ID] = []
-            for id in old.unpinned {
-                if fixed.contains(id) {
-                    if unpinned.contains(id) { rebuilt.append(id) }
-                } else if let next = moving.next() {
-                    rebuilt.append(next)
-                }
-            }
-            while let next = moving.next() { rebuilt.append(next) }
-            rebuilt += unpinned.filter { fixed.contains($0) && !rebuilt.contains($0) }
-            var result = self
-            result.unpinned = rebuilt
-            return result.normalized()
-        }
-
         /// Drops tab `id` on a section header: out of its group, to the end
         /// of Pinned or the start of Open.
         func movingTab(_ id: ID, intoSection pin: Bool) -> Arrangement? {
@@ -459,11 +435,6 @@ extension VerticalTabs {
             if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
             return result
         }
-    }
-
-    /// Tabs a command made loose Open tabs (they were grouped or pinned).
-    static func newlyLoose(from old: Arrangement, to new: Arrangement) -> Set<ObjectIdentifier> {
-        Set(new.unpinned.filter { new.groupOf[$0] == nil && (old.groupOf[$0] != nil || old.isPinned($0)) })
     }
 
     // MARK: Membership

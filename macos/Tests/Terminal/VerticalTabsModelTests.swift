@@ -5,10 +5,6 @@ import SwiftUI
 import Testing
 @testable import Ghostty
 
-// The walk fixture's native order [P1, P2, R3, O1, R1, O2, R4, R2, O3]: Pinned
-// [P1, P2], Recents [R1, R2, R3, R4] (newest first), Open [O1, O2, O3].
-private let (p1, p2, r3, o1, r1, o2, r4, r2, o3) = (0, 1, 2, 3, 4, 5, 6, 7, 8)
-
 struct VerticalTabsModelTests {
     /// Distinct objects give us stable `ObjectIdentifier`s for fake tabs.
     private final class Token {}
@@ -19,7 +15,6 @@ struct VerticalTabsModelTests {
         title: String = "",
         folder: String? = nil,
         selected: Bool = false,
-        left: TimeInterval? = nil,
         surfaces: [String]? = nil
     ) -> VerticalTabs.Tab {
         VerticalTabs.Tab(
@@ -27,8 +22,7 @@ struct VerticalTabsModelTests {
             surfaceIDs: surfaces ?? ["s\(index)"],
             title: title.isEmpty ? "tab \(index)" : title,
             folder: folder,
-            isSelected: selected,
-            lastLeft: left.map { Date(timeIntervalSince1970: $0) }
+            isSelected: selected
         )
     }
 
@@ -286,7 +280,9 @@ struct VerticalTabsModelTests {
             #expect(settings.showIdleTime)
             #expect(settings.showShortcuts)
             #expect(settings.showIcons)
-            #expect(settings.showRecents)
+            #expect(settings.showHistory)
+            #expect(!settings.historyCollapsed)
+            #expect(settings.config.recentsLimit == 6)
         }
     }
 
@@ -343,8 +339,13 @@ struct VerticalTabsModelTests {
         #expect(Ghostty.Config.recentsDwell(0) == 0)
         #expect(Ghostty.Config.recentsDwell(2.5) == 2.5)
         #expect(Ghostty.Config.recentsDwell(100) == 30)
+        #expect(Ghostty.Config.tabHistorySettleDelay(.nan) == 4)
+        #expect(Ghostty.Config.tabHistorySettleDelay(-1) == 4)
+        #expect(Ghostty.Config.tabHistorySettleDelay(0) == 0)
+        #expect(Ghostty.Config.tabHistorySettleDelay(2.5) == 2.5)
+        #expect(Ghostty.Config.tabHistorySettleDelay(600) == 60)
         #expect(VerticalTabsSettings.ConfigValues() == .init(
-            fontSize: nil, secondaryFontSize: nil, recentsLimit: 4, recentsDwell: 1, pillMaxChars: 12,
+            fontSize: nil, secondaryFontSize: nil, recentsLimit: 6, recentsDwell: 1, pillMaxChars: 12,
             activityIndicator: true))
         #expect(VerticalTabsSettings.pointLabel(14) == "14pt")
         #expect(VerticalTabsSettings.pointLabel(14.5) == "14.5pt")
@@ -466,7 +467,8 @@ struct VerticalTabsModelTests {
             settings.showIdleTime = false
             settings.showShortcuts = false
             settings.showIcons = false
-            settings.showRecents = false
+            settings.showHistory = false
+            settings.historyCollapsed = true
 
             let reloaded = VerticalTabsSettings(defaults: defaults)
             #expect(reloaded.textSize == .large)
@@ -475,7 +477,8 @@ struct VerticalTabsModelTests {
             #expect(!reloaded.showIdleTime)
             #expect(!reloaded.showShortcuts)
             #expect(!reloaded.showIcons)
-            #expect(!reloaded.showRecents)
+            #expect(!reloaded.showHistory)
+            #expect(reloaded.historyCollapsed)
         }
     }
 
@@ -497,8 +500,8 @@ struct VerticalTabsModelTests {
             defaults.set("two-line", forKey: "VerticalTabsRowStyleOverridesConfig")
             defaults.set("large", forKey: "VerticalTabsTextSize")
             defaults.set(false, forKey: "VerticalTabsShowFolders")
-            defaults.set(false, forKey: "VerticalTabsShowRecents")
-            defaults.set(true, forKey: "VerticalTabsRecentsCollapsed")
+            defaults.set(false, forKey: "VerticalTabsShowHistory")
+            defaults.set(true, forKey: "VerticalTabsHistoryCollapsed")
             defaults.set(["pin-a", "pin-b"], forKey: "VerticalTabsPins")
             settings.reloadFromDefaults()
             #expect(settings.enabled)
@@ -507,8 +510,8 @@ struct VerticalTabsModelTests {
             #expect(settings.textSize == .large)
             #expect(!settings.showFolders)
             #expect(settings.showIdleTime)
-            #expect(!settings.showRecents)
-            #expect(settings.recentsCollapsed)
+            #expect(!settings.showHistory)
+            #expect(settings.historyCollapsed)
             #expect(settings.pins.keys == ["pin-a", "pin-b"])
 
             // Reloading doesn't write back (or mark the new pins seen).
@@ -723,55 +726,41 @@ struct VerticalTabsModelTests {
     // MARK: Sections
 
     @Test func sectionsNeverDuplicateTabs() {
-        let tabs = [
-            tab(0, left: 50),
-            tab(1, left: 90),
-            tab(2, selected: true, left: 100),
-            tab(3, left: 80),
-            tab(4),
-            tab(5, left: 70),
-            tab(6, left: 60),
-            tab(7, left: 10),
-        ]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s1", "s7"], recentsLimit: 3)
+        let tabs = (0..<8).map { tab($0, selected: $0 == 2) }
+        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s1", "s7"])
 
         #expect(ids(sections.pinned) == [id(1), id(7)])
-        // Most recently left first, skipping pinned; the selected tab keeps its place.
-        #expect(ids(sections.recents) == [id(2), id(3), id(5)])
-        #expect(ids(sections.open) == [id(0), id(4), id(6)])
+        #expect(ids(sections.open) == [0, 2, 3, 4, 5, 6].map(id))
 
-        let all = ids(sections.pinned + sections.recents + sections.open)
+        let all = ids(sections.pinned + sections.open)
         #expect(all.count == tabs.count)
         #expect(Set(all).count == tabs.count)
     }
 
-    @Test func collapsedRecentsKeepTabsInOpen() {
-        let tabs = [
-            tab(0, left: 10),
-            tab(1, selected: true, left: 20),
-            tab(2, left: 30),
-            tab(3),
-        ]
-        let collapsed = VerticalTabs.sections(tabs: tabs, pins: ["s3"], recentsLimit: 0)
-        #expect(collapsed.recents.isEmpty)
-        #expect(ids(collapsed.open) == [id(0), id(1), id(2)])
-        #expect(ids(collapsed.numbered) == [id(3), id(0), id(1), id(2)])
-        // The collapsed header stays available because there are recent tabs.
-        #expect(VerticalTabs.hasRecentCandidates(tabs: tabs, pins: ["s3"]))
-        #expect(!VerticalTabs.hasRecentCandidates(tabs: [tab(0, selected: true)], pins: []))
+    @Test func selectingNeverMovesATab() {
+        // Open keeps tab group order whichever tab is (or was) selected:
+        // nothing leaves Open for a Recents section any more.
+        let order = (0..<6).map(id)
+        for selected in 0..<6 {
+            let tabs = (0..<6).map { tab($0, selected: $0 == selected) }
+            let sections = VerticalTabs.sections(tabs: tabs, pins: ["s5"])
+            #expect(ids(sections.pinned) == [id(5)])
+            #expect(ids(sections.open) == Array(order.prefix(5)))
+            #expect(ids(sections.visual) == ids(sections.numbered))
+        }
     }
 
     @Test func previousAndNextFollowSidebarOrder() {
-        // Pinned [3], Recents [1, 2], Open [0, 4]; tab 2 (a Recent) is selected.
-        let tabs = [tab(0), tab(1, left: 30), tab(2, selected: true, left: 20), tab(3), tab(4)]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s3"], recentsLimit: 3, keepInRecents: [id(2)])
-        #expect(ids(sections.visual) == [id(3), id(1), id(2), id(0), id(4)])
-        #expect(sections.tab(for: .next)?.id == id(0))
+        // Pinned [3], Open [0, 1, 2, 4]; tab 2 is selected.
+        let tabs = [tab(0), tab(1), tab(2, selected: true), tab(3), tab(4)]
+        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s3"])
+        #expect(ids(sections.visual) == [id(3), id(0), id(1), id(2), id(4)])
+        #expect(sections.tab(for: .next)?.id == id(4))
         #expect(sections.tab(for: .previous)?.id == id(1))
 
         func step(_ selected: Int, _ shortcut: VerticalTabs.Shortcut) -> ObjectIdentifier? {
             var copy = sections
-            for keyPath in [\VerticalTabs.Sections.pinned, \.recents, \.open] {
+            for keyPath in [\VerticalTabs.Sections.pinned, \.open] {
                 copy[keyPath: keyPath] = copy[keyPath: keyPath].map { tab in
                     var tab = tab
                     tab.isSelected = tab.id == id(selected)
@@ -780,239 +769,16 @@ struct VerticalTabsModelTests {
             }
             return copy.tab(for: shortcut)?.id
         }
-        // Pinned → Recents and Recents → Open, both ways, wrapping at the ends.
-        #expect(step(3, .next) == id(1))
-        #expect(step(1, .previous) == id(3))
+        // Pinned → Open, both ways, wrapping at the ends.
+        #expect(step(3, .next) == id(0))
+        #expect(step(0, .previous) == id(3))
         #expect(step(4, .next) == id(3))
         #expect(step(3, .previous) == id(4))
         // Nothing selected: the first row.
         #expect(step(11, .next) == id(3))
-        // Numbers still skip Recents.
         #expect(sections.tab(for: .number(2))?.id == id(0))
         #expect(sections.tab(for: .last)?.id == id(4))
-    }
-
-    @Test func previousAndNextWithRecentsCollapsedOrHidden() {
-        // Collapsed and hidden Recents both build sections with no Recents rows.
-        let tabs = [tab(0, left: 10), tab(1, selected: true, left: 20), tab(2, left: 30), tab(3)]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s3"], recentsLimit: 0)
-        #expect(sections.recents.isEmpty)
-        #expect(ids(sections.visual) == ids(sections.numbered))
-        #expect(ids(sections.visual) == [id(3), id(0), id(1), id(2)])
-        #expect(sections.tab(for: .next)?.id == id(2))
-        #expect(sections.tab(for: .previous)?.id == id(0))
         #expect(VerticalTabs.Sections().tab(for: .next) == nil)
-    }
-
-    @Test func selectingStaysInSection() {
-        // Tab 1 was selected from Recents, tab 2 from Open (never left).
-        let fromRecents = [tab(0, left: 30), tab(1, selected: true, left: 20), tab(2)]
-        let a = VerticalTabs.sections(tabs: fromRecents, pins: [])
-        #expect(ids(a.recents) == [id(0), id(1)])
-        #expect(ids(a.open) == [id(2)])
-
-        let fromOpen = [tab(0, left: 30), tab(1, left: 20), tab(2, selected: true)]
-        let b = VerticalTabs.sections(tabs: fromOpen, pins: [])
-        #expect(ids(b.recents) == [id(0), id(1)])
-        #expect(ids(b.open) == [id(2)])
-    }
-
-    @Test func oldestRecentSelectedFromOpenStaysInRecents() {
-        // Recents 1–4 full; Open tab 0 is selected, then the 4th Recent is clicked,
-        // which stamps tab 0 as just left.
-        let tabs = [
-            tab(0, left: 100),
-            tab(1, left: 40), tab(2, left: 30), tab(3, left: 20),
-            tab(4, selected: true, left: 10),
-            tab(5),
-        ]
-        let without = VerticalTabs.sections(tabs: tabs, pins: [])
-        #expect(ids(without.recents) == [id(0), id(1), id(2), id(3)])
-
-        let kept = VerticalTabs.sections(tabs: tabs, pins: [], keepInRecents: [id(4)])
-        #expect(ids(kept.recents) == [id(0), id(1), id(2), id(4)])
-        #expect(ids(kept.open) == [id(3), id(5)])
-        // Already within the limit: no change; ineligible (never left): ignored.
-        #expect(VerticalTabs.sections(tabs: tabs, pins: [], keepInRecents: [id(1)]) == without)
-        #expect(VerticalTabs.sections(tabs: tabs, pins: [], keepInRecents: [id(5)]) == without)
-        #expect(VerticalTabs.sections(tabs: tabs, pins: [], recentsLimit: 0, keepInRecents: [id(4)]).recents.isEmpty)
-    }
-
-    @Test func walkKeepsEveryRecentItPassedThrough() {
-        // Recents [0, 1, 2, 3] are full; 4 and 5 were Recents older than all of
-        // them, kept because a quick walk selected them from Recents.
-        let tabs = [
-            tab(0, left: 100), tab(1, left: 90), tab(2, left: 80), tab(3, left: 70),
-            tab(4, left: 20), tab(5, selected: true, left: 10), tab(6),
-        ]
-        let walk = VerticalTabs.sections(tabs: tabs, pins: [], keepInRecents: [id(4), id(5)])
-        // The oldest others yield; Recents stays in recency order.
-        #expect(ids(walk.recents) == [id(0), id(1), id(4), id(5)])
-        #expect(ids(walk.open) == [id(2), id(3), id(6)])
-        // Without the walk's earlier tab, it drops back to Open: the bounce this prevents.
-        let single = VerticalTabs.sections(tabs: tabs, pins: [], keepInRecents: [id(5)])
-        #expect(ids(single.recents) == [id(0), id(1), id(2), id(5)])
-    }
-
-    // MARK: Walking Recents
-
-    /// Mirrors `VerticalTabsManager.windowDidBecomeMain` and `settleWalk` on a
-    /// fake group, so successive switches (not one snapshot) can be checked.
-    private struct Group {
-        let ids: [ObjectIdentifier]
-        let dwell: TimeInterval = 1
-        var now = Date(timeIntervalSince1970: 1000)
-        var lastLeft: [Int: Date]
-        var lastEntered: [Int: Date] = [:]
-        var selected: Int
-        var kept: Set<ObjectIdentifier> = []
-        var settleGeneration = 0
-        var pendingSettle: (tab: Int, entered: Date, generation: Int)?
-
-        init(ids: [ObjectIdentifier], selected: Int) {
-            self.ids = ids
-            self.selected = selected
-            let at = { Date(timeIntervalSince1970: $0) }
-            lastLeft = [r1: at(400), r2: at(300), r3: at(200), r4: at(100)]
-            // No `lastEntered` for the start tab: it has dwelled.
-            if sections.recents.contains(where: { $0.id == ids[selected] }) { kept = [ids[selected]] }
-        }
-
-        var sections: VerticalTabs.Sections {
-            let tabs = ids.indices.map { index in
-                VerticalTabs.Tab(
-                    id: ids[index], surfaceIDs: ["s\(index)"], title: "\(index)",
-                    isSelected: index == selected, lastLeft: lastLeft[index])
-            }
-            return VerticalTabs.sections(tabs: tabs, pins: ["s0", "s1"], keepInRecents: kept)
-        }
-
-        mutating func wait(_ seconds: TimeInterval) {
-            now += seconds
-            guard let pending = pendingSettle, now.timeIntervalSince(pending.entered) >= dwell else { return }
-            pendingSettle = nil
-            guard pending.tab == selected, pending.generation == settleGeneration,
-                  lastEntered[selected] == pending.entered else { return }
-            kept = kept.contains(ids[selected]) ? [ids[selected]] : []
-        }
-
-        mutating func select(_ index: Int, directional: Bool) {
-            let dwelled = lastEntered[selected].map { now.timeIntervalSince($0) >= dwell } ?? true
-            let leaving: VerticalTabs.Leaving = index == selected ? .same : .tab(dwelled: dwelled)
-            let update = VerticalTabs.recentsUpdate(
-                selecting: ids[index], leaving: leaving, directional: directional,
-                sections: sections, kept: kept)
-            if update.stampLeft { lastLeft[selected] = now }
-            if leaving != .same { lastEntered[index] = now }
-            selected = index
-            kept = update.kept
-            if directional { settleGeneration += 1 }
-            if update.settle { pendingSettle = (index, now, settleGeneration) }
-        }
-
-        /// One `previous_tab`/`next_tab`; returns the tab it selected.
-        mutating func step(_ shortcut: VerticalTabs.Shortcut, directional: Bool = true) -> Int {
-            let target = ids.firstIndex(of: sections.tab(for: shortcut)!.id)!
-            select(target, directional: directional)
-            return target
-        }
-
-        /// `count` steps `pause` apart.
-        mutating func walk(_ shortcut: VerticalTabs.Shortcut, _ count: Int, pause: TimeInterval,
-                           directional: Bool = true) -> [Int] {
-            (0..<count).map { _ in
-                wait(pause)
-                return step(shortcut, directional: directional)
-            }
-        }
-    }
-
-    private func group(selected: Int) -> Group { Group(ids: (0..<9).map(id), selected: selected) }
-
-    @Test(arguments: [0.2, 1.2])
-    func previousWalkFromFirstOpenVisitsEveryRow(pause: TimeInterval) {
-        var g = group(selected: o1)
-        let before = g.sections
-        #expect(ids(before.visual) == [p1, p2, r1, r2, r3, r4, o1, o2, o3].map(id))
-        let walk = g.walk(.previous, 9, pause: pause)
-        // No skipped R3, no early return to O1; a full lap ends where it began.
-        #expect(walk == [r4, r3, r2, r1, p2, p1, o3, o2, o1])
-        g.wait(pause)
-        #expect(ids(g.sections.visual) == ids(before.visual))
-    }
-
-    @Test(arguments: [0.2, 1.2])
-    func previousWalkFromMiddleRecentLeavesRecents(pause: TimeInterval) {
-        var g = group(selected: r2)
-        let walk = g.walk(.previous, 9, pause: pause)
-        // No R1 ↔ R2 bounce.
-        #expect(walk == [r1, p2, p1, o3, o2, o1, r4, r3, r2])
-    }
-
-    @Test(arguments: [0.2, 1.2])
-    func nextWalkVisitsEveryRow(pause: TimeInterval) {
-        var g = group(selected: o1)
-        #expect(g.walk(.next, 9, pause: pause) == [o2, o3, p1, p2, r1, r2, r3, r4, o1])
-        var h = group(selected: r2)
-        #expect(h.walk(.next, 9, pause: pause) == [r3, r4, o1, o2, o3, p1, p2, r1, r2])
-    }
-
-    @Test func walkWithoutDirectionalMarkingSkipsRows() {
-        // What the walk did before it was marked directional: O1 promotes and R3 drops out.
-        var g = group(selected: o1)
-        #expect(g.walk(.previous, 3, pause: 1.2, directional: false) == [r4, r2, r1])
-    }
-
-    @Test func slowWalkAfterQuickClicksHoldsRows() {
-        // Quick clicks O1 → R4 → R3 keep both and leave a settle pending.
-        var g = group(selected: o1)
-        g.lastEntered[o1] = g.now
-        g.select(r4, directional: false)
-        g.wait(0.2)
-        g.select(r3, directional: false)
-        #expect(g.pendingSettle != nil)
-        #expect(g.kept == [id(r4), id(r3)])
-        let rows = ids(g.sections.visual)
-        // Walking on within the dwell, then slowly: nothing settles or reorders.
-        g.wait(0.2)
-        #expect(g.step(.previous) == r2)
-        #expect(g.walk(.previous, 8, pause: 1.5) == [r1, p2, p1, o3, o2, o1, r4, r3])
-        g.wait(2)
-        #expect(g.kept == [id(r4), id(r3)])
-        #expect(ids(g.sections.visual) == rows)
-    }
-
-    @Test func sameWindowBecomingMainKeepsKeptRecents() {
-        var g = group(selected: o1)
-        g.kept = [id(r3), id(r4)]
-        let entered = g.lastEntered[o1]
-        g.select(o1, directional: false)
-        #expect(g.kept == [id(r3), id(r4)])
-        #expect(g.lastEntered[o1] == entered)
-        #expect(g.lastLeft[o1] == nil)
-    }
-
-    @Test func clickAfterDwellStillPromotes() {
-        var g = group(selected: o1)
-        g.wait(1.2)
-        g.select(o2, directional: false)
-        // O1 becomes the newest Recent; the oldest, R4, returns to Open.
-        #expect(ids(g.sections.recents) == [o1, r1, r2, r3].map(id))
-        #expect(ids(g.sections.open) == [o2, r4, o3].map(id))
-
-        // A tab reached by a walk and used, then left by a click, is promoted too.
-        var h = group(selected: o1)
-        _ = h.walk(.previous, 2, pause: 0.2)
-        #expect(h.selected == r3)
-        h.wait(1.2)
-        h.select(o2, directional: false)
-        #expect(ids(h.sections.recents).first == id(r3))
-        // A quick click promotes nothing.
-        var q = group(selected: o1)
-        _ = q.step(.previous)
-        q.wait(0.2)
-        q.select(o3, directional: false)
-        #expect(ids(q.sections.recents) == [r1, r2, r3, r4].map(id))
     }
 
     @Test func pinnedFollowPinOrderNotTabOrder() {
@@ -1021,28 +787,68 @@ struct VerticalTabsModelTests {
         #expect(ids(sections.pinned) == [id(2), id(0)])
     }
 
-    @Test func shortcutsSkipRecents() {
-        let tabs = [
-            tab(0),
-            tab(1, left: 10),
-            tab(2, selected: true),
-            tab(3),
-            tab(4),
-        ]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s4"], recentsLimit: 3)
-        #expect(ids(sections.recents) == [id(1)])
+    @Test func shortcutsNumberPinnedThenOpen() {
+        let tabs = [tab(0), tab(1), tab(2, selected: true), tab(3), tab(4)]
+        let sections = VerticalTabs.sections(tabs: tabs, pins: ["s4"])
 
         #expect(sections.tab(for: .number(1))?.id == id(4))
         #expect(sections.tab(for: .number(2))?.id == id(0))
-        #expect(sections.tab(for: .number(3))?.id == id(2))
-        #expect(sections.tab(for: .number(4))?.id == id(3))
+        #expect(sections.tab(for: .number(4))?.id == id(2))
+        #expect(sections.tab(for: .number(5))?.id == id(3))
         // Past the end selects the last numbered tab.
         #expect(sections.tab(for: .number(9))?.id == id(3))
         #expect(sections.tab(for: .number(0)) == nil)
 
         #expect(sections.shortcutNumber(for: id(4)) == 1)
-        #expect(sections.shortcutNumber(for: id(1)) == nil)
-        #expect(sections.shortcutNumber(for: id(3)) == 4)
+        #expect(sections.shortcutNumber(for: id(1)) == 3)
+        #expect(sections.shortcutNumber(for: id(3)) == 5)
+    }
+
+    // MARK: History drawer
+
+    private func entry(_ index: Int, color: VerticalTabs.GroupColor? = nil, other: Bool = false)
+        -> VerticalTabs.HistoryEntry {
+        .init(id: id(index), title: "tab \(index)", groupColor: color, inOtherWindow: other)
+    }
+
+    @Test func historyRowsAreNewestFirstWithRoles() {
+        // TabHistory [0, 1, 2, 3, 4] (oldest first), current 2.
+        let state = VerticalTabs.HistoryState(
+            entries: (0..<5).map { entry($0) }, current: 2, canGoBack: true, canGoForward: true)
+        #expect(state.rows.map(\.id) == [4, 3, 2, 1, 0].map(id))
+        #expect(state.rows.map(\.entryIndex) == [4, 3, 2, 1, 0])
+        #expect(state.rows.map(\.role) == [.forward, .forward, .current, .back, .back])
+        #expect(state.currentID == id(2))
+        #expect(state.position! == (3, 5))
+    }
+
+    @Test func historyRowsSkipClosedTabsButKeepEntryIndices() {
+        let state = VerticalTabs.HistoryState(
+            entries: [entry(0, color: .teal), nil, entry(2, other: true)], current: 2,
+            canGoBack: true, canGoForward: false)
+        #expect(state.rows.map(\.entryIndex) == [2, 0])
+        #expect(state.rows.map(\.role) == [.current, .back])
+        #expect(state.rows.last?.entry.groupColor == .teal)
+        #expect(state.rows.first?.entry.inOtherWindow == true)
+        #expect(state.position! == (2, 2))
+    }
+
+    @Test func emptyHistoryHasNoPosition() {
+        let state = VerticalTabs.HistoryState(entries: [], current: -1, canGoBack: false, canGoForward: false)
+        #expect(state.rows.isEmpty)
+        #expect(state.position == nil)
+        #expect(state.currentID == nil)
+        #expect(state == VerticalTabs.HistoryState())
+    }
+
+    @Test func historyDrawerMetricsStaySmall() {
+        for size: CGFloat in [12, 13, 14, 16, 20, 32] {
+            let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: size)
+            #expect((10...11).contains(m.fontSize))
+            #expect(m.fontSize < size)
+            #expect((18...20).contains(m.rowHeight))
+            #expect((23...26).contains(m.headerHeight))
+        }
     }
 
     @Test func shortcutsMatchGhosttyDefaultsWithCmd9AsLastTab() {

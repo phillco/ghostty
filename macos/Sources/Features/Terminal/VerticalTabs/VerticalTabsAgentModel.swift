@@ -748,7 +748,7 @@ extension VerticalTabs.Agent {
     static func ackToken(key: String, replyId: String) -> String { key + "\u{0}" + replyId }
 
     /// How long a split must stay focused before its reply is acknowledged:
-    /// the Recents dwell only when previous/next stepping landed on its tab,
+    /// the dwell (`vertical-tabs-recents-dwell`) only when previous/next stepping landed on its tab,
     /// so a walk past tabs keeps their bars; any other arrival (a sidebar
     /// click, Cmd+1…9) acks at once.
     static func ackDwell(enteredDirectionally: Bool, recentsDwell: TimeInterval) -> TimeInterval {

@@ -164,6 +164,10 @@ test "c_get: tab history settle delay" {
     try testing.expect(get(&c, .@"tab-history-settle-delay", &delay));
     try testing.expectEqual(@as(f64, 4.0), delay);
 
+    var limit: c_uint = undefined;
+    try testing.expect(get(&c, .@"vertical-tabs-recents-limit", &limit));
+    try testing.expectEqual(@as(c_uint, 6), limit);
+
     c.@"tab-history-settle-delay" = 0.5;
     try testing.expect(get(&c, .@"tab-history-settle-delay", &delay));
     try testing.expectEqual(@as(f64, 0.5), delay);

@@ -50,11 +50,10 @@ struct VerticalTabGroupInfo: Identifiable, Equatable {
 /// What the sidebar view renders and the actions it can take.
 final class VerticalTabsStore: ObservableObject {
     @Published var pinned: [VerticalTabRow] = []
-    @Published var recents: [VerticalTabRow] = []
     @Published var open: [VerticalTabRow] = []
     @Published var filter: String = ""
-    /// Show the Recents header (possibly collapsed) even when it has no rows.
-    @Published var hasRecents: Bool = false
+    /// The History drawer: `TabHistory` as this sidebar shows it.
+    @Published var history = VerticalTabs.HistoryState()
     @Published var renamingID: ObjectIdentifier?
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
@@ -137,7 +136,7 @@ final class VerticalTabsStore: ObservableObject {
         return ids.compactMap { all[$0] }
     }
 
-    var allRows: [VerticalTabRow] { pinned + recents + open }
+    var allRows: [VerticalTabRow] { pinned + open }
 
     /// A group's rows in order.
     func rows(in group: UUID) -> [VerticalTabRow] {
@@ -153,9 +152,8 @@ final class VerticalTabsStore: ObservableObject {
                 return row
             }
         }
-        let (p, r, o) = (mark(pinned), mark(recents), mark(open))
+        let (p, o) = (mark(pinned), mark(open))
         if p != pinned { pinned = p }
-        if r != recents { recents = r }
         if o != open { open = o }
     }
 }
@@ -180,15 +178,9 @@ final class VerticalTabsGroupHost {
     private var windowsByID: [ObjectIdentifier: TerminalWindow] = [:]
     /// The tab selected last, so the next selection can stamp when it was left.
     weak var lastSelectedWindow: TerminalWindow?
-    /// The selected tab, when it was selected from Recents: it stays in Recents.
-    /// After quick clicks, every tab passed through from Recents, so Recents
-    /// holds still until the selection settles. Previous/next leave it alone.
-    var keptRecents: Set<ObjectIdentifier> = []
-    /// The tab a previous/next step is switching to; its selection leaves
-    /// Recents untouched. Cleared once any tab becomes main.
+    /// The tab a previous/next step is switching to: its reply acks only after
+    /// the dwell. Cleared once any tab becomes main.
     var directionalTarget: ObjectIdentifier?
-    /// Bumped by directional steps so pending walk-settle callbacks no-op.
-    var settleGeneration = 0
     /// A tab clicked in the sidebar that AppKit hasn't selected yet. Refreshes
     /// in between keep showing it selected, so the highlight never bounces back.
     private var pendingSelection: ObjectIdentifier?
@@ -338,7 +330,6 @@ final class VerticalTabsGroupHost {
                 platform: VerticalTabs.platform(platform.shown, provider: focusedProvider),
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
-                lastLeft: tracker.lastLeft,
                 lastActive: tracker.shownActive,
                 claimedPinKey: tracker.claimedPinKey,
                 agent: agent,
@@ -350,7 +341,7 @@ final class VerticalTabsGroupHost {
         updatePinKeys()
 
         let pins = manager.settings.pins.keys
-        let pinnedOrder = VerticalTabs.sections(tabs: tabs, pins: pins, recentsLimit: 0).pinned.map(\.id)
+        let pinnedOrder = VerticalTabs.sections(tabs: tabs, pins: pins).pinned.map(\.id)
         arrangement = syncGroups(pinned: pinnedOrder)
         if enforceOrder, !isReordering,
            arrangement.pinned != pinnedOrder || arrangement.native != tabs.map(\.id) {
@@ -360,19 +351,10 @@ final class VerticalTabsGroupHost {
             return
         }
         expandForNewSelection(selectedID)
-        // Collapsed or hidden Recents must not hide tabs: they stay in Open instead.
         let settings = manager.settings
-        let limit = settings.config.recentsLimit
-        let recentsOff = settings.recentsCollapsed || !settings.showRecents
-        let grouped = Set(arrangement.groupOf.keys)
-        sections = VerticalTabs.sections(
-            tabs: tabs, pins: pins, recentsLimit: recentsOff ? 0 : limit,
-            keepInRecents: keptRecents, grouped: grouped)
+        sections = VerticalTabs.sections(tabs: tabs, pins: pins)
         let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         sections.hidden = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
-        let hasRecents = settings.showRecents && limit > 0
-            && VerticalTabs.hasRecentCandidates(tabs: tabs, pins: pins, grouped: grouped)
-        if store.hasRecents != hasRecents { store.hasRecents = hasRecents }
         let now = Date()
         let icons = VerticalTabsProjectIconStore.shared
         var nextTick: TimeInterval?
@@ -408,10 +390,8 @@ final class VerticalTabsGroupHost {
             }
         }
         let pinnedRows = rows(sections.pinned, pinned: true)
-        let recentRows = rows(sections.recents, pinned: false)
         let openRows = rows(sections.open, pinned: false)
         if store.pinned != pinnedRows { store.pinned = pinnedRows }
-        if store.recents != recentRows { store.recents = recentRows }
         if store.open != openRows { store.open = openRows }
         var infos: [UUID: VerticalTabGroupInfo] = [:]
         for id in arrangement.groupIDs {
@@ -433,6 +413,8 @@ final class VerticalTabsGroupHost {
         if let renaming = store.renamingGroupID, infos[renaming] == nil { store.renamingGroupID = nil }
         nextAgentTick = nextTick
         if let nextTick { manager.scheduleAgentTick(after: nextTick) }
+        // Titles and groups shown in every sidebar's History drawer may have changed.
+        manager.scheduleHistoryRefresh()
 
         // Rows first: the sidebar's first frame in a newly selected tab is current.
         if pendingSelection == nil, let selected = selectedWindow as? TerminalWindow,
@@ -539,15 +521,7 @@ final class VerticalTabsGroupHost {
         _ arrangement: VerticalTabs.Arrangement?, renaming: Set<UUID> = [],
         prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
     ) {
-        guard var arrangement else { return }
-        // Recents rows hold their place in the tab order: a move in Open
-        // shouldn't reshuffle what Recents hides.
-        arrangement = arrangement.keepingSlots(of: Set(sections.recents.map(\.id)), from: self.arrangement)
-        // A tab put loose into Open (out of a group or Pinned) stays there,
-        // rather than jumping to Recents on when it was last left.
-        for id in VerticalTabs.newlyLoose(from: self.arrangement, to: arrangement) {
-            if let window = windowsByID[id] { manager.tracker(for: window).lastLeft = nil }
-        }
+        guard let arrangement else { return }
         applyPins(arrangement)
         saveGroups(arrangement, renaming: renaming, prepare: prepare)
         reorderTabGroup(to: arrangement.native)
@@ -699,6 +673,31 @@ final class VerticalTabsGroupHost {
     }
 
     // MARK: Actions
+
+    // MARK: History drawer
+
+    /// A History drawer row (its tab's window): like that many Back or Forward presses.
+    func jumpHistory(to window: ObjectIdentifier) {
+        // After the click, like `select`, so the sidebar isn't reparented mid-event.
+        // The entry is found then, by tab: a prune or promotion may have moved it.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let history = TabHistory.shared
+                guard let index = history.tabs.firstIndex(where: {
+                    ($0 as? TerminalController)?.window.map(ObjectIdentifier.init) == window
+                }) else { return }
+                history.jump(to: index)
+            }
+        }
+    }
+
+    func historyBack() {
+        DispatchQueue.main.async { MainActor.assumeIsolated { TabHistory.shared.back() } }
+    }
+
+    func historyForward() {
+        DispatchQueue.main.async { MainActor.assumeIsolated { TabHistory.shared.forward() } }
+    }
 
     func select(_ id: ObjectIdentifier) {
         guard let window = windowsByID[id] else { return }

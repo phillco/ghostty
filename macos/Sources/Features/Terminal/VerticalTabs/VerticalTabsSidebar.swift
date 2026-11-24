@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The vertical tab sidebar: filter, Pinned / Recents / Open sections, and a
-/// draggable divider on its trailing edge.
+/// The vertical tab sidebar: filter, Pinned / Open sections, the History
+/// drawer docked below them, and a draggable divider on its trailing edge.
 struct VerticalTabsSidebar: View {
     @ObservedObject var store: VerticalTabsStore
     @ObservedObject var settings: VerticalTabsSettings
@@ -15,6 +15,9 @@ struct VerticalTabsSidebar: View {
         VStack(spacing: 0) {
             header
             list
+            if settings.showHistory, settings.config.recentsLimit > 0 {
+                VerticalTabsHistoryDrawer(store: store, settings: settings)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The terminal-colored backdrop behind this view comes from WindowTracker.
@@ -72,7 +75,8 @@ struct VerticalTabsSidebar: View {
             Toggle("Idle Time", isOn: $settings.showIdleTime)
             Toggle("Shortcuts", isOn: $settings.showShortcuts)
             Toggle("Icons", isOn: $settings.showIcons)
-            Toggle("Recents", isOn: $settings.showRecents)
+            Toggle("History", isOn: $settings.showHistory)
+                .disabled(settings.config.recentsLimit == 0)
         } label: {
             Image(systemName: "slider.horizontal.3")
         }
@@ -101,7 +105,7 @@ struct VerticalTabsSidebar: View {
     }
 
     private var selectedID: ObjectIdentifier? {
-        (store.pinned + store.recents + store.open).first(where: \.isSelected)?.id
+        (store.pinned + store.open).first(where: \.isSelected)?.id
     }
 
     private var stack: some View {
@@ -113,13 +117,6 @@ struct VerticalTabsSidebar: View {
                     if !store.pinned.isEmpty {
                         dropHeader(pinned: true) { Text("Pinned") }
                         section(store.pinned)
-                    }
-
-                    if store.hasRecents {
-                        sectionHeader { recentsHeader }
-                        if !settings.recentsCollapsed {
-                            plainRows(store.recents)
-                        }
                     }
 
                     dropHeader(pinned: false) { Text("Open Tabs") }
@@ -178,20 +175,6 @@ struct VerticalTabsSidebar: View {
             .help("Drop to pin")
     }
 
-    private var recentsHeader: some View {
-        Button {
-            settings.recentsCollapsed.toggle()
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: settings.recentsCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: max(8, settings.secondaryFontSize - 3), weight: .bold))
-                Text("Recents")
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
     private var metrics: VerticalTabsMetrics {
         VerticalTabsMetrics(fontSize: settings.fontSize, secondarySize: settings.secondaryFontSize)
     }
@@ -209,7 +192,7 @@ struct VerticalTabsSidebar: View {
             activityIndicator: settings.config.activityIndicator)
     }
 
-    /// Rows that can't be dragged or dropped on: Recents and filter results.
+    /// Rows that can't be dragged or dropped on: filter results.
     private func plainRows(_ rows: [VerticalTabRow]) -> some View {
         ForEach(rows) { row in self.row(row).id(row.id) }
     }
@@ -244,7 +227,7 @@ struct VerticalTabsSidebar: View {
                 target: .row(row.id, group: row.groupID, first: first, last: last), store: store))
     }
 
-    /// `inCard`: drawn inside its group's card, not loose (as in Recents or a filter).
+    /// `inCard`: drawn inside its group's card, not loose (as in a filter).
     private func row(_ row: VerticalTabRow, inCard: Bool = false) -> some View {
         VerticalTabRowView(row: row, store: store, style: rowStyle, inCard: inCard)
             .contextMenu {

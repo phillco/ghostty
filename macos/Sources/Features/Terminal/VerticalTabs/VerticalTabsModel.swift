@@ -3,8 +3,8 @@ import Foundation
 /// Pure, AppKit-free logic behind the vertical tab sidebar. Everything here is
 /// unit tested; the AppKit glue lives in `VerticalTabsManager`.
 enum VerticalTabs {
-    /// The default number of rows in Recents (`vertical-tabs-recents-limit`).
-    static let recentsLimit = 4
+    /// The default number of History drawer rows (`vertical-tabs-recents-limit`).
+    static let historyRowLimit = 6
 
     /// Which agent produced a title, detected from its leading glyph.
     enum Platform: Equatable {
@@ -190,8 +190,6 @@ enum VerticalTabs {
         var platform: Platform = .terminal
         var bell: Bool = false
         var isSelected: Bool = false
-        /// When another tab in the group was last selected over this one.
-        var lastLeft: Date?
         /// Last title change or bell ring, else when the tab was last left; drives the idle age.
         var lastActive: Date?
         /// The pin key this tab matched last time, if any. A claimed key keeps
@@ -220,16 +218,15 @@ enum VerticalTabs {
 
     struct Sections: Equatable {
         var pinned: [Tab] = []
-        var recents: [Tab] = []
         var open: [Tab] = []
         /// Rows inside collapsed tab groups: previous/next tab skip them.
         var hidden: Set<ObjectIdentifier> = []
 
-        /// The rows `Cmd+1..9` address: Pinned then Open, skipping Recents.
+        /// The rows `Cmd+1..9` address: Pinned then Open.
         var numbered: [Tab] { pinned + open }
 
         /// Every row in sidebar order; previous/next tab step through it.
-        var visual: [Tab] { pinned + recents + open }
+        var visual: [Tab] { pinned + open }
 
         /// The shortcut label for a tab, following Ghostty's default bindings:
         /// `Cmd+1..8` are `goto_tab:1..8` and `Cmd+9` is `last_tab`. So the first
@@ -274,86 +271,18 @@ enum VerticalTabs {
         }
     }
 
-    /// Splits tabs into Pinned / Recents / Open so no tab appears twice.
-    ///
-    /// - Pinned follows `pins` order.
-    /// - Recents are the unpinned tabs most recently switched away from. Ranking
-    ///   by when a tab was left, not focused, keeps a tab selected from Recents
-    ///   in Recents and one selected from Open in Open.
-    /// - Open keeps tab group order for everything else.
-    /// - `keepInRecents`: tabs selected from Recents (after quick clicks,
-    ///   several) stay there even when tabs just left push them past
-    ///   `recentsLimit`; the oldest other Recents yield.
-    /// - `grouped` tabs stay in their group's card, never in Recents.
-    static func sections(
-        tabs: [Tab], pins: [String], recentsLimit: Int = recentsLimit, keepInRecents: Set<ObjectIdentifier> = [],
-        grouped: Set<ObjectIdentifier> = []
-    ) -> Sections {
+    /// Splits tabs into Pinned (in `pins` order) and Open (tab group order),
+    /// so no tab appears twice. Selecting a tab never moves it.
+    static func sections(tabs: [Tab], pins: [String]) -> Sections {
         var result = Sections()
         var used = Set<ObjectIdentifier>()
-
         for match in pinMatches(tabs: tabs, pins: pins) {
             guard let tab = tabs.first(where: { $0.id == match.tab }) else { continue }
             result.pinned.append(tab)
             used.insert(tab.id)
         }
-
-        if recentsLimit > 0 {
-            let eligible = tabs
-                .filter { !used.contains($0.id) && !grouped.contains($0.id) && $0.lastLeft != nil }
-                .sorted { $0.lastLeft! > $1.lastLeft! }
-            var recents = Array(eligible.prefix(recentsLimit))
-            // Past the limit means Recents is full and `kept` is older than all of it.
-            for kept in eligible where keepInRecents.contains(kept.id) && !recents.contains(where: { $0.id == kept.id }) {
-                guard let slot = recents.lastIndex(where: { !keepInRecents.contains($0.id) }) else { break }
-                recents[slot] = kept
-            }
-            result.recents = recents.sorted { $0.lastLeft! > $1.lastLeft! }
-            used.formUnion(result.recents.map(\.id))
-        }
-
         result.open = tabs.filter { !used.contains($0.id) }
         return result
-    }
-
-    /// What was selected in a group before a tab became main.
-    enum Leaving: Equatable {
-        /// Nothing tracked yet (new group, or the last tab moved to another group).
-        case nothing
-        /// The same tab again, e.g. returning to this group from another window.
-        case same
-        /// Another tab; `dwelled`: selected for at least the Recents dwell time
-        /// (or since before we tracked it).
-        case tab(dwelled: Bool)
-    }
-
-    /// How selecting a tab changes Recents.
-    struct RecentsUpdate: Equatable {
-        /// The tab left becomes the newest Recent.
-        var stampLeft = false
-        var kept: Set<ObjectIdentifier>
-        /// Settle `kept` once the new tab has been selected for the dwell time.
-        var settle = false
-    }
-
-    /// The Recents bookkeeping for selecting `id`, given `sections` before the switch.
-    ///
-    /// - Directional (`previous_tab`/`next_tab`) steps change nothing, so the rows
-    ///   being walked hold still however fast or slow the walk; a tab left this way
-    ///   isn't promoted.
-    /// - Leaving a tab that dwelled promotes it; the selection stays kept in
-    ///   Recents if it was picked from there.
-    /// - Leaving one sooner (a quick pass-through) promotes nothing and adds the
-    ///   selection to `kept` until it settles.
-    static func recentsUpdate(
-        selecting id: ObjectIdentifier, leaving: Leaving, directional: Bool,
-        sections: Sections, kept: Set<ObjectIdentifier>
-    ) -> RecentsUpdate {
-        if directional || leaving == .same { return .init(kept: kept) }
-        let selected: Set<ObjectIdentifier> = sections.recents.contains { $0.id == id } ? [id] : []
-        guard case .tab(let dwelled) = leaving else { return .init(kept: selected) }
-        if !dwelled { return .init(kept: kept.union(selected), settle: true) }
-        return .init(stampLeft: true, kept: selected)
     }
 
     /// Matches pin keys to tabs, in pin order. A tab that claimed a key wins over
@@ -373,17 +302,10 @@ enum VerticalTabs {
         return result
     }
 
-    /// Whether any tab could appear in Recents. With Recents collapsed, `sections`
-    /// is called with `recentsLimit: 0` so those tabs stay visible in Open, and
-    /// this keeps the collapsed header available for re-expanding.
-    static func hasRecentCandidates(tabs: [Tab], pins: [String], grouped: Set<ObjectIdentifier> = []) -> Bool {
-        !sections(tabs: tabs, pins: pins, recentsLimit: 1, grouped: grouped).recents.isEmpty
-    }
-
     /// The tab group order that matches the sidebar: Pinned first, then every
     /// other tab in its existing relative order.
     static func groupOrder(tabs: [Tab], pins: [String]) -> [ObjectIdentifier] {
-        let pinned = sections(tabs: tabs, pins: pins, recentsLimit: 0).pinned.map(\.id)
+        let pinned = sections(tabs: tabs, pins: pins).pinned.map(\.id)
         let pinnedSet = Set(pinned)
         return pinned + tabs.map(\.id).filter { !pinnedSet.contains($0) }
     }
@@ -488,7 +410,7 @@ enum VerticalTabs {
 
     /// Filtered rows in display order. Substring matches rank ahead of fuzzy ones.
     static func filtered(_ sections: Sections, filter: String) -> [Tab] {
-        let all = sections.pinned + sections.recents + sections.open
+        let all = sections.pinned + sections.open
         let trimmed = filter.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return all }
         let matching = all.filter { matches($0, filter: trimmed) }

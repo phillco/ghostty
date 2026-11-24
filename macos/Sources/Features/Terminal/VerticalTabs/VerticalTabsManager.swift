@@ -19,7 +19,8 @@ final class VerticalTabsManager: NSObject {
     private var observers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var ageTimer: Timer?
-    private var recentsCancellable: AnyCancellable?
+    private var historyCancellable: AnyCancellable?
+    private var historyRefreshScheduled = false
     private var groupsCancellable: AnyCancellable?
     private var started = false
     /// Set once the app is quitting: closing windows then mustn't dissolve groups.
@@ -71,7 +72,8 @@ final class VerticalTabsManager: NSObject {
 
     var isEnabled: Bool { settings.enabled }
 
-    /// How long a tab must stay selected before leaving it puts it in Recents.
+    /// How long a tab reached by previous/next must stay selected before its
+    /// reply acks, and before leaving it stamps its idle age.
     private var recentsDwell: TimeInterval { settings.config.recentsDwell }
 
     /// The leading inset a terminal container should use right now. Windows that
@@ -156,11 +158,11 @@ final class VerticalTabsManager: NSObject {
             self?.reloadPrefs()
         })
 
-        // Collapsing or hiding Recents moves its tabs back into Open (and renumbers them).
-        recentsCancellable = settings.$recentsCollapsed.combineLatest(settings.$showRecents)
-            .dropFirst()
-            .removeDuplicates { $0 == $1 }
-            .sink { [weak self] _ in DispatchQueue.main.async { self?.refreshAll() } }
+        // Every sidebar's History drawer follows `TabHistory`.
+        historyCancellable = MainActor.assumeIsolated {
+            TabHistory.shared.$revision.dropFirst()
+                .sink { [weak self] _ in self?.scheduleHistoryRefresh() }
+        }
 
         // A group renamed in one window renames it in every window's report.
         // `$groups` fires before the change lands, so read it after.
@@ -171,18 +173,8 @@ final class VerticalTabsManager: NSObject {
     }
 
     private func applyConfig(_ config: Ghostty.Config) {
-        let old = settings.config
+        // Fonts and the History drawer's height redraw through `settings`.
         settings.applyConfig(.init(config))
-        // Fonts redraw through `settings`; Recents' size changes the sections.
-        if settings.config.recentsLimit != old.recentsLimit { refreshAll() }
-        // A walk in progress settles on the new dwell, not the one it started with.
-        if settings.config.recentsDwell != old.recentsDwell {
-            for host in hosts.values {
-                guard let window = host.lastSelectedWindow,
-                      let entered = trackers[ObjectIdentifier(window)]?.lastEntered else { continue }
-                settleWalk(in: host, on: window, enteredAt: entered)
-            }
-        }
     }
 
     /// Posted (distributed) by tools that write our `VerticalTabs*` defaults.
@@ -246,7 +238,7 @@ final class VerticalTabsManager: NSObject {
     }
 
     /// Selects a goto_tab target in vertical mode: numbers address Pinned then
-    /// Open, skipping Recents; previous/next step through the sidebar's rows.
+    /// Open; previous/next step through the sidebar's rows.
     /// Returns false when vertical tabs don't handle it (native order applies).
     func select(_ shortcut: VerticalTabs.Shortcut, in tabGroup: NSWindowTabGroup) -> Bool {
         guard isEnabled else { return false }
@@ -301,33 +293,21 @@ final class VerticalTabsManager: NSObject {
         let directional = host.directionalTarget == id
         host.directionalTarget = nil
 
-        let leaving: VerticalTabs.Leaving
-        if let previous = host.lastSelectedWindow, previous.tabGroup === tabGroup {
-            let entered = tracker(for: previous).lastEntered
-            leaving = previous === window
-                ? .same : .tab(dwelled: entered.map { now.timeIntervalSince($0) >= recentsDwell } ?? true)
-        } else {
-            leaving = .nothing
+        let previous = host.lastSelectedWindow.flatMap { $0.tabGroup === tabGroup ? $0 : nil }
+        if let previous, previous !== window {
+            let left = tracker(for: previous)
+            // Leaving a tab that dwelled (not a walk past it) restarts its idle age.
+            let dwelled = left.lastEntered.map { now.timeIntervalSince($0) >= recentsDwell } ?? true
+            if dwelled && !directional { left.lastLeft = now }
+            // Any departure seeds an age once, so a quiet tab only ever stepped
+            // past still shows one; later step-pasts leave it be.
+            if left.firstLeft == nil { left.firstLeft = now }
         }
-        let update = VerticalTabs.recentsUpdate(
-            selecting: id, leaving: leaving, directional: directional,
-            sections: host.sections, kept: host.keptRecents)
-        if update.stampLeft, let previous = host.lastSelectedWindow { tracker(for: previous).lastLeft = now }
-        // Any departure seeds an age once, so a quiet tab only ever stepped
-        // past still shows one; later step-pasts leave it be.
-        if case .tab = leaving, let previous = host.lastSelectedWindow {
-            let tracker = tracker(for: previous)
-            if tracker.firstLeft == nil { tracker.firstLeft = now }
-        }
-        if leaving != .same {
+        if previous !== window {
             tracker(for: window).lastEntered = now
             tracker(for: window).enteredDirectionally = directional
         }
         host.lastSelectedWindow = window
-        host.keptRecents = update.kept
-        // A walk's rows hold still: no earlier settle may reshuffle them mid-walk.
-        if directional { host.settleGeneration += 1 }
-        if update.settle { settleWalk(in: host, on: window, enteredAt: now) }
         // No `lastActive` stamp: a glance or a walk past a tab isn't activity.
         syncTabBar(of: window)
         let inset = leadingInset(for: window)
@@ -339,30 +319,6 @@ final class VerticalTabsManager: NSObject {
         host.refresh()
         // The dwell (or none) for this arrival is known now.
         evaluateAck()
-    }
-
-    /// Once a quick walk rests on `window` for the dwell time, only it stays
-    /// kept in Recents (if it was selected from there); the rest settle back.
-    /// `entered` ties the check to this visit: an A→B→A walk's first timer
-    /// must not settle the second, shorter visit to A. The deadline counts from
-    /// `entered`, so rescheduling after a dwell change keeps the visit's start,
-    /// and a callback fires only once the current dwell has passed. A
-    /// directional step bumps `settleGeneration`, cancelling pending callbacks.
-    private func settleWalk(in host: VerticalTabsGroupHost, on window: TerminalWindow, enteredAt entered: Date) {
-        let delay = max(0, recentsDwell - Date().timeIntervalSince(entered))
-        let generation = host.settleGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak host, weak window] in
-            // A callback from before a dwell increase is early; the rescheduled one settles.
-            guard let self, let host, let window, host.lastSelectedWindow === window,
-                  host.settleGeneration == generation,
-                  self.trackers[ObjectIdentifier(window)]?.lastEntered == entered,
-                  Date().timeIntervalSince(entered) >= self.recentsDwell - 0.01 else { return }
-            let id = ObjectIdentifier(window)
-            let settled: Set<ObjectIdentifier> = host.keptRecents.contains(id) ? [id] : []
-            guard settled != host.keptRecents else { return }
-            host.keptRecents = settled
-            host.refresh()
-        }
     }
 
     /// Lays out tabs that aren't on screen, one per runloop turn, so their
@@ -423,6 +379,52 @@ final class VerticalTabsManager: NSObject {
             } else {
                 host.refresh()
             }
+        }
+    }
+
+    // MARK: History drawer
+
+    /// Rebuilds every History drawer on the next turn, once per burst.
+    func scheduleHistoryRefresh() {
+        guard isEnabled, !historyRefreshScheduled else { return }
+        historyRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.historyRefreshScheduled = false
+            MainActor.assumeIsolated { self.refreshHistory() }
+        }
+    }
+
+    @MainActor
+    private func refreshHistory() {
+        guard isEnabled else { return }
+        let history = TabHistory.shared
+        history.pruneClosedTabs()
+        // Titles and groups as the sidebars show them, across every window.
+        var shown: [ObjectIdentifier: VerticalTabs.Tab] = [:]
+        for host in hosts.values {
+            for tab in host.tabs { shown[tab.id] = tab }
+        }
+        let colors = Dictionary(settings.groups.map { ($0.id, $0.color) }, uniquingKeysWith: { a, _ in a })
+        let windows: [TerminalWindow?] = history.tabs.map {
+            ($0 as? TerminalController)?.window as? TerminalWindow
+        }
+        for host in hosts.values {
+            let entries: [VerticalTabs.HistoryEntry?] = windows.map { window in
+                guard let window else { return nil }
+                let id = ObjectIdentifier(window)
+                let tab = shown[id]
+                let parsed = VerticalTabs.parseTitle(window.title)
+                return VerticalTabs.HistoryEntry(
+                    id: id,
+                    title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
+                    groupColor: tab?.groupID.flatMap { colors[$0] },
+                    inOtherWindow: window.tabGroup !== host.tabGroup)
+            }
+            let state = VerticalTabs.HistoryState(
+                entries: entries, current: history.index,
+                canGoBack: history.canGoBack, canGoForward: history.canGoForward)
+            if host.store.history != state { host.store.history = state }
         }
     }
 
@@ -565,7 +567,7 @@ final class VerticalTabsManager: NSObject {
     }
 
     /// Acknowledges the unread reply in the visibly focused split: at once,
-    /// or after the Recents dwell when previous/next stepping landed there,
+    /// or after the dwell (`vertical-tabs-recents-dwell`) when previous/next stepping landed there,
     /// so a step past a tab keeps its bar.
     /// Unfocused splits, background tabs and an inactive app never ack.
     func evaluateAck() {
@@ -746,7 +748,8 @@ extension VerticalTabsManager: NSMenuItemValidation {
 /// Per-window bookkeeping: focus and activity times plus cheap observers that
 /// schedule a (throttled) sidebar refresh.
 final class WindowTracker {
-    /// When another tab in the group was selected over this one; ranks Recents.
+    /// When another tab in the group was selected over this one, after this
+    /// one dwelled; see `shownActive`.
     var lastLeft: Date?
     /// When this tab was last selected; see `VerticalTabsManager.recentsDwell`.
     var lastEntered: Date?

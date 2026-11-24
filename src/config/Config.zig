@@ -3473,13 +3473,15 @@ keybind: Keybinds = .{},
 /// ones. Other values are clamped to 7–28. Changes apply on config reload.
 @"vertical-tabs-secondary-font-size": f64 = 0,
 
-/// macOS only. The most tabs the vertical tabs sidebar shows in Recents, up
-/// to 20. `0` hides Recents. Changes apply on config reload.
-@"vertical-tabs-recents-limit": u16 = 4,
+/// macOS only. The most rows the vertical tabs sidebar's History drawer
+/// (the tab history Mouse Back/Forward walk) shows before it scrolls, up to
+/// 20. `0` hides the drawer. Changes apply on config reload.
+@"vertical-tabs-recents-limit": u16 = 6,
 
-/// macOS only. Seconds a tab must stay selected before leaving it adds it to
-/// the vertical tabs sidebar's Recents, so walking past tabs doesn't reshuffle
-/// Recents. Clamped to 0–30. Changes apply on config reload.
+/// macOS only. Seconds a tab reached by `previous_tab`/`next_tab` must stay
+/// selected before its unread agent reply counts as read, so walking past
+/// tabs doesn't acknowledge them. Clamped to 0–30. Changes apply on config
+/// reload.
 @"vertical-tabs-recents-dwell": f64 = 1.0,
 
 /// macOS only. Seconds a tab reached by tab history Back/Forward (mouse

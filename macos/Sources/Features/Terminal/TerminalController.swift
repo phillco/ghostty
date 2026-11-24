@@ -1822,7 +1822,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // This will be the index we want to actual go to
         let finalIndex: Int
 
-        // Vertical tabs number Pinned then Open rows, skipping Recents;
+        // Vertical tabs number Pinned then Open rows;
         // previous/next step through the sidebar's visual order.
         let verticalShortcut: VerticalTabs.Shortcut?
         switch tabIndex {
