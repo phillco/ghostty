@@ -12,16 +12,22 @@ import Testing
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["GHOSTTY_E2E_TTY_ACTION"] == "1"))
 struct TTYActionSurfaceTests {
-    private let work = "/tmp/gta-e2e"
+    /// Per run: the helper, its logs, and the socket directory (`TTYActionSocket.directory`
+    /// points here for the test, not at the real one). Short: sun_path holds 104 bytes.
+    private let work = "/private/tmp/gta-\(UUID().uuidString.prefix(8))"
+    private var sockets: String { work + "/sock" }
     private var log: String { work + "/helper.ndjson" }
+    private var backgroundLog: String { work + "/background.ndjson" }
 
-    /// Ten rows of one 60-column link, a row of plain text, then it waits for Enter. On Enter
-    /// a background child keeps the listener (same LOCAL_PEERPID), so a later click can only
-    /// be refused by the foreground check.
+    /// `helper.py LOG SOCKDIR [bg]`: ten rows of one 60-column link, a row of plain text,
+    /// then it waits for Enter. On Enter a background child keeps the listener (same
+    /// LOCAL_PEERPID) while the link's pid exits. With `bg` (run as a background job) it
+    /// stays alive without reading the terminal, so it isn't stopped by SIGTTIN: a click
+    /// on its link can only be refused by the foreground check.
     private static let helper = #"""
     import json, os, socket, sys, threading, time
-    LOG = sys.argv[1]
-    sockdir = os.path.expanduser("~/.local/state/ghostty-action")
+    LOG, sockdir = sys.argv[1], sys.argv[2]
+    background = len(sys.argv) > 3 and sys.argv[3] == "bg"
     os.makedirs(sockdir, mode=0o700, exist_ok=True); os.chmod(sockdir, 0o700)
     pid = os.getpid(); path = f"{sockdir}/{pid}.sock"
     if os.path.exists(path): os.unlink(path)
@@ -41,6 +47,8 @@ struct TTYActionSurfaceTests {
     sys.stdout.write("plain: alpha beta gamma delta epsilon\r\n"); sys.stdout.flush()
     log(event="start", tty=os.ttyname(0))
     threading.Thread(target=serve, daemon=True).start()
+    if background:
+        while True: time.sleep(60)
     sys.stdin.readline()
     if os.fork() == 0:
         os.setsid()
@@ -49,16 +57,18 @@ struct TTYActionSurfaceTests {
     log(event="exit"); os._exit(0)
     """#
 
-    private func events() -> [[String: Any]] {
-        guard let text = try? String(contentsOfFile: log, encoding: .utf8) else { return [] }
+    private func events(_ file: String? = nil) -> [[String: Any]] {
+        guard let text = try? String(contentsOfFile: file ?? log, encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap {
             try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
         }
     }
 
-    private func has(_ event: String) -> Bool { events().contains { $0["event"] as? String == event } }
-    private func received() -> [String] {
-        events().filter { $0["event"] as? String == "received" }.compactMap { $0["data"] as? String }
+    private func has(_ event: String, in file: String? = nil) -> Bool {
+        events(file).contains { $0["event"] as? String == event }
+    }
+    private func received(in file: String? = nil) -> [String] {
+        events(file).filter { $0["event"] as? String == "received" }.compactMap { $0["data"] as? String }
     }
 
     private func settle(_ seconds: Double = 0.3) async {
@@ -97,16 +107,19 @@ struct TTYActionSurfaceTests {
     }
 
     @Test func commandClickDeliversOnlyToTheForegroundTool() async throws {
-        try? FileManager.default.removeItem(atPath: work)
         try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
         try Self.helper.write(toFile: work + "/helper.py", atomically: true, encoding: .utf8)
+        let realSockets = TTYActionSocket.directory
+        TTYActionSocket.directory = sockets
         defer {
-            for entry in events() where entry["event"] as? String == "linger" {
+            TTYActionSocket.directory = realSockets
+            // The lingering listener and the background tool; the rest exited on their own.
+            let survivors = events().filter { $0["event"] as? String == "linger" }
+                + events(backgroundLog).filter { $0["event"] as? String == "start" }
+            for entry in survivors {
                 if let me = entry["me"] as? Int { kill(pid_t(me), SIGKILL) }
             }
-            if let pid = events().first?["pid"] as? Int {
-                unlink(NSHomeDirectory() + "/.local/state/ghostty-action/\(pid).sock")
-            }
+            try? FileManager.default.removeItem(atPath: work)
         }
 
         let ghostty = try #require((NSApp.delegate as? AppDelegate)?.ghostty)
@@ -119,7 +132,7 @@ struct TTYActionSurfaceTests {
         let model = try #require(view.surfaceModel)
         await settle(1)
 
-        model.sendText("python3 \(work)/helper.py \(log)\r")
+        model.sendText("python3 \(work)/helper.py \(log) \(sockets)\r")
         #expect(await wait(10) { has("start") }, "helper should start")
         await settle(0.5)
 
@@ -180,9 +193,21 @@ struct TTYActionSurfaceTests {
 
         try await click(view, cell: (20.5, 4.5), flags: .command)
         await settle(2)
-        #expect(received() == [token, token], "no delivery once the tool left the foreground")
+        #expect(received() == [token, token], "no delivery once the tool exited")
         await settle(0.1)
         #expect(view.cachedVisibleContents.get() == before, "nothing may reach the shell")
+
+        // A live tool of ours on this tty, listening, but a background job: refused by the
+        // foreground check alone.
+        model.sendText("python3 \(work)/helper.py \(backgroundLog) \(sockets) bg &\r")
+        #expect(await wait(10) { has("start", in: backgroundLog) }, "background helper should start")
+        await settle(0.5)
+        let bgPID = try #require(events(backgroundLog).first?["pid"] as? Int)
+        #expect(kill(pid_t(bgPID), 0) == 0, "the background tool is alive")
+        try await click(view, cell: (20.5, 4.5), flags: .command)
+        await settle(2)
+        #expect(received(in: backgroundLog).isEmpty, "a background job must not receive")
+        #expect(kill(pid_t(bgPID), 0) == 0, "and is still alive, so only the foreground check refused it")
 
         model.sendText("exit\r")
         await settle(1)
