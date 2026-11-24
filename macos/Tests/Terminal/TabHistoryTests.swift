@@ -23,10 +23,13 @@ struct TabHistoryTests {
         var tabs: [FakeTab] = []
         var focused: FakeTab?
         let history: TabHistory
+        var persistAllowed = true
         init(url: URL?, tabs: [FakeTab]) {
             self.tabs = tabs
             var live: () -> [FakeTab] = { [] }
-            history = TabHistory(storageURL: url, liveTabs: { live() })
+            var allowed: () -> Bool = { true }
+            history = TabHistory(storageURL: url, liveTabs: { live() }, persistAllowed: { allowed() })
+            allowed = { [unowned self] in self.persistAllowed }
             live = { [unowned self] in self.tabs }
             for tab in tabs { tab.history = history }
         }
@@ -126,6 +129,44 @@ struct TabHistoryTests {
         second.history.finishSettling()
         second.visit("A")
         #expect(second.names == ["A", "B", "C", "A"])
+    }
+
+    /// A restore-focused tab new to the history goes after the current entry, keeping the rest.
+    @Test func restoreFocusOnNewTabKeepsForwardHistory() throws {
+        let first = relaunch(["A", "B", "C"])
+        first.visit("A"); first.visit("B"); first.visit("C")
+        first.history.back()
+
+        let second = relaunch(["A", "B", "C", "D"], focused: "D")
+        #expect(second.names == ["A", "B", "D", "C"])
+        #expect(second.current == "D")
+        second.history.back()
+        #expect(second.current == "B")
+        #expect(try saved().entries.count == 4)
+    }
+
+    @Test func saveStateNeverStopsSavingAfterReload() throws {
+        let run = relaunch(["A", "B", "C"])
+        run.visit("A"); run.visit("B")
+        let before = try Data(contentsOf: url)
+        run.persistAllowed = false
+        run.visit("C")
+        run.history.willQuit()
+        #expect(try Data(contentsOf: url) == before)
+        #expect(run.current == "C")
+
+        run.persistAllowed = true
+        run.history.back()
+        #expect(try saved().entries.count == 3)
+    }
+
+    @Test func saveStateNeverAtLaunchSkipsRestore() throws {
+        let first = relaunch(["A", "B"])
+        first.visit("A"); first.visit("B")
+        let second = Run(url: url, tabs: [FakeTab("A"), FakeTab("B")])
+        second.persistAllowed = false
+        second.history.start(focused: nil)
+        #expect(second.names.isEmpty)
     }
 
     @Test func closedTabsDroppedAndNeighborsMergedOnRestore() throws {

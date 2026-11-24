@@ -52,6 +52,8 @@ final class TabHistory {
     }
 
     private let storageURL: URL?
+    /// window-save-state allows saving. Read at each save, so a config reload applies.
+    private var persistAllowed: () -> Bool = { true }
     private let liveTabs: () -> [any TabHistoryTab]
 
     private var entries: [Entry] = []
@@ -70,9 +72,13 @@ final class TabHistory {
     /// Set while back/forward focuses a tab, so that focus isn't recorded as a new visit.
     private var navigating: (any TabHistoryTab)?
 
-    init(storageURL: URL?, liveTabs: @escaping () -> [any TabHistoryTab]) {
+    init(
+        storageURL: URL?, liveTabs: @escaping () -> [any TabHistoryTab],
+        persistAllowed: @escaping () -> Bool = { true }
+    ) {
         self.storageURL = storageURL
         self.liveTabs = liveTabs
+        self.persistAllowed = persistAllowed
     }
 
     /// Tabs in history order, for tests.
@@ -83,14 +89,14 @@ final class TabHistory {
     /// Call after AppKit state restoration and WindowSnapshot, so restored tabs have their
     /// old surface UUIDs. Restores the saved history, then saves on every change.
     func start(_ ghostty: Ghostty.App) {
-        guard ghostty.config.windowSaveState != "never" else { return }
+        persistAllowed = { [weak ghostty] in ghostty?.config.windowSaveState != "never" }
         start(focused: NSApp.keyWindow?.windowController as? TerminalController)
     }
 
     /// `focused` is the tab already key, whose didBecomeKey came before we were listening.
     func start(focused: (any TabHistoryTab)?) {
         guard storageURL != nil, !stopped else { return }
-        restore()
+        if persistAllowed() { restore() }
         saving = true
         settling = true
         if let focused { visit(focused) }
@@ -128,9 +134,8 @@ final class TabHistory {
 
         prune()
         if index >= 0, entries[index].tab === tab { return }
-        if settling, let i = nearestEntry(of: tab) {
-            index = i
-            save()
+        if settling {
+            settle(on: tab)
             return
         }
 
@@ -140,6 +145,22 @@ final class TabHistory {
             entries.removeFirst(entries.count - Self.limit)
         }
         index = entries.count - 1
+        save()
+    }
+
+    /// Moves to `tab`'s entry, or adds it after the current one, keeping later entries.
+    private func settle(on tab: any TabHistoryTab) {
+        if let i = nearestEntry(of: tab) {
+            index = i
+        } else {
+            index += 1
+            entries.insert(Entry(tab: tab), at: index)
+            if entries.count > Self.limit {
+                let drop = entries.count - Self.limit
+                entries.removeFirst(drop)
+                index = max(index - drop, 0)
+            }
+        }
         save()
     }
 
@@ -195,7 +216,7 @@ final class TabHistory {
     // MARK: Persistence
 
     private func save() {
-        guard saving, let storageURL else { return }
+        guard saving, let storageURL, persistAllowed() else { return }
         let saved = Saved(index: index, entries: entries.map {
             Saved.Entry(surfaces: $0.tab?.tabHistorySurfaceIDs ?? [])
         })
