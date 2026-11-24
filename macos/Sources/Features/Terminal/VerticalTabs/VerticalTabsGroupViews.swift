@@ -52,13 +52,21 @@ enum VerticalTabsGroupStyle {
         let surface: Double
         /// Scales the header's (or pill's) dot and chevron.
         let label: Double
-        /// Scales the name and count. Text keeps its full-saturation tint and
-        /// steps back less, so small names stay legible on a light sidebar.
-        let text: Double
+        /// The name's opacity. Names and counts keep the full-saturation tint
+        /// and step back less than the marks, so they stay legible on a light
+        /// sidebar.
+        let nameOpacity: Double
 
-        static let active = Self(saturation: 1, surface: 1, label: 1, text: 1)
-        static let inactive = Self(saturation: 0.5, surface: 0.5, label: 0.72, text: 0.85)
-        static let lit = Self(saturation: 0.8, surface: 0.75, label: 0.9, text: 0.92)
+        static let active = Self(saturation: 1, surface: 1, label: 1, nameOpacity: 0.95)
+        static let inactive = Self(saturation: 0.5, surface: 0.5, label: 0.72, nameOpacity: 0.85)
+        static let lit = Self(saturation: 0.8, surface: 0.75, label: 0.9, nameOpacity: 0.9)
+
+        /// The header's count: never fainter than an inactive name, the
+        /// legibility floor for small tinted text.
+        static let countOpacity = 0.85
+        /// The collapsed pill's count, in its own capsule: full for the
+        /// selection's group.
+        var pillCountOpacity: Double { self == .active ? 1 : nameOpacity }
 
         static func of(containsSelection: Bool, lit: Bool) -> Self {
             containsSelection ? .active : lit ? .lit : .inactive
@@ -139,7 +147,7 @@ struct VerticalTabsGroupCard: View {
     private func labelTint(_ opacity: Double) -> Color { tint.opacity(opacity * emphasis.label) }
     /// The name and count: the full tint, only slightly faded.
     private func textTint(_ opacity: Double) -> Color {
-        VerticalTabsGroupStyle.color(info.color).opacity(opacity * emphasis.text)
+        VerticalTabsGroupStyle.color(info.color).opacity(opacity)
     }
     private var isRenaming: Bool { store.renamingGroupID == info.id }
     private var showsHeader: Bool { !info.name.isEmpty || isRenaming }
@@ -218,7 +226,7 @@ struct VerticalTabsGroupCard: View {
             } else {
                 Text(info.name)
                     .font(.system(size: secondarySize, weight: .semibold))
-                    .foregroundStyle(textTint(0.95))
+                    .foregroundStyle(textTint(emphasis.nameOpacity))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .onTapGesture(count: 2) { store.renamingGroupID = info.id }
@@ -254,7 +262,7 @@ struct VerticalTabsGroupCard: View {
         Text("\(info.count)")
             .font(.system(size: max(9, secondarySize - 1), weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(textTint(0.75))
+            .foregroundStyle(textTint(VerticalTabsGroupStyle.Emphasis.countOpacity))
     }
 
     // MARK: Collapsed
@@ -301,13 +309,13 @@ struct VerticalTabsGroupCard: View {
             Circle().fill(labelTint(1)).frame(width: 6, height: 6)
             Text(info.name.isEmpty ? "Group" : info.name)
                 .font(.system(size: secondarySize + 0.5, weight: .semibold))
-                .foregroundStyle(textTint(0.95))
+                .foregroundStyle(textTint(emphasis.nameOpacity))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text("\(info.count)")
                 .font(.system(size: max(9, secondarySize - 1), weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(textTint(1))
+                .foregroundStyle(textTint(emphasis.pillCountOpacity))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(Capsule().fill(tint.opacity(0.18 * emphasis.surface)))

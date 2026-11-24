@@ -845,8 +845,14 @@ struct VerticalTabsGroupsTests {
         #expect(Em.inactive.saturation < Em.lit.saturation && Em.lit.saturation < Em.active.saturation)
         #expect(Em.inactive.label < Em.lit.label && Em.lit.label < Em.active.label)
         #expect(Em.inactive.label >= 0.7)
-        // Names and counts fade less than the marks, for light-mode contrast.
-        #expect(Em.inactive.text > Em.inactive.label && Em.inactive.text >= 0.85)
+        // Names and counts fade less than the marks: the final opacity of an
+        // inactive name and of every header count is at least 0.85, for
+        // light-mode contrast.
+        #expect(Em.inactive.nameOpacity == 0.85)
+        #expect(Em.inactive.nameOpacity > Em.inactive.label)
+        #expect(Em.inactive.nameOpacity < Em.lit.nameOpacity && Em.lit.nameOpacity < Em.active.nameOpacity)
+        #expect(Em.countOpacity >= 0.85)
+        #expect(Em.inactive.pillCountOpacity >= 0.85 && Em.active.pillCountOpacity == 1)
         // A collapsed pill holding the selection reads louder than the rest.
         #expect(Em.active.pillFillOpacity > Em.lit.pillFillOpacity)
         #expect(Em.lit.pillFillOpacity > Em.inactive.pillFillOpacity)
