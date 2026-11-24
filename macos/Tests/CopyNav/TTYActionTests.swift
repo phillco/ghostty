@@ -57,6 +57,12 @@ struct TTYActionLinkTests {
     @Test func claimsMalformedLinksOfOurs() {
         #expect(TTYActionLink.isOurs("ghostty-phil://tty-action?pid=0", schemes: schemes))
         #expect(TTYActionLink.isOurs("ghostty-phil-test://tty-action", schemes: schemes))
+        for malformed in ["ghostty-phil://tty-action.?pid=5&token=t", "ghostty-phil://tty-action:abc?pid=5&token=t",
+                          "ghostty-phil://tty-action:?pid=5&token=t", "ghostty-phil://x@tty-action?pid=5&token=t",
+                          "ghostty-phil://tty%2Daction?pid=5&token=t", "GHOSTTY-PHIL://TTY-ACTION:99999999?token=t"] {
+            #expect(TTYActionLink.isOurs(malformed, schemes: schemes), "\(malformed)")
+            #expect(TTYActionLink.parse(malformed, schemes: schemes) == nil, "\(malformed)")
+        }
         #expect(!TTYActionLink.isOurs("ghostty-phil://copy?pid=1&gen=a&seg=1", schemes: schemes))
         #expect(!TTYActionLink.isOurs("https://tty-action?pid=5&token=t", schemes: schemes))
     }

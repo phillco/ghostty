@@ -26,11 +26,14 @@ struct TTYActionLink: Equatable {
     static let maxTokenLength = 256
 
     /// A `tty-action` link in one of our schemes, valid or not, so malformed ones are claimed
-    /// and dropped rather than offered to other openers.
+    /// and dropped rather than offered to other openers. Read from the raw text, since
+    /// URLComponents rejects some malformed forms (`tty-action:abc`) outright.
     static func isOurs(_ string: String, schemes: Set<String>) -> Bool {
-        guard let c = URLComponents(string: string), let scheme = c.scheme?.lowercased(),
-              schemes.contains(scheme) else { return false }
-        return c.host?.lowercased() == host
+        guard let sep = string.range(of: "://") else { return false }
+        let scheme = string[..<sep.lowerBound].lowercased()
+        guard schemes.contains(scheme), let authority = rawAuthority(string) else { return false }
+        let decoded = (authority.removingPercentEncoding ?? String(authority)).lowercased()
+        return decoded.contains(host)
     }
 
     /// Nil unless `string` is exactly `<scheme>://tty-action?pid=<n>&token=<t>`: one of
