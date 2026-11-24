@@ -37,9 +37,13 @@ enum CopyProvider {
         let ticket = CopyPasteboard.ticket(for: pasteboard)
         let id = UUID().uuidString
         resolve(pid: ref.pid, view: view, line: ResolveRequest.ref(id: id, ref), id: id) { response in
-            guard let response, ref.target.map({ $0.accepts(response) }) ?? true,
-                  CopyPasteboard.commit(RichClip(response, markdownPlain: ref.target != nil),
-                                        to: pasteboard, ticket: ticket) else {
+            guard let response, ref.target.map({ $0.accepts(response) }) ?? true else {
+                NSSound.beep()
+                return
+            }
+            var clip = RichClip(response)
+            clip.plainOnly = ref.target != nil
+            guard CopyPasteboard.commit(clip, to: pasteboard, ticket: ticket) else {
                 NSSound.beep()
                 return
             }

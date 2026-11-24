@@ -432,6 +432,13 @@ struct RichClipTests {
         #expect(pb.data(forType: .html) == nil && pb.data(forType: .rtf) == nil)
     }
 
+    @Test func identifierCopiesArePlainTextOnly() {
+        var clip = RichClip(ResolveResponse(id: "x", ok: true, markdown: "_review_", plain: "_review_", kind: "peer"))
+        clip.plainOnly = true
+        let item = clip.pasteboardItem()
+        #expect(item.types == [.string] && item.string(forType: .string) == "_review_")
+    }
+
     @Test func otherAppsWriteWins() {
         let pb = scratchPasteboard()
         defer { pb.releaseGlobally() }

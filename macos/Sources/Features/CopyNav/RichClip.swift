@@ -12,6 +12,9 @@ struct RichClip: Equatable {
     /// Explicit Markdown copy: only the Markdown and plain-text flavors are written, so
     /// rich-text apps paste the Markdown source rather than rendering it.
     var markdownOnly: Bool
+    /// An identifier (a status line target): plain text alone, so no Markdown-aware
+    /// destination reads `_name_` as emphasis.
+    var plainOnly = false
 
     /// `markdownPlain` is the explicit `copy_to_clipboard:markdown` flavor: plain text
     /// carries the Markdown, fences included. Otherwise code selections (`kind == "code"`)
@@ -53,6 +56,10 @@ struct RichClip: Equatable {
     @MainActor
     func pasteboardItem() -> NSPasteboardItem {
         let item = NSPasteboardItem()
+        if plainOnly {
+            item.setString(plain, forType: .string)
+            return item
+        }
         if !markdownOnly {
             item.setString(html, forType: .html)
             if let rtf = rtf() { item.setData(rtf, forType: .rtf) }
