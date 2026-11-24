@@ -702,6 +702,15 @@ struct VerticalTabsGroupsTests {
         #expect(newTabDirectory(["\(root)/x", "\(root)/y"], dirs: ["\(root)/x", "\(root)/y"], git: [root]) == "\(root)/y")
     }
 
+    @Test func aSymlinkIntoACheckoutStillFindsItsRoot() {
+        let root = "\(src)/agentic", link = "/Users/me/ag"
+        let pick = VerticalTabs.groupWorkingDirectory(
+            pwds: [link, "\(root)/agentd"], home: "/Users/me",
+            directoryExists: [root, link, "\(root)/agentd"].contains, hasGitEntry: [root].contains,
+            resolvingSymlinks: { $0 == link ? "\(root)/ag" : $0 })
+        #expect(pick == root)
+    }
+
     @Test func fileURLsAndTrailingSlashesNormalize() {
         let a = "/tmp/a"
         #expect(newTabDirectory(["file:///tmp/a/", "/tmp/a//", "/tmp/b"], dirs: [a, "/tmp/b"]) == a)
@@ -718,7 +727,8 @@ struct VerticalTabsGroupsTests {
         try Data("gitdir: /elsewhere\n".utf8).write(to: wt.appendingPathComponent(".git"))
         let root = wt.standardizedFileURL.path
         let pick = VerticalTabs.groupWorkingDirectory(pwds: [root + "/a", root + "/b", root + "/gone"])
-        #expect(pick == root)
+        // The temporary folder is behind a symlink (`/var` → `/private/var`).
+        #expect(pick == wt.resolvingSymlinksInPath().path)
     }
 
     // MARK: New tab in a group

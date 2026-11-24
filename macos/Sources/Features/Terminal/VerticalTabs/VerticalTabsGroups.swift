@@ -151,7 +151,8 @@ extension VerticalTabs {
     static func groupWorkingDirectory(
         pwds: [String?], selected: Int? = nil, home: String = NSHomeDirectory(),
         directoryExists: (String) -> Bool = isDirectory,
-        hasGitEntry: (String) -> Bool = containsGitEntry
+        hasGitEntry: (String) -> Bool = containsGitEntry,
+        resolvingSymlinks resolve: (String) -> String = { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
     ) -> String? {
         let dirs: [String?] = pwds.map { pwd in
             guard let pwd, !pwd.isEmpty else { return nil }
@@ -166,8 +167,9 @@ extension VerticalTabs {
         let leaders = Set(counts.filter { $0.value == top }.keys)
         if leaders.count == 1 { return leaders.first }
 
-        let home = URL(fileURLWithPath: home).standardizedFileURL.path
-        let roots = Set(counts.keys.map { gitRoot(of: $0, home: home, hasGitEntry: hasGitEntry) })
+        // Real paths, so a symlinked shortcut into a checkout finds its root.
+        let home = resolve(URL(fileURLWithPath: home).standardizedFileURL.path)
+        let roots = Set(counts.keys.map { gitRoot(of: resolve($0), home: home, hasGitEntry: hasGitEntry) })
         if roots.count == 1, let root = roots.first ?? nil, directoryExists(root) { return root }
 
         if let selected, dirs.indices.contains(selected), let dir = dirs[selected], leaders.contains(dir) {
