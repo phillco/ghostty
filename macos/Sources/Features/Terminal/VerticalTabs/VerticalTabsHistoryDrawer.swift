@@ -5,7 +5,12 @@ import SwiftUI
 struct VerticalTabsHistoryDrawer: View {
     @ObservedObject var store: VerticalTabsStore
     @ObservedObject var settings: VerticalTabsSettings
+    /// The most the rows may take; they scroll past `vertical-tabs-recents-limit` or this.
+    var maxListHeight: CGFloat = .infinity
     @Environment(\.colorScheme) private var colorScheme
+
+    /// The share of the sidebar's height the rows may take.
+    static let maxHeightShare: CGFloat = 0.35
 
     private var history: VerticalTabs.HistoryState { store.history }
     private var metrics: Metrics { Metrics(sidebarFontSize: settings.fontSize) }
@@ -83,6 +88,7 @@ struct VerticalTabsHistoryDrawer: View {
 
     private var list: some View {
         let visible = min(history.rows.count, max(1, settings.config.recentsLimit))
+        let height = Self.listHeight(rows: visible, metrics: metrics, max: maxListHeight)
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
@@ -95,13 +101,18 @@ struct VerticalTabsHistoryDrawer: View {
                 }
                 .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
             }
-            .frame(height: CGFloat(visible) * metrics.rowHeight + metrics.listBottomPadding, alignment: .top)
-            .padding(.bottom, 0)
+            .frame(height: height, alignment: .top)
             .onAppear { scrollToCurrent(proxy, anchor: .center) }
             // Both: a promotion moves the current tab's row; a visit puts a new tab in row 0.
             .onChange(of: history.currentRow) { _ in scrollToCurrent(proxy, anchor: nil) }
             .onChange(of: history.currentID) { _ in scrollToCurrent(proxy, anchor: nil) }
         }
+    }
+
+    /// `rows` rows tall, but never over `max` (at least one row shows).
+    static func listHeight(rows: Int, metrics: Metrics, max: CGFloat) -> CGFloat {
+        let full = CGFloat(rows) * metrics.rowHeight + metrics.listBottomPadding
+        return Swift.max(metrics.rowHeight, Swift.min(full, max))
     }
 
     private func scrollToCurrent(_ proxy: ScrollViewProxy, anchor: UnitPoint?) {

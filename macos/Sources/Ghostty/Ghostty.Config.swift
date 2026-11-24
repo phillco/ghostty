@@ -201,9 +201,9 @@ extension Ghostty {
             return min(max(CGFloat(value), range.lowerBound), range.upperBound)
         }
 
-        /// Clamped to 0–60s; the 4s default when negative or not finite.
+        /// Clamped to 0–60s (negative disables, like 0); the 4s default when not finite.
         static func tabHistorySettleDelay(_ value: Double) -> TimeInterval {
-            value.isFinite && value >= 0 ? min(value, 60) : TabHistory.defaultPromoteDelay
+            value.isFinite ? min(max(value, 0), 60) : TabHistory.defaultPromoteDelay
         }
 
         /// A configured dwell capped at 30s; the 1s default when negative or not finite.

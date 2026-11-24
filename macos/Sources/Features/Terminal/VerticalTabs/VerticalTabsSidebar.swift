@@ -12,11 +12,16 @@ struct VerticalTabsSidebar: View {
     @State private var hoveringDivider = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            list
-            if settings.showHistory, settings.config.recentsLimit > 0 {
-                VerticalTabsHistoryDrawer(store: store, settings: settings)
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                header
+                list
+                if settings.showHistory, settings.config.recentsLimit > 0 {
+                    // A short window keeps most of its height for the tabs.
+                    VerticalTabsHistoryDrawer(
+                        store: store, settings: settings,
+                        maxListHeight: geometry.size.height * VerticalTabsHistoryDrawer.maxHeightShare)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

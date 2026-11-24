@@ -75,6 +75,7 @@ final class TabHistory: ObservableObject {
     /// move to the tab's entry instead of cutting history.
     private var settling = false
     private var inputMonitor: Any?
+    private var configObserver: NSObjectProtocol?
     private static let settleDelay: TimeInterval = 1
     private var lastWritten: Data?
 
@@ -118,6 +119,13 @@ final class TabHistory: ObservableObject {
     func start(_ ghostty: Ghostty.App) {
         persistAllowed = { [weak ghostty] in ghostty?.config.windowSaveState != "never" }
         promoteDelay = { [weak ghostty] in ghostty?.config.tabHistorySettleDelay ?? Self.defaultPromoteDelay }
+        // Turning settling off drops a pending promotion, even if it's turned back on before it fires.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .ghosttyConfigDidChange, object: nil, queue: .main
+        ) { notification in
+            guard notification.object == nil else { return }
+            MainActor.assumeIsolated { TabHistory.shared.settleDelayChanged() }
+        }
         start(focused: NSApp.keyWindow?.windowController as? TerminalController)
         guard settling else { return }
         // Local monitors run before the event is dispatched, so a Cmd+1 or tab click ends
@@ -272,6 +280,12 @@ final class TabHistory: ObservableObject {
         }
         promoteTimer = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Call after a config reload: a disabled delay cancels the pending promotion.
+    func settleDelayChanged() {
+        let delay = promoteDelay()
+        if !(delay.isFinite && delay > 0) { cancelPromotion() }
     }
 
     private func cancelPromotion() {

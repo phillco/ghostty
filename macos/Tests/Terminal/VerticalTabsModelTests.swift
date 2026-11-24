@@ -340,7 +340,7 @@ struct VerticalTabsModelTests {
         #expect(Ghostty.Config.recentsDwell(2.5) == 2.5)
         #expect(Ghostty.Config.recentsDwell(100) == 30)
         #expect(Ghostty.Config.tabHistorySettleDelay(.nan) == 4)
-        #expect(Ghostty.Config.tabHistorySettleDelay(-1) == 4)
+        #expect(Ghostty.Config.tabHistorySettleDelay(-1) == 0)
         #expect(Ghostty.Config.tabHistorySettleDelay(0) == 0)
         #expect(Ghostty.Config.tabHistorySettleDelay(2.5) == 2.5)
         #expect(Ghostty.Config.tabHistorySettleDelay(600) == 60)
@@ -840,6 +840,19 @@ struct VerticalTabsModelTests {
         #expect(state.position == nil)
         #expect(state.currentID == nil)
         #expect(state == VerticalTabs.HistoryState())
+    }
+
+    @Test func historyDrawerRowsFitAShortSidebar() {
+        let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 16)
+        let full = VerticalTabsHistoryDrawer.listHeight(rows: 20, metrics: m, max: .infinity)
+        #expect(full == 20 * m.rowHeight + m.listBottomPadding)
+        // A 320pt sidebar gives the rows at most 35%; the rest stays for the tabs.
+        let short = VerticalTabsHistoryDrawer.listHeight(
+            rows: 20, metrics: m, max: 320 * VerticalTabsHistoryDrawer.maxHeightShare)
+        #expect(short == 112)
+        // Never below one row.
+        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 3, metrics: m, max: 5) == m.rowHeight)
+        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 2, metrics: m, max: 500) == 2 * m.rowHeight + 4)
     }
 
     @Test func historyDrawerMetricsStaySmall() {

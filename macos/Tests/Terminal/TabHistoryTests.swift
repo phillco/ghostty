@@ -608,6 +608,19 @@ struct TabHistoryTests {
         #expect(run.current == "A")
     }
 
+    @Test func disablingThenReenablingBeforeTheDeadlineCancels() async throws {
+        let run = fresh(["A", "B"], delay: short)
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        run.delay = 0
+        run.history.settleDelayChanged()  // the config reload
+        run.delay = short
+        run.history.settleDelayChanged()
+        #expect(!run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+    }
+
     @Test func promotionSurvivesARestartAndRestoreDoesntArmIt() async throws {
         let first = fresh(["A", "B", "C"], delay: short)
         for name in ["A", "B", "C"] { first.visit(name) }
