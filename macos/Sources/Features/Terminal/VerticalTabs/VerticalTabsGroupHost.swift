@@ -199,6 +199,8 @@ final class VerticalTabsGroupHost {
     /// The selection a collapsed group last expanded for: a newly selected
     /// tab (Filter, Cmd+N, AppleScript) inside a collapsed group expands it.
     private var expandedForSelection: ObjectIdentifier?
+    /// Catches a quick repeat click on a group's `+` (see `newTab(inGroup:)`).
+    private var repeatClickMonitor: Any?
 
     init(tabGroup: NSWindowTabGroup, manager: VerticalTabsManager) {
         self.tabGroup = tabGroup
@@ -229,6 +231,7 @@ final class VerticalTabsGroupHost {
         manager.reportTabGroups(nil, from: self)
         windowsObservation?.invalidate()
         windowsObservation = nil
+        endRepeatClicks()
         hostingView.removeFromSuperview()
     }
 
@@ -759,10 +762,39 @@ final class VerticalTabsGroupHost {
     /// `tab-inherit-working-directory` would pick).
     ///
     /// After the current SwiftUI event, like `select`: the new tab's
-    /// selection reparents the sidebar, which mid-click loses a quick
-    /// second click.
-    func newTab(inGroup group: UUID) {
+    /// selection reparents the sidebar.
+    ///
+    /// - Parameter repeatClicks: from the button: a quick second click
+    ///   (under ~250 ms) lands while the new tab's window takes over, and
+    ///   never reaches the button. Until the double-click interval passes,
+    ///   another click at the same spot makes another tab here instead.
+    func newTab(inGroup group: UUID, repeatClicks: Bool = false) {
         DispatchQueue.main.async { [weak self] in self?.makeTab(inGroup: group) }
+        if repeatClicks { catchRepeatClicks(inGroup: group) }
+    }
+
+    private func catchRepeatClicks(inGroup group: UUID) {
+        endRepeatClicks()
+        let spot = NSEvent.mouseLocation
+        repeatClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            let here = NSEvent.mouseLocation
+            guard let self, event.clickCount >= 2, abs(here.x - spot.x) <= 4, abs(here.y - spot.y) <= 4 else {
+                return event
+            }
+            newTab(inGroup: group, repeatClicks: true)
+            return nil
+        }
+        let monitor = repeatClickMonitor
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval) { [weak self] in
+            guard let self, let monitor, repeatClickMonitor.map({ $0 as AnyObject === monitor as AnyObject }) ?? false
+            else { return }
+            endRepeatClicks()
+        }
+    }
+
+    private func endRepeatClicks() {
+        if let monitor = repeatClickMonitor { NSEvent.removeMonitor(monitor) }
+        repeatClickMonitor = nil
     }
 
     private func makeTab(inGroup group: UUID) {

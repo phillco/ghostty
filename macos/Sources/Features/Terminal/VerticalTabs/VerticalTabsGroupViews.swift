@@ -313,7 +313,7 @@ struct VerticalTabsGroupCard: View {
         HStack(spacing: capsule ? 0 : 2) {
             VerticalTabsGroupNewTabButton(
                 capsule: capsule, tint: tint, size: menuSize(capsule: capsule), help: newTabHelp
-            ) { store.host?.newTab(inGroup: info.id) }
+            ) { store.host?.newTab(inGroup: info.id, repeatClicks: true) }
             VerticalTabsGroupMenuButton(
                 capsule: capsule,
                 tint: tint,
