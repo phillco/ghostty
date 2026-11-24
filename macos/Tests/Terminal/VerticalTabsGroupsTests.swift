@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -828,5 +829,33 @@ struct VerticalTabsGroupsTests {
         } else {
             Issue.record("expected a card")
         }
+    }
+
+    // MARK: Emphasis
+
+    @Test func onlyTheSelectionsGroupKeepsItsFullTint() {
+        typealias Em = VerticalTabsGroupStyle.Emphasis
+        #expect(Em.of(containsSelection: true, lit: false) == .active)
+        #expect(Em.of(containsSelection: true, lit: true) == .active)
+        #expect(Em.of(containsSelection: false, lit: false) == .inactive)
+        #expect(Em.of(containsSelection: false, lit: true) == .lit)
+        // Inactive steps back about half; hover brings it partway, not all the way.
+        #expect(Em.inactive.fillOpacity == VerticalTabsGroupStyle.fillOpacity / 2)
+        #expect(Em.inactive.borderOpacity == VerticalTabsGroupStyle.borderOpacity / 2)
+        #expect(Em.inactive.saturation < Em.lit.saturation && Em.lit.saturation < Em.active.saturation)
+        #expect(Em.inactive.label < Em.lit.label && Em.lit.label < Em.active.label)
+        #expect(Em.inactive.label >= 0.7)
+        // Names and counts fade less than the marks, for light-mode contrast.
+        #expect(Em.inactive.text > Em.inactive.label && Em.inactive.text >= 0.85)
+        // A collapsed pill holding the selection reads louder than the rest.
+        #expect(Em.active.pillFillOpacity > Em.lit.pillFillOpacity)
+        #expect(Em.lit.pillFillOpacity > Em.inactive.pillFillOpacity)
+    }
+
+    @Test func mutedTintKeepsItsHue() {
+        let full = VerticalTabsGroupStyle.nsColor(.teal).usingColorSpace(.deviceRGB)!
+        let muted = VerticalTabsGroupStyle.nsColor(.teal, saturationScale: 0.5).usingColorSpace(.deviceRGB)!
+        #expect(abs(full.hueComponent - muted.hueComponent) < 0.01)
+        #expect(muted.saturationComponent < full.saturationComponent * 0.6)
     }
 }

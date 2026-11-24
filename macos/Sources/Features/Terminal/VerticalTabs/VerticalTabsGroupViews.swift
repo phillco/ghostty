@@ -41,7 +41,36 @@ enum VerticalTabsGroupStyle {
     static let fillOpacity = 0.09
     static let borderOpacity = 0.3
 
-    static func nsColor(_ color: VerticalTabs.GroupColor) -> NSColor {
+    /// How loudly a group draws. The group holding the selected tab keeps
+    /// its full tint; the others step back, desaturated and fainter, so the
+    /// selection's group leads. Hover or a drop brings one partway back, so
+    /// its buttons and drop border stay crisp.
+    struct Emphasis: Equatable {
+        /// Scales the tint's saturation.
+        let saturation: CGFloat
+        /// Scales the card's fill and border opacity.
+        let surface: Double
+        /// Scales the header's (or pill's) dot and chevron.
+        let label: Double
+        /// Scales the name and count. Text keeps its full-saturation tint and
+        /// steps back less, so small names stay legible on a light sidebar.
+        let text: Double
+
+        static let active = Self(saturation: 1, surface: 1, label: 1, text: 1)
+        static let inactive = Self(saturation: 0.5, surface: 0.5, label: 0.72, text: 0.85)
+        static let lit = Self(saturation: 0.8, surface: 0.75, label: 0.9, text: 0.92)
+
+        static func of(containsSelection: Bool, lit: Bool) -> Self {
+            containsSelection ? .active : lit ? .lit : .inactive
+        }
+
+        var fillOpacity: Double { VerticalTabsGroupStyle.fillOpacity * surface }
+        var borderOpacity: Double { VerticalTabsGroupStyle.borderOpacity * surface }
+        /// A collapsed pill's fill, louder still when it holds the selection.
+        var pillFillOpacity: Double { self == .active ? 0.2 : 0.12 * surface }
+    }
+
+    static func nsColor(_ color: VerticalTabs.GroupColor, saturationScale: CGFloat = 1) -> NSColor {
         let (hue, saturation): (CGFloat, CGFloat) = switch color {
         case .indigo: (0.66, 0.50)
         case .teal: (0.48, 0.55)
@@ -55,12 +84,15 @@ enum VerticalTabsGroupStyle {
         return NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return dark
-                ? NSColor(hue: hue, saturation: saturation, brightness: 0.92, alpha: 1)
-                : NSColor(hue: hue, saturation: min(1, saturation + 0.15), brightness: 0.58, alpha: 1)
+                ? NSColor(hue: hue, saturation: saturation * saturationScale, brightness: 0.92, alpha: 1)
+                : NSColor(
+                    hue: hue, saturation: min(1, saturation + 0.15) * saturationScale, brightness: 0.58, alpha: 1)
         }
     }
 
-    static func color(_ color: VerticalTabs.GroupColor) -> Color { Color(nsColor: nsColor(color)) }
+    static func color(_ color: VerticalTabs.GroupColor, saturationScale: CGFloat = 1) -> Color {
+        Color(nsColor: nsColor(color, saturationScale: saturationScale))
+    }
 
     /// The `⋯` glyph's box: the symbol alone is only as tall as its dots.
     static func menuGlyphHeight(_ size: CGFloat) -> CGFloat { (size * 1.25).rounded() }
@@ -98,7 +130,17 @@ struct VerticalTabsGroupCard: View {
     @State private var renameText = ""
     @FocusState private var renameFocused: Bool
 
-    private var tint: Color { VerticalTabsGroupStyle.color(info.color) }
+    private var containsSelection: Bool { rows.contains(where: \.isSelected) }
+    private var emphasis: VerticalTabsGroupStyle.Emphasis {
+        .of(containsSelection: containsSelection, lit: hovering || isDropTarget || menuOpen || capsuleHovered)
+    }
+    private var tint: Color { VerticalTabsGroupStyle.color(info.color, saturationScale: emphasis.saturation) }
+    /// The header's (or pill's) dot and chevron.
+    private func labelTint(_ opacity: Double) -> Color { tint.opacity(opacity * emphasis.label) }
+    /// The name and count: the full tint, only slightly faded.
+    private func textTint(_ opacity: Double) -> Color {
+        VerticalTabsGroupStyle.color(info.color).opacity(opacity * emphasis.text)
+    }
     private var isRenaming: Bool { store.renamingGroupID == info.id }
     private var showsHeader: Bool { !info.name.isEmpty || isRenaming }
     private var isDropTarget: Bool { store.drop?.group == info.id }
@@ -128,9 +170,9 @@ struct VerticalTabsGroupCard: View {
             }
         }
         .padding(VerticalTabsGroupStyle.innerPadding)
-        .background(shape.fill(tint.opacity(VerticalTabsGroupStyle.fillOpacity)))
+        .background(shape.fill(tint.opacity(emphasis.fillOpacity)))
         .overlay(shape.strokeBorder(
-            tint.opacity(isDropTarget ? 0.75 : VerticalTabsGroupStyle.borderOpacity),
+            tint.opacity(isDropTarget ? 0.75 : emphasis.borderOpacity),
             lineWidth: isDropTarget ? 1.5 : 1))
         .contentShape(shape)
         .onHover { hovering = $0 }
@@ -155,7 +197,7 @@ struct VerticalTabsGroupCard: View {
     private var header: some View {
         HStack(spacing: 5) {
             chevron
-            Circle().fill(tint).frame(width: 6, height: 6)
+            Circle().fill(labelTint(1)).frame(width: 6, height: 6)
             if isRenaming {
                 TextField("Group name", text: $renameText)
                     .textFieldStyle(.plain)
@@ -176,7 +218,7 @@ struct VerticalTabsGroupCard: View {
             } else {
                 Text(info.name)
                     .font(.system(size: secondarySize, weight: .semibold))
-                    .foregroundStyle(tint.opacity(0.95))
+                    .foregroundStyle(textTint(0.95))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .onTapGesture(count: 2) { store.renamingGroupID = info.id }
@@ -200,7 +242,7 @@ struct VerticalTabsGroupCard: View {
         } label: {
             Image(systemName: info.isCollapsed ? "chevron.right" : "chevron.down")
                 .font(.system(size: max(8, secondarySize - 3), weight: .bold))
-                .foregroundStyle(tint.opacity(0.85))
+                .foregroundStyle(labelTint(0.85))
                 .frame(width: 10)
                 .contentShape(Rectangle())
         }
@@ -212,12 +254,10 @@ struct VerticalTabsGroupCard: View {
         Text("\(info.count)")
             .font(.system(size: max(9, secondarySize - 1), weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(tint.opacity(0.75))
+            .foregroundStyle(textTint(0.75))
     }
 
     // MARK: Collapsed
-
-    private var containsSelection: Bool { rows.contains(where: \.isSelected) }
 
     private var pill: some View {
         let horizontal = max(4, metrics.rowPadding - 1)
@@ -241,10 +281,10 @@ struct VerticalTabsGroupCard: View {
                 .accessibilityHidden(!showsMenuButton)
         }
         // The gaps around the buttons hit the background, which expands too.
-        .background(shape.fill(tint.opacity(containsSelection ? 0.2 : 0.12))
+        .background(shape.fill(tint.opacity(emphasis.pillFillOpacity))
             .onTapGesture { store.host?.setGroupCollapsed(info.id, false) })
         .overlay(shape.strokeBorder(
-            tint.opacity(isDropTarget ? 0.75 : VerticalTabsGroupStyle.borderOpacity),
+            tint.opacity(isDropTarget ? 0.75 : emphasis.borderOpacity),
             lineWidth: isDropTarget ? 1.5 : 1))
         .contentShape(shape)
         .onHover { hovering = $0 }
@@ -258,19 +298,19 @@ struct VerticalTabsGroupCard: View {
     private var pillLabel: some View {
         HStack(spacing: 5) {
             chevron
-            Circle().fill(tint).frame(width: 6, height: 6)
+            Circle().fill(labelTint(1)).frame(width: 6, height: 6)
             Text(info.name.isEmpty ? "Group" : info.name)
                 .font(.system(size: secondarySize + 0.5, weight: .semibold))
-                .foregroundStyle(tint.opacity(0.95))
+                .foregroundStyle(textTint(0.95))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text("\(info.count)")
                 .font(.system(size: max(9, secondarySize - 1), weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(tint)
+                .foregroundStyle(textTint(1))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(tint.opacity(0.18)))
+                .background(Capsule().fill(tint.opacity(0.18 * emphasis.surface)))
             Spacer(minLength: 4)
             rollup
         }
