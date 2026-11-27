@@ -183,7 +183,8 @@ final class VerticalTabsSettings: ObservableObject {
         // Also at a launch without one, so a later same-size key isn't overridden.
         if values.fontSize == nil { defaults.removeObject(forKey: Key.textSizeOverrides) }
         let widthChanged = values.width != config.width
-        if values.width == nil || (configApplied && widthChanged) {
+        if let overridden = defaults.object(forKey: Key.widthOverrides) as? Double,
+           values.width != CGFloat(overridden) || (configApplied && widthChanged) {
             defaults.removeObject(forKey: Key.widthOverrides)
         }
         let first = !configApplied

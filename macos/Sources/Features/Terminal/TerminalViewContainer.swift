@@ -5,6 +5,8 @@ import SwiftUI
 /// Modifying `NSThemeFrame` can sometimes be unpredictable.
 class TerminalViewContainer: NSView {
     private let terminalView: NSView
+    let sidebarLayoutGuide = NSLayoutGuide()
+    private static let maxSidebarShare: CGFloat = 0.75
 
     /// Background color applied with glass effect
     private(set) var glassEffectView: NSView?
@@ -41,40 +43,60 @@ class TerminalViewContainer: NSView {
 
     override var intrinsicContentSize: NSSize {
         let hostingSize = terminalView.intrinsicContentSize
+        let terminalSize: NSSize
         // The hosting view returns a valid size once SwiftUI has laid out
         // with the correct idealWidth/idealHeight. Before that (when
         // @FocusedValue hasn't propagated), it returns a tiny default.
         // Fall back to initialContentSize in that case.
         if let initialContentSize,
            hostingSize.width < initialContentSize.width || hostingSize.height < initialContentSize.height {
-            return NSSize(width: initialContentSize.width + leadingInset, height: initialContentSize.height)
+            terminalSize = initialContentSize
+        } else {
+            terminalSize = hostingSize
         }
-        return NSSize(width: hostingSize.width + leadingInset, height: hostingSize.height)
+        let share = Self.maxSidebarShare
+        let maxInset = max(0, terminalSize.width) * share / (1 - share)
+        return NSSize(width: terminalSize.width + min(leadingInset, maxInset), height: terminalSize.height)
     }
 
-    /// Space reserved on the leading edge for the vertical tab sidebar. Every tab
-    /// in a group uses the same inset so switching tabs never resizes a surface.
+    /// Preferred sidebar width. The layout guide preserves terminal space in
+    /// every window and expands back to this width when the window grows.
     var leadingInset: CGFloat = 0 {
         didSet {
             guard leadingInset != oldValue else { return }
-            terminalLeadingConstraint?.constant = leadingInset
+            updateSidebarWidth()
             invalidateIntrinsicContentSize()
         }
     }
 
-    private var terminalLeadingConstraint: NSLayoutConstraint?
+    private var sidebarWidthConstraint: NSLayoutConstraint?
 
     private func setup() {
         addSubview(terminalView)
+        addLayoutGuide(sidebarLayoutGuide)
         terminalView.translatesAutoresizingMaskIntoConstraints = false
-        let leading = terminalView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: leadingInset)
-        terminalLeadingConstraint = leading
+        let sidebarWidth = sidebarLayoutGuide.widthAnchor.constraint(equalToConstant: 0)
+        sidebarWidthConstraint = sidebarWidth
         NSLayoutConstraint.activate([
+            sidebarLayoutGuide.leadingAnchor.constraint(equalTo: leadingAnchor),
+            sidebarLayoutGuide.topAnchor.constraint(equalTo: topAnchor),
+            sidebarLayoutGuide.bottomAnchor.constraint(equalTo: bottomAnchor),
+            sidebarWidth,
             terminalView.topAnchor.constraint(equalTo: topAnchor),
-            leading,
+            terminalView.leadingAnchor.constraint(equalTo: sidebarLayoutGuide.trailingAnchor),
             terminalView.bottomAnchor.constraint(equalTo: bottomAnchor),
             terminalView.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        updateSidebarWidth()
+    }
+
+    private func updateSidebarWidth() {
+        let width = min(leadingInset, bounds.width * Self.maxSidebarShare)
+        if sidebarWidthConstraint?.constant != width { sidebarWidthConstraint?.constant = width }
     }
 
     override func viewDidMoveToWindow() {

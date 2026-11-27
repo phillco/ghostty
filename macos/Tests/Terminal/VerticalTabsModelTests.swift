@@ -456,6 +456,22 @@ struct VerticalTabsModelTests {
         }
     }
 
+    @Test func configuredWidthChangeWhileClosedRetiresTheDragOverride() {
+        withFreshDefaults { defaults in
+            let first = VerticalTabsSettings(defaults: defaults)
+            first.applyConfig(.init(width: 300))
+            first.setWidth(240)
+
+            let second = VerticalTabsSettings(defaults: defaults)
+            second.applyConfig(.init(width: 350))
+            #expect(second.width == 350)
+
+            let third = VerticalTabsSettings(defaults: defaults)
+            third.applyConfig(.init(width: 300))
+            #expect(third.width == 300)
+        }
+    }
+
     @Test func rowSpacingOverridesFitBothStyles() {
         let metrics = VerticalTabsMetrics(fontSize: 13, secondarySize: 11, verticalPadding: 0, rowGapOverride: 0)
         #expect(metrics.twoLineVerticalPadding == 0)

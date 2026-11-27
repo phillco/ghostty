@@ -165,8 +165,6 @@ final class VerticalTabsGroupHost {
 
     let store = VerticalTabsStore()
     private let hostingView: NSView
-    /// Owned by the hosting view itself, so it survives reparenting: create once.
-    private let widthConstraint: NSLayoutConstraint
     private var windowsObservation: NSKeyValueObservation?
     private var refreshScheduled = false
     /// Set while we reorder the tab group, so the windows KVO doesn't re-enter.
@@ -210,8 +208,6 @@ final class VerticalTabsGroupHost {
         view.sizingOptions = []
         view.translatesAutoresizingMaskIntoConstraints = false
         hostingView = view
-        widthConstraint = view.widthAnchor.constraint(equalToConstant: manager.settings.width)
-        widthConstraint.isActive = true
         store.host = self
 
         windowsObservation = tabGroup.observe(\.windows, options: [.new]) { [weak self] _, _ in
@@ -239,9 +235,9 @@ final class VerticalTabsGroupHost {
         defer { CATransaction.commit() }
         hostingView.removeFromSuperview()
         container.addSubview(hostingView)
-        widthConstraint.constant = manager.settings.width
         NSLayoutConstraint.activate([
-            hostingView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: container.sidebarLayoutGuide.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: container.sidebarLayoutGuide.trailingAnchor),
             hostingView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             hostingView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
@@ -251,10 +247,6 @@ final class VerticalTabsGroupHost {
     /// Whether `responder` is in the sidebar (a field editor sits inside its field).
     func contains(_ responder: NSResponder?) -> Bool {
         (responder as? NSView)?.isDescendant(of: hostingView) ?? false
-    }
-
-    func setSidebarWidth(_ width: CGFloat) {
-        widthConstraint.constant = width
     }
 
     // MARK: Refresh
@@ -282,14 +274,13 @@ final class VerticalTabsGroupHost {
         let selectedID = pendingSelection ?? selectedWindow.map(ObjectIdentifier.init)
 
         windowsByID = Dictionary(uniqueKeysWithValues: windows.map { (ObjectIdentifier($0), $0) })
-        let width = manager.settings.width
         // Acked replies already show as read.
         let agents = manager.displayedAgentSnapshot
         // Every matched split's session, for `setTabGroups`.
         var sessionKeys: [ObjectIdentifier: [String]] = [:]
         tabs = windows.map { window in
             let tracker = manager.tracker(for: window)
-            tracker.syncBackdrop(in: window, width: width, color: window.preferredBackgroundColor)
+            tracker.syncBackdrop(in: window, color: window.preferredBackgroundColor)
             let controller = window.terminalController
             let parsed = VerticalTabs.parseTitle(window.title)
             let platform = VerticalTabs.resolvePlatform(parsed.platform, last: tracker.lastPlatform)

@@ -6,7 +6,7 @@ import SwiftUI
 struct VerticalTabsHistoryDrawer: View {
     @ObservedObject var store: VerticalTabsStore
     @ObservedObject var settings: VerticalTabsSettings
-    let sidebarHeight: CGFloat
+    let sidebarSize: CGSize
     @Environment(\.colorScheme) private var colorScheme
     @State private var isPeeking = false
     @State private var dragStartHeight: CGFloat?
@@ -18,7 +18,7 @@ struct VerticalTabsHistoryDrawer: View {
     }
     private var isOpen: Bool { settings.historyPinned || isPeeking }
     private var maxListHeight: CGFloat {
-        metrics.maxListHeight(sidebarHeight: sidebarHeight, share: settings.config.historyMaxHeight)
+        metrics.maxListHeight(sidebarHeight: sidebarSize.height, share: settings.config.historyMaxHeight)
     }
     private var listHeight: CGFloat {
         let visible = min(history.rows.count, settings.config.historyLimit)
@@ -114,7 +114,7 @@ struct VerticalTabsHistoryDrawer: View {
                 .font(.system(size: metrics.fontSize - 1, weight: .semibold))
                 .rotationEffect(.degrees(rotation))
                 .frame(
-                    width: min(metrics.stepButtonWidth, settings.width / 6),
+                    width: min(metrics.stepButtonWidth, sidebarSize.width / 6),
                     height: metrics.headerHeight - metrics.spacing)
                 .contentShape(Rectangle())
         }

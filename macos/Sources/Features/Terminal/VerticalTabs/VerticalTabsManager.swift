@@ -193,7 +193,6 @@ final class VerticalTabsManager: NSObject {
     }
 
     private func applyEnabled() {
-        hosts.values.forEach { $0.setSidebarWidth(settings.width) }
         for window in terminalWindows {
             window.terminalViewContainerForVerticalTabs?.leadingInset = leadingInset(for: window)
             syncTabBar(of: window)
@@ -651,12 +650,7 @@ final class VerticalTabsManager: NSObject {
 
     /// Live width while dragging the divider: only the visible window resizes.
     func setLiveWidth(_ width: CGFloat, in window: NSWindow?) {
-        let width = settings.clampWidth(width)
-        hosts.values.forEach { $0.setSidebarWidth(width) }
-        if let window = window as? TerminalWindow {
-            window.terminalViewContainerForVerticalTabs?.leadingInset = width
-            tracker(for: window).syncBackdrop(in: window, width: width, color: window.preferredBackgroundColor)
-        }
+        (window as? TerminalWindow)?.terminalViewContainerForVerticalTabs?.leadingInset = settings.clampWidth(width)
     }
 
     /// Commits a width: persists it and applies it to every terminal window.
@@ -666,7 +660,6 @@ final class VerticalTabsManager: NSObject {
     }
 
     private func applyWidth() {
-        hosts.values.forEach { $0.setSidebarWidth(settings.width) }
         for window in terminalWindows {
             window.terminalViewContainerForVerticalTabs?.leadingInset = leadingInset(for: window)
         }
@@ -788,9 +781,8 @@ final class WindowTracker {
     /// in place of the live sidebar, so a tab switch never flashes the window
     /// background before the sidebar moves in.
     private var backdrop: NSView?
-    private var backdropWidth: NSLayoutConstraint?
 
-    func syncBackdrop(in window: TerminalWindow, width: CGFloat, color: NSColor?) {
+    func syncBackdrop(in window: TerminalWindow, color: NSColor?) {
         guard let container = window.terminalViewContainerForVerticalTabs else { return }
         let view: NSView
         if let backdrop, backdrop.superview === container {
@@ -802,17 +794,14 @@ final class WindowTracker {
             view.translatesAutoresizingMaskIntoConstraints = false
             // Bottom-most, so neither the terminal nor the live sidebar is covered.
             container.addSubview(view, positioned: .below, relativeTo: nil)
-            let widthConstraint = view.widthAnchor.constraint(equalToConstant: width)
             NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                view.leadingAnchor.constraint(equalTo: container.sidebarLayoutGuide.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: container.sidebarLayoutGuide.trailingAnchor),
                 view.topAnchor.constraint(equalTo: container.topAnchor),
                 view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                widthConstraint,
             ])
             backdrop = view
-            backdropWidth = widthConstraint
         }
-        if backdropWidth?.constant != width { backdropWidth?.constant = width }
         let cgColor = (color ?? window.backgroundColor)?.cgColor
         if view.layer?.backgroundColor != cgColor { view.layer?.backgroundColor = cgColor }
     }
@@ -820,7 +809,6 @@ final class WindowTracker {
     func removeBackdrop() {
         backdrop?.removeFromSuperview()
         backdrop = nil
-        backdropWidth = nil
     }
 
     convenience init(window: TerminalWindow, onChange: @escaping () -> Void) {

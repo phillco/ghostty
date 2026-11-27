@@ -17,14 +17,14 @@ struct VerticalTabsSidebar: View {
                 header
                 list
                 if settings.showHistory, settings.config.historyLimit > 0 {
-                    VerticalTabsHistoryDrawer(store: store, settings: settings, sidebarHeight: geometry.size.height)
+                    VerticalTabsHistoryDrawer(store: store, settings: settings, sidebarSize: geometry.size)
                 }
             }
+            .overlay(alignment: .trailing) { divider(width: geometry.size.width) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The terminal-colored backdrop behind this view comes from WindowTracker.
         .background(Color.primary.opacity(0.04))
-        .overlay(alignment: .trailing) { divider }
     }
 
     // MARK: Header
@@ -290,7 +290,7 @@ struct VerticalTabsSidebar: View {
 
     // MARK: Divider
 
-    private var divider: some View {
+    private func divider(width: CGFloat) -> some View {
         ZStack(alignment: .trailing) {
             Rectangle()
                 .fill(Color(nsColor: .separatorColor))
@@ -312,14 +312,14 @@ struct VerticalTabsSidebar: View {
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                            let start = dragStartWidth ?? settings.width
+                            let start = dragStartWidth ?? width
                             dragStartWidth = start
                             VerticalTabsManager.shared.setLiveWidth(
                                 start + value.translation.width,
                                 in: store.host?.tabGroup?.selectedWindow)
                         }
                         .onEnded { value in
-                            let start = dragStartWidth ?? settings.width
+                            let start = dragStartWidth ?? width
                             dragStartWidth = nil
                             VerticalTabsManager.shared.commitWidth(start + value.translation.width)
                         }

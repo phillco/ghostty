@@ -46,6 +46,23 @@ class MockConfig: Ghostty.Config {
 }
 
 struct TerminalViewContainerTests {
+    @MainActor @Test func narrowWindowKeepsRoomForTheTerminal() throws {
+        let container = TerminalViewContainer { EmptyView() }
+        let terminal = try #require(container.subviews.first)
+        container.frame = .init(x: 0, y: 0, width: 600, height: 400)
+        container.leadingInset = 650
+        container.layoutSubtreeIfNeeded()
+        #expect(container.sidebarLayoutGuide.frame.width == 450)
+        #expect(terminal.frame.minX == 450)
+        #expect(terminal.frame.width == 150)
+
+        container.setFrameSize(.init(width: 1000, height: 400))
+        container.layoutSubtreeIfNeeded()
+        #expect(container.sidebarLayoutGuide.frame.width == 650)
+        #expect(terminal.frame.minX == 650)
+        #expect(terminal.frame.width == 350)
+    }
+
     @Test func glassAvailability() async throws {
         let view = await MockTerminalViewContainer {
             EmptyView()
