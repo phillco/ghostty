@@ -2271,8 +2271,10 @@ pub fn pwd(
 }
 
 /// Resolves a relative file path to an absolute path using the terminal's pwd.
+/// Requires the renderer state mutex is held.
 fn resolvePathForOpening(
     self: *Surface,
+    alloc: Allocator,
     path: []const u8,
 ) Allocator.Error!?[]const u8 {
     if (!std.fs.path.isAbsolute(path)) {
@@ -2280,10 +2282,10 @@ fn resolvePathForOpening(
             return null;
         };
 
-        const resolved = try std.fs.path.resolve(self.alloc, &.{ terminal_pwd, path });
+        const resolved = try std.fs.path.resolve(alloc, &.{ terminal_pwd, path });
 
         std.Io.Dir.accessAbsolute(global.io(), resolved, .{}) catch {
-            self.alloc.free(resolved);
+            alloc.free(resolved);
             return null;
         };
 
@@ -4212,7 +4214,8 @@ pub fn mouseButtonCallback(
 
     if (button == .left and action == .release) {
         self.renderer_state.mutex.lockUncancelable(global.io());
-        defer self.renderer_state.mutex.unlock(global.io());
+        var locked = true;
+        defer if (locked) self.renderer_state.mutex.unlock(global.io());
 
         // The selection gesture tracks whether a press became a drag by
         // comparing the release cell to the original press cell. Resolve the
@@ -4270,11 +4273,15 @@ pub fn mouseButtonCallback(
             // We are holding the renderer lock, but this should just be
             // a cached value.
             const pos = release_pos orelse try self.rt_surface.getCursorPos();
-            if (self.processLinks(pos)) |processed| {
+            // processLinks releases the lock before calling the app runtime.
+            locked = false;
+            if (self.processLinks(pos, openUrl)) |processed| {
                 if (processed) return true;
             } else |err| {
                 log.warn("error processing links err={}", .{err});
             }
+            self.renderer_state.mutex.lockUncancelable(global.io());
+            locked = true;
         }
 
         // Handle prompt clicking. If we released our mouse on a prompt
@@ -4777,37 +4784,49 @@ fn mouseModsWithCapture(self: *Surface, mods: input.Mods) input.Mods {
     return final;
 }
 
-/// Attempt to invoke the action of any link that is under the
-/// given position.
-///
+/// Opens the link at the given position. Takes ownership of the held renderer
+/// mutex and releases it before dispatch, even if no link is found.
+fn processLinks(
+    self: *Surface,
+    pos: apprt.CursorPos,
+    comptime dispatch: fn (*Surface, apprt.action.OpenUrl) anyerror!void,
+) !bool {
+    var arena = ArenaAllocator.init(self.alloc);
+    defer arena.deinit();
+    const action = action: {
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :action try self.linkOpenAction(arena.allocator(), pos) orelse return false;
+    };
+
+    // AppKit can reenter the surface to read screen text during Finder reveal.
+    try dispatch(self, action);
+    return true;
+}
+
+/// Returns an owned target for the link at the given position, if any.
 /// Requires the renderer state mutex is held.
-fn processLinks(self: *Surface, pos: apprt.CursorPos) !bool {
-    const link = try self.linkAtPos(pos) orelse return false;
+fn linkOpenAction(self: *Surface, alloc: Allocator, pos: apprt.CursorPos) !?apprt.action.OpenUrl {
+    const link = try self.linkAtPos(pos) orelse return null;
     switch (link.action) {
         .open => {
-            const str = try self.io.terminal.screens.active.selectionString(self.alloc, .{
+            const str = try self.io.terminal.screens.active.selectionString(alloc, .{
                 .sel = link.selection,
                 .trim = false,
             });
-            defer self.alloc.free(str);
-
-            const resolved_path = try self.resolvePathForOpening(str);
-            defer if (resolved_path) |p| self.alloc.free(p);
-
-            const url_to_open = resolved_path orelse str;
-            try self.openUrl(.{ .kind = .unknown, .url = url_to_open });
+            return .{
+                .kind = .unknown,
+                .url = try self.resolvePathForOpening(alloc, str) orelse str,
+            };
         },
 
         ._open_osc8 => {
             const uri = self.osc8URI(link.selection.start()) orelse {
                 log.warn("failed to get URI for OSC8 hyperlink", .{});
-                return false;
+                return null;
             };
-            try self.openUrl(.{ .kind = .osc8, .url = uri });
+            return .{ .kind = .osc8, .url = try alloc.dupe(u8, uri) };
         },
     }
-
-    return true;
 }
 
 fn openUrl(
@@ -7064,7 +7083,7 @@ test "Mouse link release preserves capture drag and repeated selection" {
     try testing.expect(!mouse.canOpenLink(false));
 }
 
-test "linkAtPos detects URLs and OSC8 without modifiers" {
+test "link clicks dispatch URLs and OSC8 without modifiers or the renderer lock" {
     const testing = std.testing;
     const alloc = testing.allocator;
     var cfg = try configpkg.Config.default(alloc);
@@ -7090,6 +7109,39 @@ test "linkAtPos detects URLs and OSC8 without modifiers" {
     stream.nextSlice("\x1b]8;;https://example.org\x1b\\LABEL\x1b]8;;\x1b\\");
     try testing.expectEqual(input.Link.Action.open, (try surface.linkAtPos(.{ .x = 0, .y = 0 })).?.action);
     try testing.expectEqual(input.Link.Action._open_osc8, (try surface.linkAtPos(.{ .x = 20, .y = 0 })).?.action);
+
+    const Case = struct {
+        x: u32,
+        kind: apprt.action.OpenUrl.Kind,
+        url: []const u8,
+    };
+    inline for ([_]Case{
+        .{ .x = 0, .kind = .unknown, .url = "https://example.com" },
+        .{ .x = 20, .kind = .osc8, .url = "https://example.org" },
+    }) |case| {
+        const Probe = struct {
+            var called = false;
+
+            fn dispatch(s: *Surface, action: apprt.action.OpenUrl) !void {
+                called = true;
+                const m = s.renderer_state.mutex;
+                try testing.expect(m.tryLock());
+                defer m.unlock(testing.io);
+
+                try testing.expectEqual(case.kind, action.kind);
+                try testing.expectEqualStrings(case.url, action.url);
+                if (case.kind == .osc8) {
+                    const pin = s.io.terminal.screens.active.pages.pin(.{ .viewport = .{ .x = case.x, .y = 0 } }).?;
+                    try testing.expect(s.osc8URI(pin).?.ptr != action.url.ptr);
+                }
+            }
+        };
+
+        mutex.lockUncancelable(testing.io);
+        try testing.expect(try surface.processLinks(.{ .x = @floatFromInt(case.x), .y = 0 }, Probe.dispatch));
+        try testing.expect(Probe.called);
+    }
+
     surface.config.link_osc8 = false;
     try testing.expectEqual(null, try surface.linkAtPos(.{ .x = 20, .y = 0 }));
     try testing.expectEqual(input.Link.Action.open, (try surface.linkAtPos(.{ .x = 0, .y = 0 })).?.action);
