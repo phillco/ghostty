@@ -7389,12 +7389,12 @@ pub const Keybinds = struct {
             try self.set.put(
                 alloc,
                 .{ .key = .{ .unicode = '[' }, .mods = .{ .super = true } },
-                .{ .goto_split = .previous },
+                .tab_history_back,
             );
             try self.set.put(
                 alloc,
                 .{ .key = .{ .unicode = ']' }, .mods = .{ .super = true } },
-                .{ .goto_split = .next },
+                .tab_history_forward,
             );
             try self.set.put(
                 alloc,
@@ -11545,6 +11545,21 @@ test "macOS split promotion shortcuts" {
         .mods = .{ .super = true, .shift = true },
     }).?;
     try testing.expect(foreground.value_ptr.leaf.action == .move_split_to_new_tab);
+}
+
+test "macOS tab history shortcuts" {
+    if (comptime !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    for ("[]", [_]inputpkg.Binding.Action{ .tab_history_back, .tab_history_forward }) |key, action| {
+        const binding = cfg.keybind.set.get(.{
+            .key = .{ .unicode = key },
+            .mods = .{ .super = true },
+        }).?;
+        try testing.expectEqual(action, binding.value_ptr.leaf.action);
+    }
 }
 
 test "link configuration defaults and always underlines" {

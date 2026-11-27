@@ -376,6 +376,12 @@ pub const Action = union(Key) {
     /// Move a split pane to a new window without activating it. macOS only.
     move_split_to_new_window_background,
 
+    /// Go back through tab focus history. macOS only.
+    tab_history_back,
+
+    /// Go forward through tab focus history. macOS only.
+    tab_history_forward,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -452,6 +458,8 @@ pub const Action = union(Key) {
         move_split_to_new_tab_background,
         move_split_to_new_window,
         move_split_to_new_window_background,
+        tab_history_back,
+        tab_history_forward,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");

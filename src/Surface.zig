@@ -5743,6 +5743,8 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .move_split_to_new_tab_background,
         .move_split_to_new_window,
         .move_split_to_new_window_background,
+        .tab_history_back,
+        .tab_history_forward,
         => |_, tag| return try self.rt_app.performAction(
             .{ .surface = self },
             @field(apprt.action.Action.Key, @tagName(tag)),

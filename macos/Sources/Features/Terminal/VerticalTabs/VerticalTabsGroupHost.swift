@@ -692,11 +692,11 @@ final class VerticalTabsGroupHost {
     }
 
     func historyBack() {
-        DispatchQueue.main.async { MainActor.assumeIsolated { TabHistory.shared.back() } }
+        DispatchQueue.main.async { _ = MainActor.assumeIsolated { TabHistory.shared.back() } }
     }
 
     func historyForward() {
-        DispatchQueue.main.async { MainActor.assumeIsolated { TabHistory.shared.forward() } }
+        DispatchQueue.main.async { _ = MainActor.assumeIsolated { TabHistory.shared.forward() } }
     }
 
     func select(_ id: ObjectIdentifier) {

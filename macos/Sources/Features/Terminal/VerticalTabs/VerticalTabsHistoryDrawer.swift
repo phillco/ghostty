@@ -56,10 +56,10 @@ struct VerticalTabsHistoryDrawer: View {
             .buttonStyle(.plain)
             .help(settings.historyCollapsed ? "Show History" : "Hide History")
 
-            stepButton("chevron.left", enabled: history.canGoBack, help: "Back (Mouse Back)") {
+            stepButton("chevron.left", enabled: history.canGoBack, help: "Back (⌘[ or Mouse Back)") {
                 store.host?.historyBack()
             }
-            stepButton("chevron.right", enabled: history.canGoForward, help: "Forward (Mouse Forward)") {
+            stepButton("chevron.right", enabled: history.canGoForward, help: "Forward (⌘] or Mouse Forward)") {
                 store.host?.historyForward()
             }
         }

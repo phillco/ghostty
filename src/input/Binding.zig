@@ -574,6 +574,12 @@ pub const Action = union(enum) {
     /// this will go to the last tab.
     goto_tab: usize,
 
+    /// Go back through tab focus history across windows. macOS only.
+    tab_history_back,
+
+    /// Go forward through tab focus history across windows. macOS only.
+    tab_history_forward,
+
     /// Moves a tab by a relative offset.
     ///
     /// Positive values move the tab forwards, and negative values move it
@@ -1469,6 +1475,8 @@ pub const Action = union(enum) {
             .next_tab,
             .last_tab,
             .goto_tab,
+            .tab_history_back,
+            .tab_history_forward,
             .move_tab,
             .move_tab_to_new_window,
             .move_split_to_new_tab,

@@ -432,6 +432,18 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Open a new tab."),
         }},
 
+        .tab_history_back => comptime &.{.{
+            .action = .tab_history_back,
+            .title = i18n.N_("Tab History Back"),
+            .description = i18n.N_("Go back in tab history across windows."),
+        }},
+
+        .tab_history_forward => comptime &.{.{
+            .action = .tab_history_forward,
+            .title = i18n.N_("Tab History Forward"),
+            .description = i18n.N_("Go forward in tab history across windows."),
+        }},
+
         .move_tab => comptime &.{
             .{
                 .action = .{ .move_tab = -1 },

@@ -652,6 +652,17 @@ extension Ghostty {
             case GHOSTTY_ACTION_GOTO_TAB:
                 return gotoTab(app, target: target, tab: action.action.goto_tab)
 
+            case GHOSTTY_ACTION_TAB_HISTORY_BACK, GHOSTTY_ACTION_TAB_HISTORY_FORWARD:
+                guard target.tag == GHOSTTY_TARGET_SURFACE,
+                      let surface = target.target.surface,
+                      surfaceView(from: surface)?.window?.windowController is TerminalController
+                else { return false }
+                return MainActor.assumeIsolated {
+                    action.tag == GHOSTTY_ACTION_TAB_HISTORY_BACK
+                        ? TabHistory.shared.back()
+                        : TabHistory.shared.forward()
+                }
+
             case GHOSTTY_ACTION_GOTO_SPLIT:
                 return gotoSplit(app, target: target, direction: action.action.goto_split)
 

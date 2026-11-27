@@ -1981,6 +1981,14 @@ extension TerminalController {
         return canMoveSplitToNewTab(focusedSurface)
     }
 
+    @IBAction func tabHistoryBack(_ sender: Any?) {
+        TabHistory.shared.back()
+    }
+
+    @IBAction func tabHistoryForward(_ sender: Any?) {
+        TabHistory.shared.forward()
+    }
+
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(closeTabsOnTheLeft):

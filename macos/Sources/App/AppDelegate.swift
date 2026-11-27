@@ -54,6 +54,8 @@ class AppDelegate: NSObject,
     @IBOutlet private var menuToggleVisibility: NSMenuItem?
     @IBOutlet private var menuToggleFullScreen: NSMenuItem?
     @IBOutlet private var menuBringAllToFront: NSMenuItem?
+    @IBOutlet private var menuTabHistoryBack: NSMenuItem?
+    @IBOutlet private var menuTabHistoryForward: NSMenuItem?
     @IBOutlet private var menuZoomSplit: NSMenuItem?
     @IBOutlet private var menuPreviousSplit: NSMenuItem?
     @IBOutlet private var menuNextSplit: NSMenuItem?
@@ -1308,6 +1310,8 @@ extension AppDelegate {
         syncMenuShortcut(config, action: "navigate_search:next", menuItem: self.menuFindNext)
         syncMenuShortcut(config, action: "navigate_search:previous", menuItem: self.menuFindPrevious)
 
+        syncMenuShortcut(config, action: "tab_history_back", menuItem: self.menuTabHistoryBack)
+        syncMenuShortcut(config, action: "tab_history_forward", menuItem: self.menuTabHistoryForward)
         syncMenuShortcut(config, action: "toggle_split_zoom", menuItem: self.menuZoomSplit)
         syncMenuShortcut(config, action: "goto_split:previous", menuItem: self.menuPreviousSplit)
         syncMenuShortcut(config, action: "goto_split:next", menuItem: self.menuNextSplit)

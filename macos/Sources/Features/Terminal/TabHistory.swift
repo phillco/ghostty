@@ -229,14 +229,18 @@ final class TabHistory: ObservableObject {
         entries.indices.filter { entries[$0].tab === tab }.min { abs($0 - index) < abs($1 - index) }
     }
 
-    func back() { move(by: -1) }
-    func forward() { move(by: 1) }
+    @discardableResult
+    func back() -> Bool { move(by: -1) }
 
-    private func move(by delta: Int) {
-        guard !stopped else { return }
+    @discardableResult
+    func forward() -> Bool { move(by: 1) }
+
+    private func move(by delta: Int) -> Bool {
+        guard !stopped else { return false }
         prune()
-        guard let i = focusableEntry(from: index, by: delta) else { return }
+        guard let i = focusableEntry(from: index, by: delta) else { return false }
         navigate(to: i)
+        return true
     }
 
     /// Goes straight to entry `entryIndex` (an index into `tabs`), like that many

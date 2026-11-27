@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 @testable import Ghostty
 import SwiftUI
@@ -243,7 +244,37 @@ struct ConfigTests {
         let config = try TemporaryConfig("")
         let newWindow = try #require(config.keyboardShortcut(for: "new_window"))
         #expect(newWindow == .init("n", modifiers: [.command]))
-        let gotoToNextSplit = try #require(config.keyboardShortcut(for: "goto_split:next"))
-        #expect(gotoToNextSplit == .init("]", modifiers: [.command]))
+    }
+
+    @MainActor @Test
+    func tabHistoryAndSplitShortcutsSyncIndependently() throws {
+        let config = try TemporaryConfig("")
+        let manager = Ghostty.MenuShortcutManager()
+        let back = NSMenuItem()
+        let forward = NSMenuItem()
+        let previousSplit = NSMenuItem()
+        let nextSplit = NSMenuItem()
+        manager.syncMenuShortcut(config, action: "tab_history_back", menuItem: back)
+        manager.syncMenuShortcut(config, action: "tab_history_forward", menuItem: forward)
+        manager.syncMenuShortcut(config, action: "goto_split:previous", menuItem: previousSplit)
+        manager.syncMenuShortcut(config, action: "goto_split:next", menuItem: nextSplit)
+        #expect(back.keyEquivalent == "[")
+        #expect(back.keyEquivalentModifierMask == .command)
+        #expect(forward.keyEquivalent == "]")
+        #expect(forward.keyEquivalentModifierMask == .command)
+        #expect(previousSplit.keyEquivalent.isEmpty)
+        #expect(nextSplit.keyEquivalent.isEmpty)
+
+        let rebound = try TemporaryConfig("""
+        keybind=super+[=goto_split:previous
+        keybind=super+opt+[=tab_history_back
+        """)
+        manager.reset()
+        manager.syncMenuShortcut(rebound, action: "tab_history_back", menuItem: back)
+        manager.syncMenuShortcut(rebound, action: "goto_split:previous", menuItem: previousSplit)
+        #expect(back.keyEquivalent == "[")
+        #expect(back.keyEquivalentModifierMask == [.command, .option])
+        #expect(previousSplit.keyEquivalent == "[")
+        #expect(previousSplit.keyEquivalentModifierMask == .command)
     }
 }

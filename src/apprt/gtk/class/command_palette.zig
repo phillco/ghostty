@@ -214,6 +214,8 @@ pub const CommandPalette = extern struct {
             .move_split_to_new_tab_background,
             .move_split_to_new_window,
             .move_split_to_new_window_background,
+            .tab_history_back,
+            .tab_history_forward,
             .close_all_windows,
             .toggle_secure_input,
             .check_for_updates,

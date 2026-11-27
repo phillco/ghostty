@@ -66,6 +66,8 @@
                 <outlet property="menuSplitLeft" destination="Ppv-GP-lQU" id="Xd5-Cd-Jut"/>
                 <outlet property="menuSplitRight" destination="VUR-Ld-nLx" id="RxO-Zw-ovb"/>
                 <outlet property="menuSplitUp" destination="Ggp-7N-GbX" id="YJF-uq-S4Y"/>
+                <outlet property="menuTabHistoryBack" destination="tHb-9K-2mQ" id="dHb-7M-3nR"/>
+                <outlet property="menuTabHistoryForward" destination="tHf-4L-6pW" id="dHf-8N-5rV"/>
                 <outlet property="menuTerminalInspector" destination="QwP-M5-fvh" id="wJi-Dh-S9f"/>
                 <outlet property="menuToggleFullScreen" destination="8kY-Pi-KaY" id="yQg-6V-OO6"/>
                 <outlet property="menuToggleVisibility" destination="DOX-wA-ilh" id="iBj-Bc-2bq"/>
@@ -404,6 +406,19 @@
                                 </connections>
                             </menuItem>
                             <menuItem isSeparatorItem="YES" id="rlu-tP-x0P"/>
+                            <menuItem title="Tab History Back" id="tHb-9K-2mQ">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="tabHistoryBack:" target="-1" id="aHb-2M-8jD"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Tab History Forward" id="tHf-4L-6pW">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="tabHistoryForward:" target="-1" id="aHf-3N-7kE"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem isSeparatorItem="YES" id="sHf-1M-4dS"/>
                             <menuItem title="Zoom Split" id="oPd-mn-IEH">
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <connections>
