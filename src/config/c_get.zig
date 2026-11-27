@@ -167,6 +167,13 @@ test "c_get: vertical tabs" {
     var chars: c_uint = undefined;
     try testing.expect(get(&c, .@"vertical-tabs-pill-max-chars", &chars));
     try testing.expectEqual(@as(c_uint, 12), chars);
+
+    var presets: ?[*:0]const u8 = null;
+    try testing.expect(get(&c, .@"vertical-tabs-close-idle-presets", @ptrCast(&presets)));
+    try testing.expectEqualStrings("1h,4h,8h,24h,7d", std.mem.span(presets.?));
+    c.@"vertical-tabs-close-idle-presets" = "30m,2d";
+    try testing.expect(get(&c, .@"vertical-tabs-close-idle-presets", @ptrCast(&presets)));
+    try testing.expectEqualStrings("30m,2d", std.mem.span(presets.?));
 }
 
 test "c_get: tab history settle delay" {

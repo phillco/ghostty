@@ -3580,7 +3580,7 @@ keybind: Keybinds = .{},
 /// `h` (hours), or `d` (days), for example `30m,4h,2d`. Invalid
 /// entries are ignored. If none remain, use the defaults.
 /// Changes apply on config reload.
-@"vertical-tabs-close-idle-presets": [:0]const u8 = "1h,4h,8h,24h,7d",
+@"vertical-tabs-close-idle-presets": ?[:0]const u8 = "1h,4h,8h,24h,7d",
 
 /// macOS only. Sidebar width in points, clamped to
 /// `vertical-tabs-min-width` and `vertical-tabs-max-width`.
@@ -11699,10 +11699,10 @@ test "vertical tabs close idle presets" {
     var cfg = try Config.default(testing.allocator);
     defer cfg.deinit();
 
-    try testing.expectEqualStrings("1h,4h,8h,24h,7d", cfg.@"vertical-tabs-close-idle-presets");
+    try testing.expectEqualStrings("1h,4h,8h,24h,7d", cfg.@"vertical-tabs-close-idle-presets".?);
     var it: TestIterator = .{ .data = &.{"--vertical-tabs-close-idle-presets=30m,4h,2d"} };
     try cfg.loadIter(testing.allocator, &it);
-    try testing.expectEqualStrings("30m,4h,2d", cfg.@"vertical-tabs-close-idle-presets");
+    try testing.expectEqualStrings("30m,4h,2d", cfg.@"vertical-tabs-close-idle-presets".?);
 }
 
 test "macOS split promotion shortcuts" {
