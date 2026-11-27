@@ -307,13 +307,7 @@ final class VerticalTabsManager: NSObject {
 
         let previous = host.lastSelectedWindow.flatMap { $0.tabGroup === tabGroup ? $0 : nil }
         if let previous, previous !== window {
-            let left = tracker(for: previous)
-            // Leaving a tab that dwelled (not a walk past it) restarts its idle age.
-            let dwelled = left.lastEntered.map { now.timeIntervalSince($0) >= recentsDwell } ?? true
-            if dwelled && !directional { left.lastLeft = now }
-            // Any departure seeds an age once, so a quiet tab only ever stepped
-            // past still shows one; later step-pasts leave it be.
-            if left.firstLeft == nil { left.firstLeft = now }
+            tracker(for: previous).recordDeparture(at: now, dwell: recentsDwell, directional: directional)
         }
         if previous !== window {
             tracker(for: window).lastEntered = now
@@ -758,6 +752,20 @@ final class WindowTracker {
     var firstLeft: Date?
     /// Drives the idle age: activity, else when this tab was last left.
     var shownActive: Date? { lastActive ?? lastLeft ?? firstLeft }
+    /// A sustained visit counts for closing even when the user leaves with Next Tab.
+    private var lastSustainedDeparture: Date?
+    var idleSince: Date? { [lastActive, lastEntered, lastSustainedDeparture, firstLeft].compactMap { $0 }.max() }
+
+    func recordDeparture(at date: Date, dwell: TimeInterval, directional: Bool) {
+        let dwelled = lastEntered.map { date.timeIntervalSince($0) >= dwell } ?? true
+        if dwelled {
+            lastSustainedDeparture = date
+            if !directional { lastLeft = date }
+        }
+        // A quiet tab only stepped past still gets an initial age.
+        if firstLeft == nil { firstLeft = date }
+    }
+
     /// The pin key this tab matched on the last refresh.
     var claimedPinKey: String?
     /// The tab group (card) this tab was in on the last refresh.

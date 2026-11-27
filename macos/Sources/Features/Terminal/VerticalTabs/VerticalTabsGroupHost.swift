@@ -314,8 +314,7 @@ final class VerticalTabsGroupHost {
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
                 lastActive: tracker.shownActive,
-                idleSince: [tracker.shownActive, tracker.lastEntered, tracker.lastLeft, agentLastActive]
-                    .compactMap { $0 }.max(),
+                idleSince: [tracker.idleSince, agentLastActive].compactMap { $0 }.max(),
                 claimedPinKey: tracker.claimedPinKey,
                 agent: agent,
                 agentEdge: agentEdge,

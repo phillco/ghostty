@@ -96,6 +96,22 @@ struct VerticalTabsActivityTests {
         #expect(f.tracker.shownActive == later)
     }
 
+    @Test func closeIdleAgeRestartsAfterASustainedVisitEndedWithNextTab() {
+        let fixture = Fixture()
+        let tracker = fixture.tracker
+        tracker.lastActive = past
+        tracker.lastEntered = past
+        let departure = past.addingTimeInterval(7_200)
+        tracker.recordDeparture(at: departure, dwell: 1, directional: true)
+        #expect(tracker.idleSince == departure)
+        #expect(tracker.shownActive == past)
+
+        let glance = departure.addingTimeInterval(3_600)
+        tracker.lastEntered = glance
+        tracker.recordDeparture(at: glance.addingTimeInterval(0.5), dwell: 1, directional: true)
+        #expect(tracker.idleSince == glance)
+    }
+
     @Test func titleChangeIsActivityRules() {
         #expect(!VerticalTabs.titleChangeIsActivity(from: "zsh", to: "zsh"))
         #expect(!VerticalTabs.titleChangeIsActivity(from: "zsh", to: "🔔 zsh"))
