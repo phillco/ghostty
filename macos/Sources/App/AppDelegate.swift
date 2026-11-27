@@ -1562,26 +1562,28 @@ extension AppDelegate {
     }
 
     private func reviewWindows(_ controllers: [BaseTerminalController]) {
-        Task {
-            for controller in controllers {
+        Task { @MainActor in
+            var approved: [BaseTerminalController] = []
+            for controller in controllers where !controller.isClosed {
                 let response = await controller.confirmCloseAsync(
                     messageText: "Quit Ghostty?",
                     informativeText: "The terminal still has a running process. If you quit, the process will be killed.",
                     confirmButtonTitle: "Terminate",
                 )
 
-                if [.OK, .alertFirstButtonReturn].contains(response) {
-                    // Close this window and until next review is cancelled
-                    await controller.window?.close()
-                    continue
-                } else {
-                    await NSApp.reply(toApplicationShouldTerminate: false)
-                    // Cancel the review
+                guard [.OK, .alertFirstButtonReturn].contains(response) else {
+                    // The app is staying open, so apply the approved closes.
+                    for controller in approved where !controller.isClosed {
+                        controller.window?.close()
+                    }
+                    NSApp.reply(toApplicationShouldTerminate: false)
                     return
                 }
+                approved.append(controller)
             }
-            await WindowSnapshot.shared.willQuit()
-            await NSApp.reply(toApplicationShouldTerminate: true)
+            // Keep every reviewed window open for the snapshot. AppKit closes them on quit.
+            WindowSnapshot.shared.willQuit()
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
     }
 }
