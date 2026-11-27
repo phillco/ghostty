@@ -1396,6 +1396,8 @@ pub const Action = union(enum) {
             .toggle_visibility,
             .check_for_updates,
             .show_gtk_inspector,
+            .tab_history_back,
+            .tab_history_forward,
             => .app,
 
             // These are app but can be special-cased in a surface context.
@@ -1475,8 +1477,6 @@ pub const Action = union(enum) {
             .next_tab,
             .last_tab,
             .goto_tab,
-            .tab_history_back,
-            .tab_history_forward,
             .move_tab,
             .move_tab_to_new_window,
             .move_split_to_new_tab,

@@ -685,6 +685,10 @@ class AppDelegate: NSObject,
             return nil
         }
 
+        if MainActor.assumeIsolated({ handleSidebarTabHistory(event) }) {
+            return nil
+        }
+
         // If we have a main window then we don't process any of the keys
         // because we let it capture and propagate.
         guard NSApp.mainWindow == nil else { return event }
@@ -730,6 +734,26 @@ class AppDelegate: NSObject,
         }
 
         return event
+    }
+
+    @MainActor private func handleSidebarTabHistory(_ event: NSEvent) -> Bool {
+        guard let window = NSApp.keyWindow as? TerminalWindow,
+              VerticalTabsManager.shared.sidebarHasFocus(in: window),
+              let view = window.terminalController?.focusedSurface,
+              view.keySequence.isEmpty, view.keyTables.isEmpty,
+              let surface = view.surfaceModel else { return false }
+
+        var key = event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
+        return (event.characters ?? "").withCString { text in
+            key.text = text
+            for action in ["tab_history_back", "tab_history_forward"] {
+                guard let flags = surface.keyBindingFlags(key, matching: action) else { continue }
+                let performed = surface.performBindingAction(action)
+                if !flags.isDisjoint(with: [.all, .global]) { return true }
+                return flags.contains(.consumed) && (!flags.contains(.performable) || performed)
+            }
+            return false
+        }
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
@@ -1353,8 +1377,8 @@ extension AppDelegate {
         menuShortcutManager.syncMenuShortcut(config, action: action, menuItem: menuItem)
     }
 
-    @MainActor func performGhosttyBindingMenuKeyEquivalent(with event: NSEvent) -> Bool {
-        menuShortcutManager.performGhosttyBindingMenuKeyEquivalent(with: event)
+    @MainActor func performGhosttyBindingMenuKeyEquivalent(with event: NSEvent, matchesAction: (String) -> Bool) -> Bool {
+        menuShortcutManager.performGhosttyBindingMenuKeyEquivalent(with: event, matchesAction: matchesAction)
     }
 }
 

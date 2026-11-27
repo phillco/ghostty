@@ -2344,6 +2344,20 @@ pub const CAPI = struct {
         return surface.core_surface.keyEventIsCopyBinding(core_event);
     }
 
+    export fn ghostty_surface_key_matches_binding_action(
+        surface: *Surface,
+        event: KeyEvent,
+        action_ptr: [*]const u8,
+        action_len: usize,
+        c_flags: ?*input.Binding.Flags.C,
+    ) bool {
+        const core_event = event.keyEvent().core() orelse return false;
+        const action = input.Binding.Action.parse(action_ptr[0..action_len]) catch return false;
+        const flags = surface.core_surface.keyEventMatchesBindingAction(core_event, action) orelse return false;
+        if (c_flags) |ptr| ptr.* = flags.cval();
+        return true;
+    }
+
     /// Send raw text to the terminal. This is treated like a paste
     /// so this isn't useful for sending escape sequences. For that,
     /// individual key input should be used.

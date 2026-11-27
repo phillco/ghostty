@@ -230,6 +230,11 @@ final class VerticalTabsManager: NSObject {
 
     // MARK: Hooks called from terminal windows
 
+    func sidebarHasFocus(in window: TerminalWindow) -> Bool {
+        guard let tabGroup = window.tabGroup else { return false }
+        return hosts[ObjectIdentifier(tabGroup)]?.contains(window.firstResponder) ?? false
+    }
+
     /// Hides or restores AppKit's native tab bar accessory for this window.
     func syncTabBar(of window: TerminalWindow) {
         for controller in window.titlebarAccessoryViewControllers where window.isTabBar(controller) {

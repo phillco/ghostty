@@ -117,6 +117,20 @@ extension Ghostty {
             ghostty_surface_key_is_copy_binding(surface, event)
         }
 
+        @MainActor
+        func keyBindingFlags(_ event: ghostty_input_key_s, matching action: String) -> Input.BindingFlags? {
+            var flags = ghostty_binding_flags_e(0)
+            guard action.withCString({
+                ghostty_surface_key_matches_binding_action(surface, event, $0, UInt(action.utf8.count), &flags)
+            }) else { return nil }
+            return Input.BindingFlags(cFlags: flags)
+        }
+
+        @MainActor
+        func performBindingAction(_ action: String) -> Bool {
+            action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
+        }
+
         /// See `keyIsBinding(_ event: ghostty_input_key_s)`.
         @MainActor
         func keyIsBinding(_ event: Input.KeyEvent) -> Input.BindingFlags? {

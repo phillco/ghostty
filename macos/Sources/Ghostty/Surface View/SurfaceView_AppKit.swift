@@ -1453,9 +1453,15 @@ extension Ghostty {
                    keyTables.isEmpty,
                    bindingFlags.isDisjoint(with: [.all, .performable]),
                    bindingFlags.contains(.consumed) {
-                    if let appDelegate = NSApp.delegate as? AppDelegate,
-                       appDelegate.performGhosttyBindingMenuKeyEquivalent(with: event) {
-                        return true
+                    if let appDelegate = NSApp.delegate as? AppDelegate, let surface = surfaceModel {
+                        var ghosttyEvent = event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
+                        let handled = (event.characters ?? "").withCString { ptr in
+                            ghosttyEvent.text = ptr
+                            return appDelegate.performGhosttyBindingMenuKeyEquivalent(with: event) { action in
+                                surface.keyBindingFlags(ghosttyEvent, matching: action) != nil
+                            }
+                        }
+                        if handled { return true }
                     }
                 }
 

@@ -12,7 +12,7 @@ extension Ghostty {
         ///
         /// We store a weak reference so this cache can never be the owner of menu items.
         /// If multiple items map to the same shortcut, the most recent one wins.
-        private var menuItemsByShortcut: [MenuShortcutKey: Weak<NSMenuItem>] = [:]
+        private var menuItemsByShortcut: [MenuShortcutKey: (item: Weak<NSMenuItem>, action: String)] = [:]
 
         /// Reset our shortcut index since we're about to rebuild all menu bindings.
         func reset() {
@@ -36,31 +36,34 @@ extension Ghostty {
         /// Ghostty keybind actions. This is important because it lets our surface dispatch
         /// bindings through the menu so they flash but also lets our surface override macOS built-ins
         /// like Cmd+H.
-        func performGhosttyBindingMenuKeyEquivalent(with event: NSEvent) -> Bool {
+        func performGhosttyBindingMenuKeyEquivalent(with event: NSEvent, matchesAction: (String) -> Bool) -> Bool {
             // Physical bindings take precedence over Unicode bindings in the core.
             let physicalKey = MenuShortcutKey(
                 physicalKeyCode: event.keyCode,
                 modifiers: event.modifierFlags)
-            if let result = performMenuItem(for: physicalKey) {
+            if let result = performMenuItem(for: physicalKey, matchesAction: matchesAction) {
                 return result
             }
 
             guard let key = MenuShortcutKey(event: event) else { return false }
-            return performMenuItem(for: key) ?? false
+            return performMenuItem(for: key, matchesAction: matchesAction) ?? false
         }
 
-        private func performMenuItem(for key: MenuShortcutKey) -> Bool? {
+        private func performMenuItem(for key: MenuShortcutKey, matchesAction: (String) -> Bool) -> Bool? {
             // If we don't have an entry for this key combo, no Ghostty-owned
             // menu shortcut exists for this event.
-            guard let weakItem = menuItemsByShortcut[key] else {
+            guard let binding = menuItemsByShortcut[key] else {
                 return nil
             }
 
             // Weak references can be nil if a menu item was deallocated after sync.
-            guard let item = weakItem.value else {
+            guard let item = binding.item.value else {
                 menuItemsByShortcut.removeValue(forKey: key)
                 return false
             }
+
+            // A physical binding with no menu item can shadow this shortcut.
+            guard matchesAction(binding.action) else { return false }
 
             guard let parentMenu = item.menu else {
                 return false
@@ -110,7 +113,7 @@ private extension Ghostty.MenuShortcutManager {
         menu.allowsAutomaticKeyEquivalentMirroring = !isPhysical
 
         // Later registrations intentionally override earlier ones for the same key.
-        menuItemsByShortcut[key] = .init(menu)
+        menuItemsByShortcut[key] = (.init(menu), action)
         return true
     }
 }

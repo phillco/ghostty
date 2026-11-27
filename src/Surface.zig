@@ -2968,6 +2968,27 @@ pub fn keyEventIsBinding(
     self: *Surface,
     event_orig: input.KeyEvent,
 ) ?input.Binding.Flags {
+    const entry = self.keyEventBinding(event_orig) orelse return null;
+    return switch (entry.value_ptr.*) {
+        .leader => .{},
+        inline .leaf, .leaf_chained => |v| v.flags,
+    };
+}
+
+/// Get the flags only if the resolved binding is a single matching action.
+pub fn keyEventMatchesBindingAction(
+    self: *Surface,
+    event: input.KeyEvent,
+    action: input.Binding.Action,
+) ?input.Binding.Flags {
+    const entry = self.keyEventBinding(event) orelse return null;
+    return switch (entry.value_ptr.*) {
+        .leaf => |leaf| if (leaf.action.equal(action)) leaf.flags else null,
+        else => null,
+    };
+}
+
+fn keyEventBinding(self: *Surface, event_orig: input.KeyEvent) ?input.Binding.Set.Entry {
     // Apply key remappings for consistency with keyCallback
     var event = event_orig;
     if (self.config.key_remaps.isRemapped(event_orig.mods)) {
@@ -2980,30 +3001,17 @@ pub fn keyEventIsBinding(
     }
 
     // Look up our entry
-    const entry: input.Binding.Set.Entry = entry: {
-        // If we're in a sequence, check the sequence set
-        if (self.keyboard.sequence_set) |set| {
-            break :entry set.getEvent(event) orelse return null;
-        }
+    if (self.keyboard.sequence_set) |set| return set.getEvent(event);
 
-        // Check active key tables (inner-most to outer-most)
-        const table_items = self.keyboard.table_stack.items;
-        for (0..table_items.len) |i| {
-            const rev_i: usize = table_items.len - 1 - i;
-            if (table_items[rev_i].set.getEvent(event)) |entry| {
-                break :entry entry;
-            }
-        }
+    // Check active key tables (inner-most to outer-most).
+    const tables = self.keyboard.table_stack.items;
+    var i = tables.len;
+    while (i > 0) {
+        i -= 1;
+        if (tables[i].set.getEvent(event)) |entry| return entry;
+    }
 
-        // Check the root set
-        break :entry self.config.keybind.set.getEvent(event) orelse return null;
-    };
-
-    // Return flags based on the
-    return switch (entry.value_ptr.*) {
-        .leader => .{},
-        inline .leaf, .leaf_chained => |v| v.flags,
-    };
+    return self.config.keybind.set.getEvent(event);
 }
 
 /// Called for any key events. This handles keybindings, encoding and
@@ -5187,6 +5195,16 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 {},
             ),
 
+            // History is app-wide. Surface dispatch preserves the return
+            // value for performable bindings and the originating window.
+            inline .tab_history_back,
+            .tab_history_forward,
+            => |_, tag| return try self.rt_app.performAction(
+                .{ .surface = self },
+                @field(apprt.action.Action.Key, @tagName(tag)),
+                {},
+            ),
+
             else => try self.app.performAction(
                 self.rt_app,
                 action.scoped(.app).?,
@@ -5743,8 +5761,6 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .move_split_to_new_tab_background,
         .move_split_to_new_window,
         .move_split_to_new_window_background,
-        .tab_history_back,
-        .tab_history_forward,
         => |_, tag| return try self.rt_app.performAction(
             .{ .surface = self },
             @field(apprt.action.Action.Key, @tagName(tag)),
@@ -7104,4 +7120,35 @@ test "keyEventIsCopyBinding finds only copy_to_clipboard" {
     // Bound, but to paste.
     try testing.expect(!surface.keyEventIsCopyBinding(press('v')));
     try testing.expect(!surface.keyEventIsCopyBinding(press('j')));
+}
+
+test "tab history shortcut matching honors a physical override" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var cfg = try configpkg.Config.default(alloc);
+    defer cfg.deinit();
+    const surface = try alloc.create(Surface);
+    defer alloc.destroy(surface);
+    surface.config = try DerivedConfig.init(alloc, &cfg);
+    defer surface.config.deinit();
+    surface.keyboard = .{};
+
+    const history: input.Binding.Action = .tab_history_back;
+    try testing.expectEqual(.app, history.scope());
+    try testing.expectEqual(.app, (input.Binding.Action{ .tab_history_forward = {} }).scope());
+    const event: input.KeyEvent = .{
+        .action = .press,
+        .key = .key_u,
+        .mods = .{ .super = true },
+        .unshifted_codepoint = 'u',
+    };
+    const arena = surface.config.arena.allocator();
+    const bindings = &surface.config.keybind.set;
+    try bindings.put(arena, .{ .key = .{ .unicode = 'u' }, .mods = event.mods }, history);
+    try testing.expect(surface.keyEventMatchesBindingAction(event, history) != null);
+
+    const text: input.Binding.Action = .{ .text = "physical" };
+    try bindings.put(arena, .{ .key = .{ .physical = .key_u }, .mods = event.mods }, text);
+    try testing.expectEqual(null, surface.keyEventMatchesBindingAction(event, history));
+    try testing.expect(surface.keyEventMatchesBindingAction(event, text) != null);
 }

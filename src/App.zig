@@ -468,6 +468,13 @@ pub fn performAction(
         .undo => _ = try rt_app.performAction(.app, .undo, {}),
 
         .redo => _ = try rt_app.performAction(.app, .redo, {}),
+        inline .tab_history_back,
+        .tab_history_forward,
+        => |_, tag| _ = try rt_app.performAction(
+            .app,
+            @field(apprt.action.Action.Key, @tagName(tag)),
+            {},
+        ),
     }
 }
 

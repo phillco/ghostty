@@ -653,12 +653,13 @@ extension Ghostty {
                 return gotoTab(app, target: target, tab: action.action.goto_tab)
 
             case GHOSTTY_ACTION_TAB_HISTORY_BACK, GHOSTTY_ACTION_TAB_HISTORY_FORWARD:
-                guard target.tag == GHOSTTY_TARGET_SURFACE,
-                      let surface = target.target.surface,
-                      surfaceView(from: surface)?.window?.windowController is TerminalController
-                else { return false }
                 return MainActor.assumeIsolated {
-                    action.tag == GHOSTTY_ACTION_TAB_HISTORY_BACK
+                    if target.tag == GHOSTTY_TARGET_SURFACE {
+                        guard let surface = target.target.surface,
+                              surfaceView(from: surface)?.window?.windowController is TerminalController
+                        else { return false }
+                    }
+                    return action.tag == GHOSTTY_ACTION_TAB_HISTORY_BACK
                         ? TabHistory.shared.back()
                         : TabHistory.shared.forward()
                 }
