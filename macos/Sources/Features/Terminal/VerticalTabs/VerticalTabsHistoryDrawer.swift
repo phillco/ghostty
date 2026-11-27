@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The History drawer docked under the tab list: `TabHistory` newest first,
@@ -5,27 +6,51 @@ import SwiftUI
 struct VerticalTabsHistoryDrawer: View {
     @ObservedObject var store: VerticalTabsStore
     @ObservedObject var settings: VerticalTabsSettings
-    /// The most the rows may take; they scroll past `vertical-tabs-recents-limit` or this.
-    var maxListHeight: CGFloat = .infinity
+    let sidebarHeight: CGFloat
     @Environment(\.colorScheme) private var colorScheme
-
-    /// The share of the sidebar's height the rows may take.
-    static let maxHeightShare: CGFloat = 0.35
+    @State private var isPeeking = false
+    @State private var dragStartHeight: CGFloat?
+    @State private var dragHeight: CGFloat?
 
     private var history: VerticalTabs.HistoryState { store.history }
-    private var metrics: Metrics { Metrics(sidebarFontSize: settings.fontSize) }
+    private var metrics: Metrics {
+        Metrics(sidebarFontSize: settings.fontSize, override: settings.config.historyFontSize)
+    }
+    private var isOpen: Bool { settings.historyPinned || isPeeking }
+    private var maxListHeight: CGFloat {
+        metrics.maxListHeight(sidebarHeight: sidebarHeight, share: settings.config.historyMaxHeight)
+    }
+    private var listHeight: CGFloat {
+        let visible = min(history.rows.count, settings.config.historyLimit)
+        let cap = dragHeight ?? settings.historyHeight ?? maxListHeight
+        return Self.listHeight(rows: visible, metrics: metrics, max: min(cap, maxListHeight))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !settings.historyCollapsed, !history.rows.isEmpty {
+            if isOpen, !history.rows.isEmpty {
                 list
             }
         }
         .background(Color.black.opacity(colorScheme == .dark ? 0.14 : 0.035))
+        .background { if isPeeking { HistoryPeekMonitor(dismiss: dismissPeek) } }
         .overlay(alignment: .top) {
             Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
         }
+        .overlay(alignment: .top) {
+            if isOpen, !history.rows.isEmpty {
+                HistoryResizeHandle(resize: resize, reset: { settings.setHistoryHeight(nil) })
+                    .frame(height: 6)
+                    .offset(y: -2)
+                    .onDisappear {
+                        dragStartHeight = nil
+                        dragHeight = nil
+                    }
+            }
+        }
+        .onChange(of: settings.historyPinned) { _ in dismissPeek() }
+        .onChange(of: history.currentID) { _ in dismissPeek() }
         // Rows come and go in one frame, like the tab list.
         .transaction { $0.animation = nil }
     }
@@ -34,72 +59,106 @@ struct VerticalTabsHistoryDrawer: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Button {
-                settings.historyCollapsed.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: settings.historyCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: metrics.fontSize - 2.5, weight: .bold))
-                        .frame(width: metrics.markerWidth)
-                    Text("History")
-                        .font(.system(size: metrics.fontSize + 0.5, weight: .semibold))
-                    if let position = history.position {
-                        Text("\(position.current)/\(position.count)")
-                            .font(.system(size: metrics.fontSize - 0.5).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .padding(.leading, 2)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
+            if settings.historyPinned {
+                headerLabel
+            } else {
+                Button { isPeeking.toggle() } label: { headerLabel }
+                    .buttonStyle(.plain)
+                    .help(isPeeking ? "Hide History" : "Peek at History")
             }
-            .buttonStyle(.plain)
-            .help(settings.historyCollapsed ? "Show History" : "Hide History")
 
-            stepButton("chevron.left", enabled: history.canGoBack, help: "Back (⌘[ or Mouse Back)") {
+            headerButton("chevron.left", enabled: history.canGoBack, help: "Back (⌘[ or Mouse Back)") {
+                dismissPeek()
                 store.host?.historyBack()
             }
-            stepButton("chevron.right", enabled: history.canGoForward, help: "Forward (⌘] or Mouse Forward)") {
+            headerButton("chevron.right", enabled: history.canGoForward, help: "Forward (⌘] or Mouse Forward)") {
+                dismissPeek()
                 store.host?.historyForward()
             }
+            headerButton(
+                settings.historyPinned ? "pin.fill" : "pin",
+                help: settings.historyPinned ? "Auto-Hide History" : "Pin History",
+                rotation: settings.historyPinned ? 0 : 45
+            ) {
+                dismissPeek()
+                settings.historyPinned.toggle()
+            }
         }
+        .lineLimit(1)
         .foregroundStyle(.secondary)
         .padding(.leading, VerticalTabsMetrics.sidebarGutter + metrics.rowPadding)
         .padding(.trailing, VerticalTabsMetrics.sidebarGutter + 2)
         .frame(height: metrics.headerHeight)
     }
 
-    private func stepButton(
-        _ symbol: String, enabled: Bool, help: String, action: @escaping () -> Void
+    private var headerLabel: some View {
+        HStack(spacing: metrics.spacing) {
+            Text("History")
+                .font(.system(size: metrics.fontSize + 0.5, weight: .semibold))
+            if let position = history.position {
+                Text("\(position.current)/\(position.count)")
+                    .font(.system(size: metrics.fontSize - 0.5).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    private func headerButton(
+        _ symbol: String, enabled: Bool = true, help: String, rotation: Double = 0, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: metrics.fontSize - 1, weight: .semibold))
-                .frame(width: metrics.stepButtonWidth, height: metrics.headerHeight - 6)
+                .rotationEffect(.degrees(rotation))
+                .frame(
+                    width: min(metrics.stepButtonWidth, settings.width / 6),
+                    height: metrics.headerHeight - metrics.spacing)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .opacity(enabled ? 1 : 0.35)
         .disabled(!enabled)
         .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func dismissPeek() {
+        if isPeeking { isPeeking = false }
+    }
+
+    private func resize(by delta: CGFloat, finished: Bool) {
+        let start = dragStartHeight ?? listHeight
+        let height = metrics.clampListHeight(start + delta, max: maxListHeight)
+        if finished {
+            settings.setHistoryHeight(height)
+            dragHeight = nil
+            dragStartHeight = nil
+        } else {
+            dragStartHeight = start
+            dragHeight = height
+        }
     }
 
     // MARK: List
 
     private var list: some View {
-        let visible = min(history.rows.count, max(1, settings.config.recentsLimit))
-        let height = Self.listHeight(rows: visible, metrics: metrics, max: maxListHeight)
+        let height = listHeight
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
                     ForEach(history.rows) { row in
                         HistoryRowView(row: row, metrics: metrics) {
+                            dismissPeek()
                             store.host?.jumpHistory(to: row.id)
                         }
                         .id(row.id)
                     }
                 }
                 .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
+                .padding(.bottom, metrics.listBottomPadding)
             }
             .frame(height: height, alignment: .top)
             .onAppear { scrollToCurrent(proxy, anchor: .center) }
@@ -114,7 +173,7 @@ struct VerticalTabsHistoryDrawer: View {
     /// `rows` rows tall, but never over `max` (at least one row shows).
     static func listHeight(rows: Int, metrics: Metrics, max: CGFloat) -> CGFloat {
         let full = CGFloat(rows) * metrics.rowHeight + metrics.listBottomPadding
-        return Swift.max(metrics.rowHeight, Swift.min(full, max))
+        return metrics.clampListHeight(full, max: max)
     }
 
     private func scrollToCurrent(_ proxy: ScrollViewProxy, anchor: UnitPoint?) {
@@ -122,12 +181,12 @@ struct VerticalTabsHistoryDrawer: View {
         proxy.scrollTo(id, anchor: anchor)
     }
 
-    /// Sizes in proportion to the sidebar's font, staying well below it.
+    /// Sizes in proportion to the History font.
     struct Metrics: Equatable {
         let fontSize: CGFloat
 
-        init(sidebarFontSize: CGFloat) {
-            fontSize = min(11, max(10, (sidebarFontSize * 0.7 * 2).rounded() / 2))
+        init(sidebarFontSize: CGFloat, override: CGFloat? = nil) {
+            fontSize = override ?? min(11, max(10, (sidebarFontSize * 0.7 * 2).rounded() / 2))
         }
 
         var rowHeight: CGFloat { (fontSize * 1.8).rounded() }
@@ -136,7 +195,117 @@ struct VerticalTabsHistoryDrawer: View {
         var dotSize: CGFloat { max(5, (fontSize * 0.55).rounded()) }
         var rowPadding: CGFloat { (fontSize * 0.5).rounded() }
         var stepButtonWidth: CGFloat { (fontSize * 1.8).rounded() }
-        var listBottomPadding: CGFloat { 4 }
+        var listBottomPadding: CGFloat { (fontSize * 0.4).rounded() }
+        var spacing: CGFloat { (fontSize * 0.45).rounded() }
+
+        func maxListHeight(sidebarHeight: CGFloat, share: CGFloat) -> CGFloat {
+            max(rowHeight, sidebarHeight * share - headerHeight)
+        }
+
+        func clampListHeight(_ height: CGFloat, max: CGFloat) -> CGFloat {
+            Swift.max(rowHeight, Swift.min(height, max))
+        }
+    }
+}
+
+/// Use window coordinates because the divider moves under the pointer as it drags.
+private struct HistoryResizeHandle: NSViewRepresentable {
+    var resize: (CGFloat, Bool) -> Void
+    var reset: () -> Void
+
+    func makeNSView(context: Context) -> HandleView { HandleView() }
+
+    func updateNSView(_ view: HandleView, context: Context) {
+        view.resize = resize
+        view.reset = reset
+    }
+
+    final class HandleView: NSView {
+        var resize: ((CGFloat, Bool) -> Void)?
+        var reset: (() -> Void)?
+        private var startY: CGFloat?
+        private var dragged = false
+
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeUpDown) }
+
+        override func mouseDown(with event: NSEvent) {
+            dragged = false
+            if event.clickCount == 2 {
+                startY = nil
+                reset?()
+            } else {
+                startY = event.locationInWindow.y
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let startY else { return }
+            dragged = true
+            resize?(event.locationInWindow.y - startY, false)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { startY = nil }
+            guard dragged, let startY else { return }
+            resize?(event.locationInWindow.y - startY, true)
+        }
+    }
+}
+
+/// Observe outside clicks without taking focus from the terminal or consuming the click.
+private struct HistoryPeekMonitor: NSViewRepresentable {
+    let dismiss: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) { view.dismiss = dismiss }
+
+    final class MonitorView: NSView {
+        var dismiss: (() -> Void)?
+        private var monitor: Any?
+        private var keyObserver: NSObjectProtocol?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            if let keyObserver {
+                NotificationCenter.default.removeObserver(keyObserver)
+                self.keyObserver = nil
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            keyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismiss?() }
+            }
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+            ) { [weak self] event in
+                guard let self, let window = self.window else { return event }
+                if event.type == .keyDown {
+                    if event.window === window, event.keyCode == 53 {
+                        self.dismiss?()
+                        return nil
+                    }
+                    return event
+                }
+                // The separator's hit area extends two points above the drawer.
+                let point = self.convert(event.locationInWindow, from: nil)
+                if event.window !== window || !self.bounds.insetBy(dx: 0, dy: -2).contains(point) {
+                    self.dismiss?()
+                }
+                return event
+            }
+        }
     }
 }
 
@@ -151,7 +320,7 @@ private struct HistoryRowView: View {
     private var isCurrent: Bool { row.role == .current }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: metrics.spacing) {
             marker
                 .frame(width: metrics.markerWidth)
             Circle()

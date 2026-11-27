@@ -3473,9 +3473,22 @@ keybind: Keybinds = .{},
 /// ones. Other values are clamped to 7–28. Changes apply on config reload.
 @"vertical-tabs-secondary-font-size": f64 = 0,
 
-/// macOS only. The most rows the vertical tabs sidebar's History drawer
-/// (the tab history Mouse Back/Forward walk) shows before it scrolls, up to
-/// 20. `0` hides the drawer. Changes apply on config reload.
+/// macOS only. History drawer font size in points. `0` (the default) derives
+/// 10–11 points from the sidebar font, otherwise clamped to 7–28.
+/// Changes apply on config reload.
+@"vertical-tabs-history-font-size": f64 = 0,
+
+/// macOS only. The largest share of the vertical tabs sidebar the History
+/// drawer can occupy, clamped to 0.1–0.75. At least one row can show.
+/// Changes apply on config reload.
+@"vertical-tabs-history-max-height": f64 = 0.35,
+
+/// macOS only. The most History rows visible before scrolling, up to 50.
+/// `0` hides the drawer. If unset, uses `vertical-tabs-recents-limit`
+/// (default 6). Changes apply on config reload.
+@"vertical-tabs-history-limit": ?u16 = null,
+
+/// macOS only. Fallback for `vertical-tabs-history-limit`.
 @"vertical-tabs-recents-limit": u16 = 6,
 
 /// macOS only. Seconds a tab reached by `previous_tab`/`next_tab` must stay
@@ -3498,9 +3511,9 @@ keybind: Keybinds = .{},
 @"vertical-tabs-pill-max-chars": u16 = 12,
 
 /// macOS only. Whether a vertical tab whose agent session has new activity
-/// (but no unread reply) shows a dim blue bar down its leading edge. The
-/// bright bar for an unread reply always shows. Changes apply on config
-/// reload.
+/// (but no unread reply) shows a dim blue bar down its leading edge.
+/// `vertical-tabs-unread-style` controls unread replies. Changes apply
+/// on config reload.
 @"vertical-tabs-activity-indicator": bool = true,
 
 /// macOS only. How vertical tab rows lay out. Available values:
@@ -3558,6 +3571,50 @@ keybind: Keybinds = .{},
 /// menu toggle overrides this until the configured value changes.
 /// Changes apply on config reload.
 @"vertical-tabs-show-history": bool = true,
+
+/// macOS only. Sidebar width in points, clamped to
+/// `vertical-tabs-min-width` and `vertical-tabs-max-width`.
+/// `0` uses the saved width or 240. Dragging the divider overrides this
+/// until the configured width changes. Changes apply on config reload.
+@"vertical-tabs-width": f64 = 0,
+
+/// macOS only. Minimum sidebar width in points, at least 1.
+/// Nonpositive values use 160. Changes apply on config reload.
+@"vertical-tabs-min-width": f64 = 160,
+
+/// macOS only. Maximum sidebar width in points, at least the minimum.
+/// Nonpositive values use 420. Changes apply on config reload.
+@"vertical-tabs-max-width": f64 = 420,
+
+/// macOS only. Vertical padding above and below a tab row's contents,
+/// clamped to 0–24 points. Negative values derive it from the font size.
+/// Changes apply on config reload.
+@"vertical-tabs-row-padding": f64 = -1,
+
+/// macOS only. Vertical gap between rows, clamped to 0–24 points.
+/// Negative values derive it from the font size. Changes apply on config reload.
+@"vertical-tabs-row-gap": f64 = -1,
+
+/// macOS only. Vertical gap between group cards, clamped to 0–32 points.
+/// Negative values use 12 points. Changes apply on config reload.
+@"vertical-tabs-group-gap": f64 = -1,
+
+/// macOS only. Prominence of group card fills, borders and tints,
+/// clamped to 0–2.5. Changes apply on config reload.
+@"vertical-tabs-group-intensity": f64 = 1,
+
+/// macOS only. Relative intensity of inactive groups, clamped to 0–1.
+/// `1` gives inactive groups the same intensity as the selected group.
+/// Changes apply on config reload.
+@"vertical-tabs-group-inactive-intensity": f64 = 0.5,
+
+/// macOS only. Unread reply indicator: `bar-and-wash`, `bar`, `wash`, or
+/// `none`. Changes apply on config reload.
+@"vertical-tabs-unread-style": VerticalTabsUnreadStyle = .@"bar-and-wash",
+
+/// macOS only. Opacity of read, unselected two-line titles, clamped to
+/// 0.2–1. `1` keeps titles at full opacity. Changes apply on config reload.
+@"vertical-tabs-read-title-opacity": f64 = 0.74,
 
 /// The style of the macOS titlebar. Available values are: "native",
 /// "transparent", "tabs", and "hidden".
@@ -5690,6 +5747,14 @@ pub const VerticalTabsRowStyle = enum {
 pub const VerticalTabsLeadingSlot = enum { platform, project, status, none };
 
 pub const VerticalTabsTrailingSlot = enum { shortcut, age, none };
+
+/// See vertical-tabs-unread-style
+pub const VerticalTabsUnreadStyle = enum {
+    @"bar-and-wash",
+    bar,
+    wash,
+    none,
+};
 
 pub const WindowPaddingColor = enum {
     background,

@@ -760,7 +760,7 @@ struct VerticalTabsAgentTests {
         let wash = Hi.unreadWash(dark: dark)
         #expect(wash.leading > wash.trailing)
         #expect(wash.leading <= 0.16)
-        #expect(Hi.readTitleOpacity < 0.88)
+        #expect(VerticalTabsSettings.ConfigValues().readTitleOpacity < 0.88)
     }
 
     @MainActor

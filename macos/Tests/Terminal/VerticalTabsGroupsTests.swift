@@ -794,27 +794,44 @@ struct VerticalTabsGroupsTests {
 
     @Test func onlyTheSelectionsGroupKeepsItsFullTint() {
         typealias Em = VerticalTabsGroupStyle.Emphasis
-        #expect(Em.of(containsSelection: true, lit: false) == .active)
-        #expect(Em.of(containsSelection: true, lit: true) == .active)
-        #expect(Em.of(containsSelection: false, lit: false) == .inactive)
-        #expect(Em.of(containsSelection: false, lit: true) == .lit)
+        let active = Em.of(containsSelection: true, lit: false, intensity: 1, inactiveIntensity: 0.5)
+        let activeHovered = Em.of(containsSelection: true, lit: true, intensity: 1, inactiveIntensity: 0.5)
+        let inactive = Em.of(containsSelection: false, lit: false, intensity: 1, inactiveIntensity: 0.5)
+        let lit = Em.of(containsSelection: false, lit: true, intensity: 1, inactiveIntensity: 0.5)
+        #expect(active == activeHovered)
         // Inactive steps back about half; hover brings it partway, not all the way.
-        #expect(Em.inactive.fillOpacity == VerticalTabsGroupStyle.fillOpacity / 2)
-        #expect(Em.inactive.borderOpacity == VerticalTabsGroupStyle.borderOpacity / 2)
-        #expect(Em.inactive.saturation < Em.lit.saturation && Em.lit.saturation < Em.active.saturation)
-        #expect(Em.inactive.label < Em.lit.label && Em.lit.label < Em.active.label)
-        #expect(Em.inactive.label >= 0.7)
+        #expect(inactive.fillOpacity == VerticalTabsGroupStyle.fillOpacity / 2)
+        #expect(inactive.borderOpacity == VerticalTabsGroupStyle.borderOpacity / 2)
+        #expect(inactive.saturation < lit.saturation && lit.saturation < active.saturation)
+        #expect(inactive.label < lit.label && lit.label < active.label)
+        #expect(inactive.label >= 0.7)
         // Names and counts fade less than the marks: the final opacity of an
         // inactive name and of every header count is at least 0.85, for
         // light-mode contrast.
-        #expect(Em.inactive.nameOpacity == 0.85)
-        #expect(Em.inactive.nameOpacity > Em.inactive.label)
-        #expect(Em.inactive.nameOpacity < Em.lit.nameOpacity && Em.lit.nameOpacity < Em.active.nameOpacity)
+        #expect(inactive.nameOpacity == 0.85)
+        #expect(inactive.nameOpacity > inactive.label)
+        #expect(inactive.nameOpacity < lit.nameOpacity && lit.nameOpacity < active.nameOpacity)
         #expect(Em.countOpacity >= 0.85)
-        #expect(Em.inactive.pillCountOpacity >= 0.85 && Em.active.pillCountOpacity == 1)
+        #expect(inactive.pillCountOpacity >= 0.85 && active.pillCountOpacity == 1)
         // A collapsed pill holding the selection reads louder than the rest.
-        #expect(Em.active.pillFillOpacity > Em.lit.pillFillOpacity)
-        #expect(Em.lit.pillFillOpacity > Em.inactive.pillFillOpacity)
+        #expect(active.pillFillOpacity > lit.pillFillOpacity)
+        #expect(lit.pillFillOpacity > inactive.pillFillOpacity)
+    }
+
+    @Test func groupIntensityPreservesLegibilityAndCanMatchSelected() {
+        typealias Emphasis = VerticalTabsGroupStyle.Emphasis
+        let muted = Emphasis.of(containsSelection: false, lit: false, intensity: 1, inactiveIntensity: 0.5)
+        #expect(muted.surface == 0.5)
+        #expect(muted.saturation == 0.5)
+        let active = Emphasis.of(containsSelection: true, lit: false, intensity: 2.5, inactiveIntensity: 1)
+        let inactive = Emphasis.of(containsSelection: false, lit: true, intensity: 2.5, inactiveIntensity: 1)
+        #expect(active == inactive)
+        #expect(active.borderOpacity == 0.75)
+        let neutral = Emphasis.of(containsSelection: true, lit: false, intensity: 0, inactiveIntensity: 0)
+        #expect(neutral.fillOpacity == 0)
+        #expect(neutral.borderOpacity == 0)
+        #expect(neutral.saturation == 0)
+        #expect(neutral.nameOpacity == active.nameOpacity)
     }
 
     @Test func mutedTintKeepsItsHue() {

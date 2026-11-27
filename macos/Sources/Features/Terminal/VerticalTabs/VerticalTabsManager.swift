@@ -173,8 +173,9 @@ final class VerticalTabsManager: NSObject {
     }
 
     private func applyConfig(_ config: Ghostty.Config) {
-        // Fonts and the History drawer's height redraw through `settings`.
+        let previousWidth = settings.width
         settings.applyConfig(.init(config))
+        if isEnabled, settings.width != previousWidth { applyWidth() }
     }
 
     /// Posted (distributed) by tools that write our `VerticalTabs*` defaults.
@@ -650,7 +651,7 @@ final class VerticalTabsManager: NSObject {
 
     /// Live width while dragging the divider: only the visible window resizes.
     func setLiveWidth(_ width: CGFloat, in window: NSWindow?) {
-        let width = VerticalTabsSettings.clamp(width)
+        let width = settings.clampWidth(width)
         hosts.values.forEach { $0.setSidebarWidth(width) }
         if let window = window as? TerminalWindow {
             window.terminalViewContainerForVerticalTabs?.leadingInset = width
@@ -660,7 +661,11 @@ final class VerticalTabsManager: NSObject {
 
     /// Commits a width: persists it and applies it to every terminal window.
     func commitWidth(_ width: CGFloat) {
-        settings.width = VerticalTabsSettings.clamp(width)
+        settings.setWidth(width)
+        applyWidth()
+    }
+
+    private func applyWidth() {
         hosts.values.forEach { $0.setSidebarWidth(settings.width) }
         for window in terminalWindows {
             window.terminalViewContainerForVerticalTabs?.leadingInset = leadingInset(for: window)

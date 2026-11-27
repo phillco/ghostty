@@ -36,8 +36,6 @@ enum VerticalTabsSidebarItem: Identifiable {
 enum VerticalTabsGroupStyle {
     static let cornerRadius: CGFloat = 10
     static let innerPadding: CGFloat = 5
-    /// Between a card and its neighbors; each card's edge zones hold half.
-    static let gap: CGFloat = 12
     static let fillOpacity = 0.09
     static let borderOpacity = 0.3
 
@@ -57,25 +55,31 @@ enum VerticalTabsGroupStyle {
         /// sidebar.
         let nameOpacity: Double
 
-        static let active = Self(saturation: 1, surface: 1, label: 1, nameOpacity: 0.95)
-        static let inactive = Self(saturation: 0.5, surface: 0.5, label: 0.72, nameOpacity: 0.85)
-        static let lit = Self(saturation: 0.8, surface: 0.75, label: 0.9, nameOpacity: 0.9)
+        let strength: Double
 
         /// The header's count: never fainter than an inactive name, the
         /// legibility floor for small tinted text.
         static let countOpacity = 0.85
-        /// The collapsed pill's count, in its own capsule: full for the
-        /// selection's group.
-        var pillCountOpacity: Double { self == .active ? 1 : nameOpacity }
+        var pillCountOpacity: Double { max(nameOpacity, 0.7 + 0.3 * strength) }
 
-        static func of(containsSelection: Bool, lit: Bool) -> Self {
-            containsSelection ? .active : lit ? .lit : .inactive
+        static func of(
+            containsSelection: Bool, lit: Bool, intensity: Double, inactiveIntensity: Double
+        ) -> Self {
+            let strength = containsSelection ? 1 : inactiveIntensity
+            let surfaceStrength = lit ? (1 + strength) / 2 : strength
+            let saturationStrength = lit ? 0.6 + 0.4 * strength : strength
+            let label = lit ? 0.8 + 0.2 * strength : 0.44 + 0.56 * strength
+            return Self(
+                saturation: saturationStrength * intensity,
+                surface: surfaceStrength * intensity,
+                label: label, nameOpacity: 0.75 + 0.2 * surfaceStrength,
+                strength: strength)
         }
 
         var fillOpacity: Double { VerticalTabsGroupStyle.fillOpacity * surface }
         var borderOpacity: Double { VerticalTabsGroupStyle.borderOpacity * surface }
         /// A collapsed pill's fill, louder still when it holds the selection.
-        var pillFillOpacity: Double { self == .active ? 0.2 : 0.12 * surface }
+        var pillFillOpacity: Double { (0.04 + 0.16 * strength) * surface }
     }
 
     static func nsColor(_ color: VerticalTabs.GroupColor, saturationScale: CGFloat = 1) -> NSColor {
@@ -92,9 +96,9 @@ enum VerticalTabsGroupStyle {
         return NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return dark
-                ? NSColor(hue: hue, saturation: saturation * saturationScale, brightness: 0.92, alpha: 1)
+                ? NSColor(hue: hue, saturation: min(1, saturation * saturationScale), brightness: 0.92, alpha: 1)
                 : NSColor(
-                    hue: hue, saturation: min(1, saturation + 0.15) * saturationScale, brightness: 0.58, alpha: 1)
+                    hue: hue, saturation: min(1, (saturation + 0.15) * saturationScale), brightness: 0.58, alpha: 1)
         }
     }
 
@@ -128,6 +132,9 @@ struct VerticalTabsGroupCard: View {
     @ObservedObject var store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
     let secondarySize: CGFloat
+    let gap: CGFloat
+    let intensity: Double
+    let inactiveIntensity: Double
     /// Builds a member row: (row, first in group, last in group).
     let row: (VerticalTabRow, Bool, Bool) -> AnyView
 
@@ -140,14 +147,16 @@ struct VerticalTabsGroupCard: View {
 
     private var containsSelection: Bool { rows.contains(where: \.isSelected) }
     private var emphasis: VerticalTabsGroupStyle.Emphasis {
-        .of(containsSelection: containsSelection, lit: hovering || isDropTarget || menuOpen || capsuleHovered)
+        .of(
+            containsSelection: containsSelection, lit: hovering || isDropTarget || menuOpen || capsuleHovered,
+            intensity: intensity, inactiveIntensity: inactiveIntensity)
     }
     private var tint: Color { VerticalTabsGroupStyle.color(info.color, saturationScale: emphasis.saturation) }
     /// The header's (or pill's) dot and chevron.
     private func labelTint(_ opacity: Double) -> Color { tint.opacity(opacity * emphasis.label) }
     /// The name and count: the full tint, only slightly faded.
     private func textTint(_ opacity: Double) -> Color {
-        VerticalTabsGroupStyle.color(info.color).opacity(opacity)
+        VerticalTabsGroupStyle.color(info.color, saturationScale: intensity).opacity(opacity)
     }
     private var isRenaming: Bool { store.renamingGroupID == info.id }
     private var showsHeader: Bool { !info.name.isEmpty || isRenaming }
@@ -192,9 +201,10 @@ struct VerticalTabsGroupCard: View {
         // outside the card's content shape, which would clip their upper half.
         .overlay(alignment: .topTrailing) {
             if !showsHeader, showsMenuButton {
-                // Centered on the border; half the gap clears the card above.
+                // Keep the capsule clear of the preceding card, even with a zero gap.
+                let halfHeight = VerticalTabsGroupStyle.menuCapsuleHeight(menuSize(capsule: true)) / 2
                 capsule
-                    .offset(x: -8, y: -VerticalTabsGroupStyle.menuCapsuleHeight(menuSize(capsule: true)) / 2)
+                    .offset(x: -8, y: -min(halfHeight, gap / 2 + VerticalTabsGroupStyle.innerPadding))
                     .onHover { capsuleHovered = $0 }
             }
         }
@@ -438,7 +448,7 @@ struct VerticalTabsGroupCard: View {
     /// The gap above or below the card drops just outside it.
     private func edgeZone(after: Bool) -> some View {
         Color.clear
-            .frame(height: VerticalTabsGroupStyle.gap / 2)
+            .frame(height: gap / 2)
             .contentShape(Rectangle())
             .modifier(VerticalTabsDropTarget(target: .edge(info.id, after: after), store: store))
     }
@@ -449,7 +459,7 @@ struct VerticalTabsGroupCard: View {
             Capsule()
                 .fill(Color.accentColor)
                 .frame(height: 2)
-                .offset(y: (after ? 1 : -1) * (VerticalTabsGroupStyle.gap / 4 + 1))
+                .offset(y: (after ? 1 : -1) * (gap / 4 + 1))
                 .allowsHitTesting(false)
         }
     }

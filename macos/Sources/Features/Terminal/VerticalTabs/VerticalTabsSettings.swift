@@ -29,6 +29,14 @@ final class VerticalTabsSettings: ObservableObject {
         }
     }
 
+    enum UnreadStyle: String {
+        case barAndWash = "bar-and-wash"
+        case bar, wash, none
+
+        var showsBar: Bool { self == .barAndWash || self == .bar }
+        var showsWash: Bool { self == .barAndWash || self == .wash }
+    }
+
     enum TextSize: String, CaseIterable {
         case small
         case medium
@@ -54,12 +62,12 @@ final class VerticalTabsSettings: ObservableObject {
         /// nil: derived from the title size.
         var secondaryFontSize: CGFloat?
         /// History drawer rows before it scrolls; `0` hides it.
-        var recentsLimit = VerticalTabs.historyRowLimit
+        var historyLimit = VerticalTabs.historyRowLimit
         /// The ack dwell after previous/next; see `Agent.ackDwell`.
         var recentsDwell: TimeInterval = 1
         /// 0: no character limit (pills still stop at 40% of the sidebar).
         var pillMaxChars = 12
-        /// Draw the dim new-activity edge bar (the unread bar always draws).
+        /// Draw the dim new-activity edge bar.
         var activityIndicator = true
         var rowStyle: RowStyle = .twoLine
         var leadingTop: LeadingSlot = .platform
@@ -71,10 +79,21 @@ final class VerticalTabsSettings: ObservableObject {
         var showIdleTime = true
         var showShortcuts = true
         var showHistory = true
+        var historyFontSize: CGFloat?
+        var historyMaxHeight: CGFloat = 0.35
+        var width: CGFloat?
+        var widthRange = VerticalTabsSettings.defaultWidthRange
+        var rowPadding: CGFloat?
+        var rowGap: CGFloat?
+        var groupGap: CGFloat = 12
+        var groupIntensity: Double = 1
+        var groupInactiveIntensity: Double = 0.5
+        var unreadStyle: UnreadStyle = .barAndWash
+        var readTitleOpacity: Double = 0.74
     }
 
     static let defaultWidth: CGFloat = 240
-    static let widthRange: ClosedRange<CGFloat> = 160...420
+    static let defaultWidthRange: ClosedRange<CGFloat> = 160...420
 
     /// Pins not seen on any live tab for this long are dropped at launch.
     private static let pinExpiry: TimeInterval = 14 * 86_400
@@ -82,6 +101,7 @@ final class VerticalTabsSettings: ObservableObject {
     private enum Key {
         static let enabled = "VerticalTabsEnabled"
         static let width = "VerticalTabsWidth"
+        static let widthOverrides = "VerticalTabsWidthOverridesConfig"
         /// Retired with the two-line rows; removed at launch.
         static let density = "VerticalTabsDensity"
         /// The View Options menu's row style, and the configured style it overrides.
@@ -92,6 +112,9 @@ final class VerticalTabsSettings: ObservableObject {
         static let textSizeOverrides = "VerticalTabsTextSizeOverridesConfig"
         static let showIcons = "VerticalTabsShowIcons"
         static let historyCollapsed = "VerticalTabsHistoryCollapsed"
+        static let historyPinned = "VerticalTabsHistoryPinned"
+        static let historyHeight = "VerticalTabsHistoryHeight"
+        static let historyHeightLimit = "VerticalTabsHistoryHeightOverridesConfig"
         static let pins = "VerticalTabsPins"
         static let pinsSeen = "VerticalTabsPinsSeen"
         /// JSON `[VerticalTabs.Group]`.
@@ -110,8 +133,33 @@ final class VerticalTabsSettings: ObservableObject {
         didSet { save(enabled, Key.enabled) }
     }
 
-    @Published var width: CGFloat {
-        didSet { save(Double(width), Key.width) }
+    @Published private(set) var width: CGFloat
+
+    func clampWidth(_ width: CGFloat) -> CGFloat {
+        min(max(width, config.widthRange.lowerBound), config.widthRange.upperBound)
+    }
+
+    func setWidth(_ width: CGFloat) {
+        defaults.set(Double(clampWidth(width)), forKey: Key.width)
+        if let configured = config.width {
+            defaults.set(Double(configured), forKey: Key.widthOverrides)
+        } else {
+            defaults.removeObject(forKey: Key.widthOverrides)
+        }
+        loadWidth()
+    }
+
+    private func loadWidth() {
+        let saved = Self.savedWidth(in: defaults)
+        let overridden = defaults.object(forKey: Key.widthOverrides) as? Double
+        let configured = config.width.flatMap { Double($0) == overridden ? nil : $0 }
+        let effective = clampWidth(configured ?? saved)
+        if effective != width { width = effective }
+    }
+
+    private static func savedWidth(in defaults: UserDefaults) -> CGFloat {
+        let width = defaults.double(forKey: Key.width)
+        return width.isFinite && width > 0 ? CGFloat(width) : defaultWidth
     }
 
     /// The menu's row style while it overrides `config.rowStyle`; see `rowStyle`.
@@ -134,7 +182,15 @@ final class VerticalTabsSettings: ObservableObject {
     func applyConfig(_ values: ConfigValues) {
         // Also at a launch without one, so a later same-size key isn't overridden.
         if values.fontSize == nil { defaults.removeObject(forKey: Key.textSizeOverrides) }
+        let widthChanged = values.width != config.width
+        if values.width == nil || (configApplied && widthChanged) {
+            defaults.removeObject(forKey: Key.widthOverrides)
+        }
         let first = !configApplied
+        let previousHistoryLimit = first ? defaults.object(forKey: Key.historyHeightLimit) as? Int : config.historyLimit
+        if historyHeight != nil, previousHistoryLimit != values.historyLimit {
+            setHistoryHeight(nil)
+        }
         configApplied = true
         guard values != config else {
             // The real config at last: a stored row style override can be judged.
@@ -147,6 +203,7 @@ final class VerticalTabsSettings: ObservableObject {
         let fontChanged = values.fontSize != config.fontSize
         let styleChanged = values.rowStyle != config.rowStyle
         config = values
+        loadWidth()
         if styleChanged || first { loadRowStyleOverride() }
         loadViewOptionOverrides()
         guard fontChanged else { return }
@@ -303,9 +360,23 @@ final class VerticalTabsSettings: ObservableObject {
         set { setViewOption(.history, to: newValue) }
     }
 
-    /// The History drawer folded down to its header bar.
-    @Published var historyCollapsed: Bool {
-        didSet { save(historyCollapsed, Key.historyCollapsed) }
+    /// An unpinned drawer peeks per sidebar. Only its pinned state is shared.
+    @Published var historyPinned: Bool {
+        didSet { save(historyPinned, Key.historyPinned) }
+    }
+
+    /// A user-set cap on the rows' viewport, in points, until the configured row limit changes.
+    @Published private(set) var historyHeight: CGFloat?
+
+    func setHistoryHeight(_ height: CGFloat?) {
+        historyHeight = height
+        if let height {
+            defaults.set(Double(height), forKey: Key.historyHeight)
+            defaults.set(config.historyLimit, forKey: Key.historyHeightLimit)
+        } else {
+            defaults.removeObject(forKey: Key.historyHeight)
+            defaults.removeObject(forKey: Key.historyHeightLimit)
+        }
     }
 
     @Published var pins: VerticalTabs.Pins {
@@ -339,10 +410,12 @@ final class VerticalTabsSettings: ObservableObject {
         self.defaults = defaults
         let stored = Stored(defaults: defaults)
         enabled = stored.enabled
-        width = stored.width
+        let range = Self.defaultWidthRange
+        width = min(max(Self.savedWidth(in: defaults), range.lowerBound), range.upperBound)
         textSize = stored.textSize
         showIcons = stored.showIcons
-        historyCollapsed = stored.historyCollapsed
+        historyPinned = stored.historyPinned
+        historyHeight = stored.historyHeight
         pins = stored.pins
         pinsSeen = stored.pinsSeen
         groups = stored.groups
@@ -359,7 +432,7 @@ final class VerticalTabsSettings: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         if enabled != stored.enabled { enabled = stored.enabled }
-        if width != stored.width { width = stored.width }
+        loadWidth()
         loadRowStyleOverride()
         if textSize != stored.textSize { textSize = stored.textSize }
         if let size = config.fontSize {
@@ -368,7 +441,10 @@ final class VerticalTabsSettings: ObservableObject {
         }
         loadViewOptionOverrides()
         if showIcons != stored.showIcons { showIcons = stored.showIcons }
-        if historyCollapsed != stored.historyCollapsed { historyCollapsed = stored.historyCollapsed }
+        if historyPinned != stored.historyPinned { historyPinned = stored.historyPinned }
+        let storedLimit = defaults.object(forKey: Key.historyHeightLimit) as? Int
+        let height = !configApplied || storedLimit == config.historyLimit ? stored.historyHeight : nil
+        if historyHeight != height { historyHeight = height }
         if pins != stored.pins { pins = stored.pins }
         if groups != stored.groups { groups = stored.groups }
         pinsSeen = stored.pinsSeen
@@ -378,10 +454,10 @@ final class VerticalTabsSettings: ObservableObject {
     /// Every preference as stored, with defaults applied and expired pins dropped.
     private struct Stored {
         let enabled: Bool
-        let width: CGFloat
         let textSize: TextSize
         let showIcons: Bool
-        let historyCollapsed: Bool
+        let historyPinned: Bool
+        let historyHeight: CGFloat?
         let pins: VerticalTabs.Pins
         let pinsSeen: [String: Double]
         let groups: [VerticalTabs.Group]
@@ -391,11 +467,12 @@ final class VerticalTabsSettings: ObservableObject {
 
         init(defaults: UserDefaults) {
             enabled = defaults.bool(forKey: Key.enabled)
-            let storedWidth = defaults.double(forKey: Key.width)
-            width = storedWidth > 0 ? VerticalTabsSettings.clamp(CGFloat(storedWidth)) : VerticalTabsSettings.defaultWidth
             textSize = defaults.string(forKey: Key.textSize).flatMap(TextSize.init(rawValue:)) ?? .medium
             showIcons = defaults.object(forKey: Key.showIcons) as? Bool ?? true
-            historyCollapsed = defaults.bool(forKey: Key.historyCollapsed)
+            historyPinned = defaults.object(forKey: Key.historyPinned) as? Bool
+                ?? !defaults.bool(forKey: Key.historyCollapsed)
+            let height = defaults.double(forKey: Key.historyHeight)
+            historyHeight = height.isFinite && height > 0 ? CGFloat(height) : nil
             let seen = defaults.dictionary(forKey: Key.pinsSeen) as? [String: Double] ?? [:]
 
             // Drop pins whose tab has been gone for a long time (closed tabs never come back).
@@ -418,10 +495,6 @@ final class VerticalTabsSettings: ObservableObject {
         }
     }
 
-    static func clamp(_ width: CGFloat) -> CGFloat {
-        min(max(width, widthRange.lowerBound), widthRange.upperBound)
-    }
-
     /// Records that these pin keys matched live tabs. Writes at most once a day per key.
     func markSeen(_ keys: [String]) {
         let now = Date().timeIntervalSince1970
@@ -439,7 +512,7 @@ extension VerticalTabsSettings.ConfigValues {
         self.init(
             fontSize: config.verticalTabsFontSize,
             secondaryFontSize: config.verticalTabsSecondaryFontSize,
-            recentsLimit: config.verticalTabsRecentsLimit,
+            historyLimit: config.verticalTabsHistoryLimit,
             recentsDwell: config.verticalTabsRecentsDwell,
             pillMaxChars: config.verticalTabsPillMaxChars,
             activityIndicator: config.verticalTabsActivityIndicator,
@@ -452,6 +525,17 @@ extension VerticalTabsSettings.ConfigValues {
             showFolders: config.verticalTabsShowFolders,
             showIdleTime: config.verticalTabsShowIdleTime,
             showShortcuts: config.verticalTabsShowShortcuts,
-            showHistory: config.verticalTabsShowHistory)
+            showHistory: config.verticalTabsShowHistory,
+            historyFontSize: config.verticalTabsHistoryFontSize,
+            historyMaxHeight: config.verticalTabsHistoryMaxHeight,
+            width: config.verticalTabsWidth,
+            widthRange: config.verticalTabsWidthRange,
+            rowPadding: config.verticalTabsRowPadding,
+            rowGap: config.verticalTabsRowGap,
+            groupGap: config.verticalTabsGroupGap,
+            groupIntensity: config.verticalTabsGroupIntensity,
+            groupInactiveIntensity: config.verticalTabsGroupInactiveIntensity,
+            unreadStyle: config.verticalTabsUnreadStyle,
+            readTitleOpacity: config.verticalTabsReadTitleOpacity)
     }
 }

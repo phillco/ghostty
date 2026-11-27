@@ -66,7 +66,7 @@ final class VerticalTabsStore: ObservableObject {
     var draggingGroupID: UUID?
     var dragPayload: String?
     @Published var drop: DropIndicator?
-    /// A drag is under way: with Pinned empty, the Open header offers a Pin drop chip.
+    /// A drag is under way: with Pinned empty, the toolbar offers a Pin drop chip.
     @Published private(set) var isDragging = false
     private var dragEndTimer: Timer?
 

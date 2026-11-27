@@ -16,11 +16,8 @@ struct VerticalTabsSidebar: View {
             VStack(spacing: 0) {
                 header
                 list
-                if settings.showHistory, settings.config.recentsLimit > 0 {
-                    // A short window keeps most of its height for the tabs.
-                    VerticalTabsHistoryDrawer(
-                        store: store, settings: settings,
-                        maxListHeight: geometry.size.height * VerticalTabsHistoryDrawer.maxHeightShare)
+                if settings.showHistory, settings.config.historyLimit > 0 {
+                    VerticalTabsHistoryDrawer(store: store, settings: settings, sidebarHeight: geometry.size.height)
                 }
             }
         }
@@ -42,7 +39,12 @@ struct VerticalTabsSidebar: View {
                 .onExitCommand { store.host?.cancelFilter() }
                 .help("Filter tabs by title or folder (⌥⌘F)")
 
-            viewOptions
+            // Offer a pin target in the toolbar without moving the rows under the drag.
+            if store.isDragging, store.pinned.isEmpty, !isFiltering {
+                pinDropChip
+            } else {
+                viewOptions
+            }
 
             Button { store.host?.newTab() } label: {
                 Image(systemName: "plus")
@@ -81,7 +83,7 @@ struct VerticalTabsSidebar: View {
             Toggle("Shortcuts", isOn: $settings.showShortcuts)
             Toggle("Icons", isOn: $settings.showIcons)
             Toggle("History", isOn: $settings.showHistory)
-                .disabled(settings.config.recentsLimit == 0)
+                .disabled(settings.config.historyLimit == 0)
         } label: {
             Image(systemName: "slider.horizontal.3")
         }
@@ -122,9 +124,9 @@ struct VerticalTabsSidebar: View {
                     if !store.pinned.isEmpty {
                         dropHeader(pinned: true) { Text("Pinned") }
                         section(store.pinned)
+                        dropHeader(pinned: false) { Text("Tabs") }
                     }
 
-                    dropHeader(pinned: false) { Text("Open Tabs") }
                     section(store.open)
                 }
             }
@@ -160,28 +162,25 @@ struct VerticalTabsSidebar: View {
             }
         }
         .modifier(VerticalTabsDropTarget(target: .section(pinned: pinned), store: store))
-        // With no Pinned section to drop on, a drag offers one here: in the
-        // header, so nothing under the pointer moves when the drag starts.
-        .overlay(alignment: .trailing) {
-            if !pinned, store.isDragging, store.pinned.isEmpty { pinDropChip }
-        }
     }
 
     private var pinDropChip: some View {
         let active = store.drop?.mark == .section(pinned: true)
         return Label("Pin", systemImage: "pin.fill")
-            .font(.system(size: max(9, settings.secondaryFontSize - 1), weight: .semibold))
+            .font(.system(size: min(12, max(9, settings.secondaryFontSize - 1)), weight: .semibold))
             .foregroundStyle(active ? Color.white : Color.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(active ? Color.accentColor : Color.primary.opacity(0.1)))
-            .padding(.trailing, metrics.rowPadding)
+            .fixedSize()
             .modifier(VerticalTabsDropTarget(target: .section(pinned: true), store: store))
             .help("Drop to pin")
     }
 
     private var metrics: VerticalTabsMetrics {
-        VerticalTabsMetrics(fontSize: settings.fontSize, secondarySize: settings.secondaryFontSize)
+        VerticalTabsMetrics(
+            fontSize: settings.fontSize, secondarySize: settings.secondaryFontSize,
+            verticalPadding: settings.config.rowPadding, rowGapOverride: settings.config.rowGap)
     }
 
     private var rowStyle: VerticalTabRowStyle {
@@ -199,7 +198,9 @@ struct VerticalTabsSidebar: View {
             trailingTop: settings.config.trailingTop,
             trailingBottom: settings.config.trailingBottom,
             showJobs: settings.config.showJobs,
-            activityIndicator: settings.config.activityIndicator)
+            activityIndicator: settings.config.activityIndicator,
+            unreadStyle: settings.config.unreadStyle,
+            readTitleOpacity: settings.config.readTitleOpacity)
     }
 
     /// Rows that can't be dragged or dropped on: filter results.
@@ -216,7 +217,8 @@ struct VerticalTabsSidebar: View {
             case let .group(info, members):
                 VerticalTabsGroupCard(
                     info: info, rows: members, store: store, metrics: metrics,
-                    secondarySize: settings.secondaryFontSize
+                    secondarySize: settings.secondaryFontSize, gap: settings.config.groupGap,
+                    intensity: settings.config.groupIntensity, inactiveIntensity: settings.config.groupInactiveIntensity
                 ) { row, first, last in
                     AnyView(draggableRow(row, first: first, last: last, inCard: true))
                 }
@@ -334,6 +336,8 @@ struct VerticalTabsSidebar: View {
 struct VerticalTabsMetrics: Equatable {
     let fontSize: CGFloat
     let secondarySize: CGFloat
+    var verticalPadding: CGFloat?
+    var rowGapOverride: CGFloat?
 
     /// Between the sidebar's edges and its rows; the unread bar lives here.
     static let sidebarGutter: CGFloat = 6
@@ -341,7 +345,9 @@ struct VerticalTabsMetrics: Equatable {
     var minRowHeight: CGFloat { (fontSize * 1.9).rounded() }
     /// Space between rows. Each row pads half of it, so the gap (and the drop
     /// indicator drawn in it) stays inside a row's drop target.
-    var rowGap: CGFloat { max(2, (fontSize * 0.18).rounded()) }
+    var rowGap: CGFloat { rowGapOverride ?? max(2, (fontSize * 0.18).rounded()) }
+    var compactMinHeight: CGFloat? { verticalPadding == nil ? minRowHeight : nil }
+    var compactVerticalPadding: CGFloat { verticalPadding ?? 0 }
     var rowPadding: CGFloat { (fontSize * 0.55).rounded() }
     var itemSpacing: CGFloat { (fontSize * 0.42).rounded() }
     var spacerMin: CGFloat { max(3, (fontSize * 0.28).rounded()) }
@@ -356,7 +362,7 @@ struct VerticalTabsMetrics: Equatable {
     /// The leading column both lines share when either slot is enabled.
     var railWidth: CGFloat { (fontSize * 1.08).rounded() }
     var railSpacing: CGFloat { max(3, (fontSize * 0.38).rounded()) }
-    var twoLineVerticalPadding: CGFloat { max(2, (fontSize * 0.38).rounded()) }
+    var twoLineVerticalPadding: CGFloat { verticalPadding ?? max(2, (fontSize * 0.38).rounded()) }
     var lineSpacing: CGFloat { max(1, (fontSize * 0.15).rounded()) }
     /// `2/3`, `⚙2`, `⌘1`.
     var chipSize: CGFloat { max(9, secondarySize - 1) }
@@ -377,8 +383,6 @@ struct VerticalTabsMetrics: Equatable {
 /// an unread reply's blue wash, tuned per appearance.
 enum VerticalTabsRowHighlight {
     static let hoverFill = 0.05
-    /// A read two-line title, a step behind selected and unread ones (as in Slack).
-    static let readTitleOpacity = 0.74
 
     /// The selected pill's neutral lift, as white's opacity: over any group
     /// tint, still clearly above hover. A light sidebar gets a near-white
@@ -460,6 +464,8 @@ private struct VerticalTabRowStyle: Equatable {
     let showJobs: Bool
     /// `vertical-tabs-activity-indicator`: draw the dim activity bar.
     let activityIndicator: Bool
+    let unreadStyle: VerticalTabsSettings.UnreadStyle
+    let readTitleOpacity: Double
 }
 
 private struct VerticalTabRowView: View {
@@ -495,13 +501,13 @@ private struct VerticalTabRowView: View {
     var body: some View {
         Group {
             switch style.rowStyle {
-            case .compact: compact
+            case .compact: compact.padding(.vertical, style.metrics.compactVerticalPadding)
             case .twoLine: twoLine
             }
         }
         .padding(.horizontal, style.metrics.rowPadding)
         .frame(
-            maxWidth: .infinity, minHeight: style.rowStyle == .compact ? style.metrics.minRowHeight : nil,
+            maxWidth: .infinity, minHeight: style.rowStyle == .compact ? style.metrics.compactMinHeight : nil,
             alignment: .leading)
         // Compact rows keep status in the leading padding, like Mail's unread
         // dot, so titles stay aligned and narrow rows lose nothing to it.
@@ -559,7 +565,7 @@ private struct VerticalTabRowView: View {
                     Color.primary.opacity(VerticalTabsRowHighlight.selectedRim(dark: dark)), lineWidth: 1))
         } else {
             ZStack {
-                if shownEdge == .unread {
+                if shownEdge == .unread, style.unreadStyle.showsWash {
                     let wash = VerticalTabsRowHighlight.unreadWash(dark: dark)
                     let blue = Color(nsColor: .systemBlue)
                     shape.fill(LinearGradient(
@@ -864,36 +870,53 @@ private struct VerticalTabRowView: View {
     private func agentLine(
         _ status: VerticalTabs.Agent.Display, primary: Text?, parts: LineTwoParts, measured: CGFloat
     ) -> some View {
-        let folder = parts.folder && !leadingLayout.showsProject ? self.folder : nil
-        return HStack(spacing: style.metrics.itemSpacing) {
-            if leadingLayout.showsInlineStatus { statusMark(status) }
-            if let primary {
-                primary
-                    .truncationMode(.tail)
-                    .frame(minWidth: 0, idealWidth: measured, alignment: .leading)
-                    .layoutPriority(2)
-            } else if parts.word {
-                Text(status >= .working ? "Working" : "Idle")
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-            }
-            if parts.progress, let progress = progress(status) {
-                VerticalTabsAgentBadges.ProgressChip(text: progress, metrics: style.metrics)
-            }
-            if let folder {
-                if primary != nil || parts.word {
-                    Text("·").foregroundStyle(.tertiary)
+        let layout = leadingLayout
+        let folder = parts.folder && !layout.showsProject ? self.folder : nil
+        let progress = parts.progress ? progress(status) : nil
+        let trailing = parts.trailing ? trailingBottom : .none
+        let showJobs = style.showJobs && row.badge.jobs > 0
+        let spacing = style.metrics.itemSpacing
+        let hasLeading = layout.showsInlineStatus || primary != nil || parts.word || progress != nil || folder != nil
+        return HStack(spacing: 0) {
+            HStack(spacing: spacing) {
+                if layout.showsInlineStatus { statusMark(status) }
+                if let primary {
+                    primary
+                        .truncationMode(.tail)
+                        .frame(minWidth: 0, idealWidth: measured, alignment: .leading)
+                        .layoutPriority(2)
+                } else if parts.word {
+                    Text(status >= .working ? "Working" : "Idle")
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
-                VerticalTabsWidthLimit(max: style.metrics.folderMaxWidth) { folderLabel(folder) }
-                    .layoutPriority(1)
+                if let progress {
+                    VerticalTabsAgentBadges.ProgressChip(text: progress, metrics: style.metrics)
+                }
+                if let folder {
+                    if primary != nil || parts.word {
+                        Text("·").foregroundStyle(.tertiary)
+                    }
+                    VerticalTabsWidthLimit(max: style.metrics.folderMaxWidth) { folderLabel(folder) }
+                        .layoutPriority(1)
+                }
             }
-            Spacer(minLength: style.metrics.spacerMin)
-            if row.bell { bell }
-            if style.showJobs, row.badge.jobs > 0 {
-                VerticalTabsAgentBadges.JobsPill(
-                    count: row.badge.jobs, blocked: row.badge.hasBlockedJob, metrics: style.metrics)
+            // Let a short note leave room for right-alignment and a long one fill
+            // up to the single gap. The inner ideal widths still rank the fallbacks.
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if row.bell || showJobs || trailing != .none {
+                HStack(spacing: spacing) {
+                    if row.bell { bell }
+                    if showJobs {
+                        VerticalTabsAgentBadges.JobsPill(
+                            count: row.badge.jobs, blocked: row.badge.hasBlockedJob, metrics: style.metrics)
+                    }
+                    trailingMark(trailing)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.leading, hasLeading ? spacing : 0)
             }
-            if parts.trailing { trailingMark(trailingBottom) }
         }
     }
 
@@ -965,7 +988,7 @@ private struct VerticalTabRowView: View {
 
     private var titleOpacity: Double {
         style.rowStyle == .twoLine && !row.isSelected && row.edge != .unread
-            ? VerticalTabsRowHighlight.readTitleOpacity : 1
+            ? style.readTitleOpacity : 1
     }
 
     private func finishRename(commit: Bool) {
@@ -1003,7 +1026,7 @@ private struct VerticalTabRowView: View {
 
     @ViewBuilder
     private var edgeBar: some View {
-        if let edge = shownEdge {
+        if let edge = shownEdge, edge != .unread || style.unreadStyle.showsBar {
             VerticalTabsAgentBadges.EdgeBar(
                 edge: edge, metrics: style.metrics,
                 inset: style.rowStyle == .twoLine ? style.metrics.twoLineVerticalPadding : nil,

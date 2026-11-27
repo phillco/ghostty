@@ -160,9 +160,52 @@ extension Ghostty {
             Self.pointSize(double("vertical-tabs-secondary-font-size"), in: 7...28)
         }
 
+        var verticalTabsHistoryFontSize: CGFloat? {
+            Self.pointSize(double("vertical-tabs-history-font-size"), in: 7...28)
+        }
+
+        var verticalTabsHistoryMaxHeight: CGFloat {
+            boundedDouble("vertical-tabs-history-max-height", default: 0.35, in: 0.1...0.75)
+        }
+
         /// The History drawer's visible rows; `0` hides it.
-        var verticalTabsRecentsLimit: Int {
-            min(Int(uint("vertical-tabs-recents-limit") ?? UInt32(VerticalTabs.historyRowLimit)), 20)
+        var verticalTabsHistoryLimit: Int {
+            let limit = uint("vertical-tabs-history-limit") ?? uint("vertical-tabs-recents-limit")
+            return min(limit.map(Int.init) ?? VerticalTabs.historyRowLimit, 50)
+        }
+
+        var verticalTabsWidth: CGFloat? {
+            guard let width = double("vertical-tabs-width"), width.isFinite, width > 0 else { return nil }
+            return CGFloat(width)
+        }
+
+        var verticalTabsWidthRange: ClosedRange<CGFloat> {
+            let range = VerticalTabsSettings.defaultWidthRange
+            let lower = Self.pointSize(double("vertical-tabs-min-width"), in: 1...CGFloat.greatestFiniteMagnitude)
+                ?? range.lowerBound
+            let upper = Self.pointSize(double("vertical-tabs-max-width"), in: lower...CGFloat.greatestFiniteMagnitude)
+                ?? max(lower, range.upperBound)
+            return lower...upper
+        }
+
+        var verticalTabsRowPadding: CGFloat? { automaticSpacing("vertical-tabs-row-padding", max: 24) }
+        var verticalTabsRowGap: CGFloat? { automaticSpacing("vertical-tabs-row-gap", max: 24) }
+        var verticalTabsGroupGap: CGFloat { automaticSpacing("vertical-tabs-group-gap", max: 32) ?? 12 }
+
+        var verticalTabsGroupIntensity: Double {
+            boundedDouble("vertical-tabs-group-intensity", default: 1, in: 0...2.5)
+        }
+
+        var verticalTabsGroupInactiveIntensity: Double {
+            boundedDouble("vertical-tabs-group-inactive-intensity", default: 0.5, in: 0...1)
+        }
+
+        var verticalTabsUnreadStyle: VerticalTabsSettings.UnreadStyle {
+            configEnum("vertical-tabs-unread-style") ?? .barAndWash
+        }
+
+        var verticalTabsReadTitleOpacity: Double {
+            boundedDouble("vertical-tabs-read-title-opacity", default: 0.74, in: 0.2...1)
         }
 
         var tabHistorySettleDelay: TimeInterval {
@@ -179,12 +222,7 @@ extension Ghostty {
 
         /// `vertical-tabs-row-style`; `two-line` when unset or unknown.
         var verticalTabsRowStyle: VerticalTabsSettings.RowStyle {
-            guard let config = self.config else { return .twoLine }
-            var v: UnsafePointer<Int8>?
-            let key = "vertical-tabs-row-style"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))),
-                  let ptr = v else { return .twoLine }
-            return VerticalTabsSettings.RowStyle(rawValue: String(cString: ptr)) ?? .twoLine
+            configEnum("vertical-tabs-row-style") ?? .twoLine
         }
 
         var verticalTabsLeadingTop: VerticalTabsSettings.LeadingSlot {
@@ -245,6 +283,16 @@ extension Ghostty {
         /// A configured dwell capped at 30s; the 1s default when negative or not finite.
         static func recentsDwell(_ value: Double) -> TimeInterval {
             value.isFinite && value >= 0 ? min(value, 30) : 1
+        }
+
+        private func boundedDouble(_ key: String, default fallback: Double, in range: ClosedRange<Double>) -> Double {
+            guard let value = double(key), value.isFinite else { return fallback }
+            return min(max(value, range.lowerBound), range.upperBound)
+        }
+
+        private func automaticSpacing(_ key: String, max: CGFloat) -> CGFloat? {
+            guard let value = double(key), value.isFinite, value >= 0 else { return nil }
+            return min(CGFloat(value), max)
         }
 
         private func double(_ key: String) -> Double? {

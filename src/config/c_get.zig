@@ -148,6 +148,22 @@ test "c_get: vertical tabs" {
     try testing.expect(get(&c, .@"vertical-tabs-recents-limit", &limit));
     try testing.expectEqual(@as(c_uint, 7), limit);
 
+    // Absence allows the caller to fall back to the legacy key. Zero is explicit.
+    try testing.expect(!get(&c, .@"vertical-tabs-history-limit", &limit));
+    c.@"vertical-tabs-history-limit" = 0;
+    try testing.expect(get(&c, .@"vertical-tabs-history-limit", &limit));
+    try testing.expectEqual(@as(c_uint, 0), limit);
+    c.@"vertical-tabs-history-limit" = 50;
+    try testing.expect(get(&c, .@"vertical-tabs-history-limit", &limit));
+    try testing.expectEqual(@as(c_uint, 50), limit);
+
+    var style: [*:0]const u8 = undefined;
+    try testing.expect(get(&c, .@"vertical-tabs-unread-style", @ptrCast(&style)));
+    try testing.expectEqualStrings("bar-and-wash", std.mem.sliceTo(style, 0));
+    c.@"vertical-tabs-unread-style" = .wash;
+    try testing.expect(get(&c, .@"vertical-tabs-unread-style", @ptrCast(&style)));
+    try testing.expectEqualStrings("wash", std.mem.sliceTo(style, 0));
+
     var chars: c_uint = undefined;
     try testing.expect(get(&c, .@"vertical-tabs-pill-max-chars", &chars));
     try testing.expectEqual(@as(c_uint, 12), chars);

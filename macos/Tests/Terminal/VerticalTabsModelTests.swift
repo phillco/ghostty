@@ -281,8 +281,8 @@ struct VerticalTabsModelTests {
             #expect(settings.showShortcuts)
             #expect(settings.showIcons)
             #expect(settings.showHistory)
-            #expect(!settings.historyCollapsed)
-            #expect(settings.config.recentsLimit == 6)
+            #expect(settings.historyPinned)
+            #expect(settings.config.historyLimit == 6)
         }
     }
 
@@ -345,10 +345,129 @@ struct VerticalTabsModelTests {
         #expect(Ghostty.Config.tabHistorySettleDelay(2.5) == 2.5)
         #expect(Ghostty.Config.tabHistorySettleDelay(600) == 60)
         #expect(VerticalTabsSettings.ConfigValues() == .init(
-            fontSize: nil, secondaryFontSize: nil, recentsLimit: 6, recentsDwell: 1, pillMaxChars: 12,
+            fontSize: nil, secondaryFontSize: nil, historyLimit: 6, recentsDwell: 1, pillMaxChars: 12,
             activityIndicator: true))
         #expect(VerticalTabsSettings.pointLabel(14) == "14pt")
         #expect(VerticalTabsSettings.pointLabel(14.5) == "14.5pt")
+    }
+
+    @Test func sidebarKnobDefaultsAndHistoryLimitFallback() throws {
+        let defaults = try TemporaryConfig("")
+        #expect(defaults.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(defaults) == .init())
+
+        let legacy = try TemporaryConfig("vertical-tabs-recents-limit = 70")
+        #expect(legacy.verticalTabsHistoryLimit == 50)
+        let hidden = try TemporaryConfig("""
+        vertical-tabs-recents-limit = 9
+        vertical-tabs-history-limit = 0
+        """)
+        #expect(hidden.verticalTabsHistoryLimit == 0)
+        let preferred = try TemporaryConfig("""
+        vertical-tabs-recents-limit = 0
+        vertical-tabs-history-limit = 12
+        """)
+        #expect(preferred.verticalTabsHistoryLimit == 12)
+    }
+
+    @Test func sidebarKnobsParseAndClampAlongsideSlotOptions() throws {
+        let config = try TemporaryConfig("""
+        vertical-tabs-leading-top = status
+        vertical-tabs-leading-bottom = none
+        vertical-tabs-trailing-top = age
+        vertical-tabs-trailing-bottom = shortcut
+        vertical-tabs-show-jobs = false
+        vertical-tabs-show-history = false
+        vertical-tabs-history-font-size = 100
+        vertical-tabs-history-max-height = 2
+        vertical-tabs-history-limit = 90
+        vertical-tabs-min-width = 200
+        vertical-tabs-max-width = 360
+        vertical-tabs-width = 410
+        vertical-tabs-row-padding = 42
+        vertical-tabs-row-gap = 0
+        vertical-tabs-group-gap = 50
+        vertical-tabs-group-intensity = 3
+        vertical-tabs-group-inactive-intensity = -1
+        vertical-tabs-unread-style = wash
+        vertical-tabs-read-title-opacity = 0.1
+        """)
+        #expect(config.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(config) == .init(
+            historyLimit: 50, leadingTop: .status, leadingBottom: .none,
+            trailingTop: .age, trailingBottom: .shortcut, showJobs: false, showHistory: false,
+            historyFontSize: 28, historyMaxHeight: 0.75,
+            width: 410, widthRange: 200...360, rowPadding: 24, rowGap: 0,
+            groupGap: 32, groupIntensity: 2.5, groupInactiveIntensity: 0,
+            unreadStyle: .wash, readTitleOpacity: 0.2))
+
+        let otherEnd = try TemporaryConfig("""
+        vertical-tabs-history-font-size = 4
+        vertical-tabs-history-max-height = -1
+        vertical-tabs-min-width = 280
+        vertical-tabs-max-width = 210
+        vertical-tabs-row-padding = 0
+        vertical-tabs-row-gap = 25
+        vertical-tabs-group-gap = 0
+        vertical-tabs-group-intensity = -1
+        vertical-tabs-group-inactive-intensity = 2
+        vertical-tabs-read-title-opacity = 2
+        """)
+        #expect(otherEnd.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(otherEnd) == .init(
+            historyFontSize: 7, historyMaxHeight: 0.1, widthRange: 280...280,
+            rowPadding: 0, rowGap: 24, groupGap: 0, groupIntensity: 0,
+            groupInactiveIntensity: 1, readTitleOpacity: 1))
+    }
+
+    @Test(arguments: [VerticalTabsSettings.UnreadStyle.barAndWash, .bar, .wash, .none])
+    func unreadStyleParses(_ style: VerticalTabsSettings.UnreadStyle) throws {
+        let config = try TemporaryConfig("vertical-tabs-unread-style = \(style.rawValue)")
+        #expect(config.errors.isEmpty)
+        #expect(config.verticalTabsUnreadStyle == style)
+        #expect(style.showsBar == [VerticalTabsSettings.UnreadStyle.barAndWash, .bar].contains(style))
+        #expect(style.showsWash == [VerticalTabsSettings.UnreadStyle.barAndWash, .wash].contains(style))
+    }
+
+    @Test func configuredWidthAndDragOverride() {
+        withFreshDefaults { defaults in
+            defaults.set(500.0, forKey: "VerticalTabsWidth")
+            let settings = VerticalTabsSettings(defaults: defaults)
+            #expect(settings.width == 420)
+            settings.applyConfig(.init(widthRange: 150...550))
+            #expect(settings.width == 500)
+
+            settings.applyConfig(.init(width: 360, widthRange: 150...350))
+            #expect(settings.width == 350)
+            settings.setWidth(240)
+            #expect(settings.width == 240)
+            settings.applyConfig(.init(historyLimit: 4, width: 360, widthRange: 260...400))
+            #expect(settings.width == 260)
+
+            let relaunched = VerticalTabsSettings(defaults: defaults)
+            relaunched.applyConfig(.init(width: 360))
+            #expect(relaunched.width == 240)
+            relaunched.applyConfig(.init(width: 300))
+            #expect(relaunched.width == 300)
+            relaunched.applyConfig(.init(width: 360))
+            #expect(relaunched.width == 360)
+            relaunched.applyConfig(.init())
+            #expect(relaunched.width == 240)
+        }
+    }
+
+    @Test func rowSpacingOverridesFitBothStyles() {
+        let metrics = VerticalTabsMetrics(fontSize: 13, secondarySize: 11, verticalPadding: 0, rowGapOverride: 0)
+        #expect(metrics.twoLineVerticalPadding == 0)
+        #expect(metrics.compactMinHeight == nil)
+        #expect(metrics.compactVerticalPadding == 0)
+        #expect(metrics.rowGap == 0)
+
+        let padded = VerticalTabsMetrics(
+            fontSize: 13, secondarySize: 11, verticalPadding: 16, rowGapOverride: 20)
+        #expect(padded.twoLineVerticalPadding == 16)
+        #expect(padded.compactVerticalPadding == 16)
+        #expect(padded.rowGap == 20)
     }
 
     @Test func configFontSizePrecedence() {
@@ -367,14 +486,14 @@ struct VerticalTabsModelTests {
             settings.textSizeChoice = .small
             #expect(settings.fontSize == 12)
             #expect(settings.textSize == .small)
-            settings.applyConfig(.init(fontSize: 13, recentsLimit: 2))
+            settings.applyConfig(.init(fontSize: 13, historyLimit: 2))
             #expect(settings.fontSize == 12)
 
             // Choosing Config again, or changing the key, re-selects it.
             settings.textSizeChoice = nil
             #expect(settings.fontSize == 13)
             settings.textSizeChoice = .medium
-            settings.applyConfig(.init(fontSize: 16, recentsLimit: 2))
+            settings.applyConfig(.init(fontSize: 16, historyLimit: 2))
             #expect(settings.textSizeChoice == nil)
             #expect(settings.fontSize == 16)
 
@@ -468,7 +587,7 @@ struct VerticalTabsModelTests {
             settings.showShortcuts = false
             settings.showIcons = false
             settings.showHistory = false
-            settings.historyCollapsed = true
+            settings.historyPinned = false
 
             let reloaded = VerticalTabsSettings(defaults: defaults)
             #expect(reloaded.textSize == .large)
@@ -478,7 +597,7 @@ struct VerticalTabsModelTests {
             #expect(!reloaded.showShortcuts)
             #expect(!reloaded.showIcons)
             #expect(!reloaded.showHistory)
-            #expect(reloaded.historyCollapsed)
+            #expect(!reloaded.historyPinned)
         }
     }
 
@@ -511,13 +630,13 @@ struct VerticalTabsModelTests {
             #expect(!settings.showFolders)
             #expect(settings.showIdleTime)
             #expect(!settings.showHistory)
-            #expect(settings.historyCollapsed)
+            #expect(!settings.historyPinned)
             #expect(settings.pins.keys == ["pin-a", "pin-b"])
 
             // Reloading doesn't write back (or mark the new pins seen).
             #expect(defaults.dictionary(forKey: "VerticalTabsPinsSeen") == nil)
             // Later edits still persist.
-            settings.width = 200
+            settings.setWidth(200)
             #expect(defaults.double(forKey: "VerticalTabsWidth") == 200)
         }
     }
@@ -538,7 +657,7 @@ struct VerticalTabsModelTests {
             // The menu overrides it; an unrelated reload keeps the pick.
             settings.rowStyle = .compact
             #expect(settings.rowStyleOverride == .compact)
-            settings.applyConfig(.init(recentsLimit: 2, rowStyle: .twoLine))
+            settings.applyConfig(.init(historyLimit: 2, rowStyle: .twoLine))
             #expect(settings.rowStyle == .compact)
 
             // It survives a restart over the same configured style...
@@ -999,27 +1118,84 @@ struct VerticalTabsModelTests {
         #expect(state == VerticalTabs.HistoryState())
     }
 
-    @Test func historyDrawerRowsFitAShortSidebar() {
+    @Test func historyDrawerResizeRespectsSidebarAndRowCount() {
         let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 16)
-        let full = VerticalTabsHistoryDrawer.listHeight(rows: 20, metrics: m, max: .infinity)
-        #expect(full == 20 * m.rowHeight + m.listBottomPadding)
-        // A 320pt sidebar gives the rows at most 35%; the rest stays for the tabs.
-        let short = VerticalTabsHistoryDrawer.listHeight(
-            rows: 20, metrics: m, max: 320 * VerticalTabsHistoryDrawer.maxHeightShare)
-        #expect(short == 112)
-        // Never below one row.
-        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 3, metrics: m, max: 5) == m.rowHeight)
-        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 2, metrics: m, max: 500) == 2 * m.rowHeight + 4)
+        let max = m.maxListHeight(sidebarHeight: 320, share: 0.35)
+        #expect(max + m.headerHeight == 112)
+        #expect(m.clampListHeight(500, max: max) == max)
+        #expect(m.clampListHeight(0, max: max) == m.rowHeight)
+        #expect(m.maxListHeight(sidebarHeight: 120, share: 0.1) == m.rowHeight)
+        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 20, metrics: m, max: max) == max)
+        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 20, metrics: m, max: 50) == 50)
+        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 2, metrics: m, max: max) == 2 * m.rowHeight + 4)
     }
 
-    @Test func historyDrawerMetricsStaySmall() {
+    @Test func historyDrawerPinAndHeightPersistAndReset() {
+        withFreshDefaults { defaults in
+            defaults.set(true, forKey: "VerticalTabsHistoryCollapsed")
+            let settings = VerticalTabsSettings(defaults: defaults)
+            #expect(!settings.historyPinned)
+            #expect(settings.historyHeight == nil)
+
+            settings.historyPinned = true
+            settings.setHistoryHeight(56)
+            let restored = VerticalTabsSettings(defaults: defaults)
+            #expect(restored.historyPinned)
+            #expect(restored.historyHeight == 56)
+
+            restored.historyPinned = false
+            restored.setHistoryHeight(nil)
+            settings.reloadFromDefaults()
+            #expect(!settings.historyPinned)
+            #expect(settings.historyHeight == nil)
+        }
+    }
+
+    @Test func historyLimitChangesTakeOverFromTheDraggedHeight() throws {
+        let legacy = try TemporaryConfig("vertical-tabs-recents-limit = 7")
+        let explicit = try TemporaryConfig("""
+        vertical-tabs-recents-limit = 7
+        vertical-tabs-history-limit = 12
+        """)
+        let changedWhileClosed = try TemporaryConfig("vertical-tabs-recents-limit = 9")
+
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.applyConfig(.init(legacy))
+            settings.setHistoryHeight(50)
+            settings.applyConfig(.init(historyLimit: 7, historyFontSize: 15))
+            #expect(settings.historyHeight == 50)
+
+            let relaunched = VerticalTabsSettings(defaults: defaults)
+            relaunched.applyConfig(.init(legacy))
+            #expect(relaunched.historyHeight == 50)
+
+            relaunched.applyConfig(.init(explicit))
+            #expect(relaunched.historyHeight == nil)
+            relaunched.setHistoryHeight(60)
+            let changed = VerticalTabsSettings(defaults: defaults)
+            changed.applyConfig(.init(changedWhileClosed))
+            #expect(changed.historyHeight == nil)
+            changed.applyConfig(.init(explicit))
+            #expect(changed.historyHeight == nil)
+        }
+    }
+
+    @Test func historyDrawerMetricsScaleFromOverride() {
         for size: CGFloat in [12, 13, 14, 16, 20, 32] {
             let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: size)
             #expect((10...11).contains(m.fontSize))
-            #expect(m.fontSize < size)
             #expect((18...20).contains(m.rowHeight))
             #expect((23...26).contains(m.headerHeight))
         }
+        let small = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 32, override: 7)
+        let large = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 12, override: 28)
+        #expect(small.fontSize == 7)
+        #expect(large.fontSize == 28)
+        #expect(large.headerHeight > small.headerHeight)
+        #expect(large.rowHeight > small.rowHeight)
+        #expect(large.stepButtonWidth > small.stepButtonWidth)
+        #expect(large.rowPadding > small.rowPadding)
     }
 
     @Test func shortcutsMatchGhosttyDefaultsWithCmd9AsLastTab() {
