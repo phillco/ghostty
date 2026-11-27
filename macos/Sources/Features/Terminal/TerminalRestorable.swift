@@ -30,7 +30,7 @@ extension TerminalRestorable {
     /// Default implementation returns nil (no custom base config).
     var baseConfig: Ghostty.SurfaceConfiguration? { nil }
 
-    init?(coder aDecoder: NSCoder) {
+    static func archivedState(from aDecoder: NSCoder) -> CodableBridge<Self>? {
         // If the version doesn't match then we can't decode. In the future we can perform
         // version upgrading or something but for now we only have one version so we
         // don't bother.
@@ -40,12 +40,16 @@ extension TerminalRestorable {
             return nil
         }
 
-        guard let v = aDecoder.decodeObject(of: CodableBridge<Self>.self, forKey: Self.selfKey) else {
+        return aDecoder.decodeObject(of: CodableBridge<Self>.self, forKey: Self.selfKey)
+    }
+
+    init?(coder aDecoder: NSCoder) {
+        guard let value = Self.archivedState(from: aDecoder)?.decode() else {
             AppDelegate.logger.error("error restoring terminal: decode failed")
             return nil
         }
 
-        self.init(copy: v.value)
+        self.init(copy: value)
     }
 
     func encode(with coder: NSCoder) {
@@ -105,6 +109,29 @@ final class TerminalRestorableState: TerminalRestorable {
     func encode(to encoder: any Encoder) throws {
         try internalState.encode(to: encoder)
     }
+
+    static func surfaceIDs(in archive: CodableBridge<TerminalRestorableState>) -> Set<String>? {
+        archive.decode(as: InternalState<ArchivedSurface>.self)
+            .map { Set($0.surfaceTree.map { $0.id.uuidString }) }
+    }
+
+    /// Uses the existing SplitTree archive format without creating a terminal or PTY.
+    private final class ArchivedSurface: NSView, Codable, Identifiable {
+        let id: UUID
+
+        required init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: Ghostty.SurfaceView.CodingKeys.self)
+            id = try values.decode(UUID.self, forKey: .uuid)
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: Ghostty.SurfaceView.CodingKeys.self)
+            try values.encode(id, forKey: .uuid)
+        }
+    }
 }
 
 enum TerminalRestoreError: Error {
@@ -145,8 +172,20 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             return
         }
 
-        // Decode the state. If we can't decode the state, then we can't restore.
-        guard let state = TerminalRestorableState(coder: state) else {
+        // Only inspect surface IDs first. Decoding the full state starts the shells.
+        guard let archive = TerminalRestorableState.archivedState(from: state),
+              let surfaces = TerminalRestorableState.surfaceIDs(in: archive) else {
+            completionHandler(nil, TerminalRestoreError.stateDecodeFailed)
+            return
+        }
+
+        let snapshot = WindowSnapshot.shared
+        guard snapshot.allowsAppKitTab(surfaces, config: appDelegate.ghostty.config) else {
+            completionHandler(nil, nil)
+            return
+        }
+
+        guard let state = archive.decode() else {
             completionHandler(nil, TerminalRestoreError.stateDecodeFailed)
             return
         }
@@ -186,6 +225,7 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             }
         }
 
+        snapshot.didRestoreAppKitTab(surfaces)
         completionHandler(window, nil)
         guard let mode = state.effectiveFullscreenMode, mode != .native else {
             // We let AppKit handle native fullscreen

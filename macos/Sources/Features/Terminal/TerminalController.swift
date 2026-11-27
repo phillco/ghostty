@@ -700,7 +700,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     /// Updates the loaded window's restoration policy from the app configuration.
     private func syncRestoration(_ config: Ghostty.Config) {
-        guard isWindowLoaded, let window else { return }
+        guard isWindowLoaded, !isClosed, let window else { return }
         // Setting all three of these is required for restoration to work.
         window.isRestorable = restorable && config.windowSaveState != "never"
         window.restorationClass = TerminalWindowRestoration.self
@@ -840,7 +840,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     func closeTabImmediately(registerRedo: Bool = true) {
-        guard let window = window else { return }
+        guard let window, !isClosed else { return }
         guard let tabGroup = window.tabGroup,
                 tabGroup.windows.count > 1 else {
             closeWindowImmediately()
@@ -1005,7 +1005,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// Closes the current window (including any other tabs) immediately and without
     /// confirmation. This will setup proper undo state so the action can be undone.
     func closeWindowImmediately() {
-        guard let window = window else { return }
+        guard let window, !isClosed else { return }
 
         cancelPendingInitialPresentation()
 
@@ -1018,9 +1018,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                 // process them on later ticks so we can't just disable undo registration.
                 if let controller = window.windowController as? TerminalController {
                     controller.cancelPendingInitialPresentation()
+                    (window as? TerminalWindow)?.prepareForExplicitClose()
                     controller.surfaceTree = .init()
+                    if controller.isClosed { return }
                 }
-
                 window.close()
             }
         } else {

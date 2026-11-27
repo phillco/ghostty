@@ -29,7 +29,7 @@ struct TerminalRestorableTests {
         */
 
         let decoded: CodableBridge<DummyQuickTerminalRestorableState> = try unarchive(v1QTData, className: "CodableBridge<QuickTerminal>")
-        let state = decoded.value.internalState
+        let state = try #require(decoded.decode()).internalState
 
         #expect(state.focusedSurface == "123")
         #expect(state.screenStateEntries.isEmpty)
@@ -52,8 +52,8 @@ struct TerminalRestorableTests {
 //        print(tree.1.id)
 //        print(tree.2.id)
 
-        let v5 = try unarchive(v5Data, className: "CodableBridge<Terminal>", as: CodableBridge<DummyTerminalRestorableState>.self)
-            .value.internalState
+        let v5Archive = try unarchive(v5Data, className: "CodableBridge<Terminal>", as: CodableBridge<DummyTerminalRestorableState>.self)
+        let v5 = try #require(v5Archive.decode()).internalState
         #expect(v5.focusedSurface == "v5")
         #expect(v5.effectiveFullscreenMode == nil)
         #expect(v5.tabColor == nil)
@@ -75,8 +75,8 @@ struct TerminalRestorableTests {
 //        print(tree.1.id)
 //        print(tree.2.id)
 
-        let v7 = try unarchive(v7Data, className: "CodableBridge<Terminal>", as: CodableBridge<DummyTerminalRestorableState>.self)
-            .value.internalState
+        let v7Archive = try unarchive(v7Data, className: "CodableBridge<Terminal>", as: CodableBridge<DummyTerminalRestorableState>.self)
+        let v7 = try #require(v7Archive.decode()).internalState
         #expect(v7.focusedSurface == "v7")
         #expect(v7.effectiveFullscreenMode == .native)
         #expect(v7.tabColor == .green)
@@ -100,14 +100,23 @@ struct TerminalRestorableTests {
 //        print(tree.1.id)
 //        print(tree.2.id)
 
-        let v7Generic = try unarchive(v7GenericData, className: "CodableBridge<Terminal>", as: CodableBridge<DummyTerminalRestorableState>.self)
-            .value.internalState
+        let v7GenericArchive = try unarchive(v7GenericData, className: "CodableBridge<Terminal>", as: CodableBridge<DummyTerminalRestorableState>.self)
+        let v7Generic = try #require(v7GenericArchive.decode()).internalState
         #expect(v7Generic.focusedSurface == "v7 generic")
         #expect(v7Generic.effectiveFullscreenMode == .native)
         #expect(v7Generic.tabColor == .green)
         #expect(v7Generic.titleOverride == "tip")
         #expect(v7Generic.surfaceTree.contains(where: { $0.id.uuidString == "953CE952-D91D-4D36-AC72-9D0F1F6BCE73" }))
         #expect(v7Generic.surfaceTree.contains(where: { $0.id.uuidString == "D3223569-2E01-4BC5-9DB2-DBFC3AFF46D1" }))
+    }
+
+    @MainActor
+    @Test func readsLegacySurfaceIDsBeforeMakingTerminals() throws {
+        let archive = try unarchive(v5Data, className: "CodableBridge<Terminal>", as: CodableBridge<TerminalRestorableState>.self)
+        #expect(TerminalRestorableState.surfaceIDs(in: archive) == [
+            "926F3F2A-824C-40C9-87CA-2CDCA4E11049",
+            "AC5E829B-85FD-4C69-B196-2EE469C72A90",
+        ])
     }
 }
 

@@ -2346,6 +2346,15 @@ keybind: Keybinds = .{},
 /// This is currently only supported on macOS. This has no effect on Linux.
 @"window-save-state": WindowSaveState = .default,
 
+/// On macOS, restore pinned tabs and tabs with a saved agent resume marker in
+/// `~/.local/state/ghostty-resume/`. If any pane qualifies, restore the whole
+/// tab with its existing split layout. If every tab is filtered out, open one
+/// fresh window. The default is false.
+///
+/// Set `GHOSTTY_RESTORE_RESUMABLE_ONLY=1` in the app's environment to enable
+/// this for one launch. Restoration still depends on `window-save-state`.
+@"macos-restore-resumable-only": bool = false,
+
 /// Resize the window in discrete increments of the focused surface's cell size.
 /// If this is disabled, surfaces are resized in pixel increments. Currently
 /// only supported on macOS.
@@ -11635,6 +11644,18 @@ test "compatibility: removed bold-is-bright" {
             cfg.@"bold-color",
         );
     }
+}
+
+test "macos restore resumable-only" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+    try testing.expect(!cfg.@"macos-restore-resumable-only");
+
+    var it: TestIterator = .{ .data = &.{"--macos-restore-resumable-only=true"} };
+    try cfg.loadIter(testing.allocator, &it);
+    try cfg.finalize();
+    try testing.expect(cfg.@"macos-restore-resumable-only");
 }
 
 test "compatibility: window new-window" {

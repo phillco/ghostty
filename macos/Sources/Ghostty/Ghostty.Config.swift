@@ -385,6 +385,10 @@ extension Ghostty {
             return String(cString: ptr)
         }
 
+        var macosRestoreResumableOnly: Bool {
+            bool("macos-restore-resumable-only") ?? false
+        }
+
         var windowPositionX: Int16? {
             guard let config = self.config else { return nil }
             var v: Int16 = 0

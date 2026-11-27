@@ -38,7 +38,7 @@ class BaseTerminalController: NSWindowController,
         NSMapTable<Ghostty.SurfaceView, BaseTerminalController>.weakToWeakObjects()
 
     /// Closed controllers can outlive their windows while undo snapshots retain panes.
-    private var isClosed = false
+    private(set) var isClosed = false
 
     /// The app instance that this terminal view will represent.
     let ghostty: Ghostty.App

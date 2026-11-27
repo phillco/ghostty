@@ -414,17 +414,14 @@ class AppDelegate: NSObject,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated {
-            WindowSnapshot.shared.willQuit()
-            TabHistory.shared.willQuit()
-        }
+        MainActor.assumeIsolated { TabHistory.shared.willQuit() }
         let windows = NSApplication.shared.windows
-        if windows.isEmpty { return .terminateNow }
+        if windows.isEmpty { return confirmQuit() }
 
         // If we've already accepted to install an update, then we don't need to
         // confirm quit. The user is already expecting the update to happen.
         if updateController.shouldTerminateWithoutWarning {
-            return .terminateNow
+            return confirmQuit()
         }
 
         // If the user is shutting down, restarting, or logging out, we don't confirm quit.
@@ -437,7 +434,7 @@ class AppDelegate: NSObject,
             if let why = event.attributeDescriptor(forKeyword: keyword) {
                 switch why.typeCodeValue {
                 case kAEShutDown, kAERestart, kAEReallyLogOut:
-                    return .terminateNow
+                    return confirmQuit()
 
                 default:
                     break
@@ -446,9 +443,15 @@ class AppDelegate: NSObject,
         }
 
         // If our app says we don't need to confirm, we can exit now.
-        if !ghostty.needsConfirmQuit { return .terminateNow }
+        if !ghostty.needsConfirmQuit { return confirmQuit() }
 
-        return terminate()
+        let reply = terminate()
+        return reply == .terminateNow ? confirmQuit() : reply
+    }
+
+    private func confirmQuit() -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated { WindowSnapshot.shared.willQuit() }
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1533,6 +1536,7 @@ extension AppDelegate {
                 )
 
                 if [.OK, .alertFirstButtonReturn].contains(response) {
+                    await WindowSnapshot.shared.willQuit()
                     await NSApp.reply(toApplicationShouldTerminate: true)
                 } else {
                     await NSApp.reply(toApplicationShouldTerminate: false)
@@ -1576,6 +1580,7 @@ extension AppDelegate {
                     return
                 }
             }
+            await WindowSnapshot.shared.willQuit()
             await NSApp.reply(toApplicationShouldTerminate: true)
         }
     }

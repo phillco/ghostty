@@ -1,11 +1,7 @@
 import AppKit
 import OSLog
 
-/// Our own record of open terminal tabs, as a backstop for AppKit state restoration, which can
-/// drop windows (it lost most tabs after a quit-all and reboot on 2026-11-14). Every few seconds
-/// it writes each window's tabs, in order, to a JSON file. At launch, after AppKit restores what
-/// it can, tabs missing from the result are recreated with their old surface UUIDs, so
-/// GHOSTTY_SURFACE_UUID consumers (ghostty-resume) find them again.
+/// Records the open tabs and their surface UUIDs for AppKit and snapshot restoration.
 @MainActor
 final class WindowSnapshot {
     static let shared = WindowSnapshot()
@@ -17,6 +13,8 @@ final class WindowSnapshot {
 
     private struct Snapshot: Codable {
         var version = 1
+        var cleanQuit: Bool
+        var closedSurfaces: [String]
         var windows: [Window]
     }
 
@@ -39,11 +37,28 @@ final class WindowSnapshot {
             var tabs: [Tab]
         }
         var version: Int
+        var cleanQuit: Bool?
+        var closedSurfaces: [String]?
         var windows: [Window]
     }
 
     private var timer: Timer?
     private var lastWritten: Data?
+    private var archivePending = false
+    private(set) var isQuitting = false
+
+    /// AppKit can ask to restore windows before applicationDidFinishLaunching.
+    private lazy var previousData = enabled ? url.flatMap { try? Data(contentsOf: $0) } : nil
+    private lazy var previousSummary: Summary? = {
+        guard let data = previousData else { return nil }
+        guard let summary = try? JSONDecoder().decode(Summary.self, from: data), summary.version == 1 else {
+            Self.logger.error("window snapshot unreadable; not restoring from it")
+            return nil
+        }
+        return summary
+    }()
+    private lazy var closedSurfaces = Set(previousSummary?.closedSurfaces ?? [])
+    private var restorePolicy: WindowRestorePolicy?
 
     private var url: URL? {
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
@@ -51,7 +66,7 @@ final class WindowSnapshot {
         return dir.appendingPathComponent(bundleID).appendingPathComponent("window-snapshot.json")
     }
 
-    /// Debug builds share the release bundle's Application Support folder; leave Phil's tabs alone.
+    /// Debug builds opt in to snapshot persistence for restoration testing.
     private var enabled: Bool {
         #if DEBUG
         return ProcessInfo.processInfo.environment["GHOSTTY_WINDOW_SNAPSHOT"] == "1"
@@ -60,19 +75,40 @@ final class WindowSnapshot {
         #endif
     }
 
-    /// Call after AppKit state restoration (applicationDidFinishLaunching). Recreates missing
-    /// tabs, then starts saving.
+    /// Call after AppKit restoration to recover missing tabs and start saving.
     func start(_ ghostty: Ghostty.App) {
-        guard enabled, ghostty.config.windowSaveState != "never" else { return }
-        restoreMissing(ghostty)
+        guard ghostty.config.windowSaveState != "never" else { return }
+        preparePolicy(ghostty.config)
+        if enabled {
+            archivePending = previousData != nil
+            restoreMissing(ghostty)
+        }
+        if restorePolicy?.skippedUnmarkedTab == true, TerminalController.all.isEmpty {
+            _ = TerminalController.newWindow(ghostty, background: !NSApp.isActive)
+        }
+        guard enabled else { return }
+        // A crash after startup must not use the previous quit's allowlist for new tabs.
+        save()
         timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { _ in
             MainActor.assumeIsolated { WindowSnapshot.shared.save() }
         }
     }
 
-    /// Saves while every window is still open (the quit may still be cancelled).
+    /// Saves after quit is confirmed, while all surviving windows are still open.
     func willQuit() {
+        isQuitting = true
         guard timer != nil else { return }
+        save(cleanQuit: true)
+        stop()
+    }
+
+    func recordClosedTab(_ surfaces: [String]) {
+        guard timer != nil, !isQuitting else { return }
+        closedSurfaces.formUnion(surfaces)
+    }
+
+    func didCloseTab() {
+        guard timer != nil, !isQuitting else { return }
         save()
     }
 
@@ -84,15 +120,20 @@ final class WindowSnapshot {
 
     // MARK: Save
 
-    private func save() {
-        guard let url else { return }
-        let snapshot = Snapshot(windows: groups().map { group in
+    private func save(cleanQuit: Bool = false) {
+        guard let url, archivePrevious() else { return }
+        let windows = groups().map { group in
             let origin = group.first?.window.map { [Double($0.frame.minX), Double($0.frame.maxY)] }
             return Window(origin: origin, tabs: group.map { controller in
                 Tab(surfaces: controller.surfaceTree.map { $0.id.uuidString },
                     state: TerminalRestorableState(from: controller))
             })
-        })
+        }
+        // Reopening a tab through Undo restores its original surface UUIDs.
+        for window in windows {
+            for tab in window.tabs { closedSurfaces.subtract(tab.surfaces) }
+        }
+        let snapshot = Snapshot(cleanQuit: cleanQuit, closedSurfaces: closedSurfaces.sorted(), windows: windows)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(snapshot), data != lastWritten else { return }
@@ -111,23 +152,78 @@ final class WindowSnapshot {
         var seen = Set<ObjectIdentifier>()
         var result: [[TerminalController]] = []
         for controller in TerminalController.all {
-            guard let window = controller.window, window.isRestorable,
+            guard let window = controller.window, window.isRestorable, !controller.isClosed, !controller.surfaceTree.isEmpty,
                   !seen.contains(ObjectIdentifier(window)) else { continue }
             let windows = window.tabGroup?.windows ?? [window]
             let group = windows.compactMap { $0.windowController as? TerminalController }
-                .filter { $0.window?.isRestorable == true }
+                .filter { $0.window?.isRestorable == true && !$0.isClosed && !$0.surfaceTree.isEmpty }
             windows.forEach { seen.insert(ObjectIdentifier($0)) }
             if !group.isEmpty { result.append(group) }
         }
         return result
     }
 
+    private func archivePrevious() -> Bool {
+        guard archivePending, let url, let previousData else { return true }
+        do {
+            try Self.archive(previousData, beside: url)
+            archivePending = false
+            return true
+        } catch {
+            Self.logger.error("window snapshot archive failed: \(error, privacy: .public)")
+            return false
+        }
+    }
+
+    static func archive(_ data: Data, beside snapshot: URL, at date: Date = .now) throws {
+        let fm = FileManager.default
+        let directory = snapshot.deletingLastPathComponent().appendingPathComponent("window-snapshots")
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = date.ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
+            .replacingOccurrences(of: ":", with: "-")
+        let name = "window-snapshot-\(stamp)-\(UUID().uuidString).json"
+        try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+
+        let archives = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("window-snapshot-") && $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        for archive in archives.dropFirst(10) {
+            try fm.removeItem(at: archive)
+        }
+    }
+
     // MARK: Restore
 
+    private func preparePolicy(_ config: Ghostty.Config) {
+        guard restorePolicy == nil else { return }
+        let allowedTabs: Set<Set<String>>?
+        if let summary = previousSummary, summary.cleanQuit == true {
+            allowedTabs = Set(summary.windows.flatMap { $0.tabs.map { Set($0.surfaces) } })
+        } else {
+            // A periodic or older snapshot is useful for recovery but may predate a live tab.
+            allowedTabs = nil
+        }
+        let resumableOnly = config.macosRestoreResumableOnly ||
+            ProcessInfo.processInfo.environment["GHOSTTY_RESTORE_RESUMABLE_ONLY"] == "1"
+        restorePolicy = WindowRestorePolicy(
+            allowedTabs: allowedTabs, closedSurfaces: closedSurfaces,
+            pinnedSurfaces: resumableOnly ? Set(VerticalTabsSettings.shared.pins.keys) : nil,
+            resumeDirectory: FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".local/state/ghostty-resume"))
+    }
+
+    func allowsAppKitTab(_ surfaces: Set<String>, config: Ghostty.Config) -> Bool {
+        preparePolicy(config)
+        return restorePolicy?.allowsTab(surfaces, fromAppKit: true) == true
+    }
+
+    func didRestoreAppKitTab(_ surfaces: Set<String>) {
+        restorePolicy?.didRestoreAppKitTab(surfaces)
+    }
+
     private func restoreMissing(_ ghostty: Ghostty.App) {
-        guard let url, let data = try? Data(contentsOf: url) else { return }
-        guard let summary = try? JSONDecoder().decode(Summary.self, from: data), summary.version == 1,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let data = previousData, let summary = previousSummary else { return }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rawWindows = json["windows"] as? [[String: Any]],
               rawWindows.count == summary.windows.count else {
             Self.logger.error("window snapshot unreadable; not restoring from it")
@@ -149,7 +245,9 @@ final class WindowSnapshot {
 
             // Recreates tab t next to `anchor` (a new window when nil); returns its window.
             func recreate(_ t: Int, next anchor: NSWindow?, ordered: NSWindow.OrderingMode) -> NSWindow? {
-                guard let state = decodeState(rawTabs[t]["state"]) else { return nil }
+                let surfaces = Set(window.tabs[t].surfaces)
+                guard restorePolicy?.allowsTab(surfaces, fromAppKit: false) == true,
+                      let state = decodeState(rawTabs[t]["state"]) else { return nil }
                 let controller: TerminalController?
                 if let anchor {
                     controller = TerminalController.newTab(

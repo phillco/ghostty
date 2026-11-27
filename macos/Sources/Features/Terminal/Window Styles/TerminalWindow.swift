@@ -192,10 +192,26 @@ class TerminalWindow: NSWindow {
         super.sendEvent(event)
     }
 
+    /// Record the tab before it detaches from its group or loses its surface tree.
+    func prepareForExplicitClose() {
+        let snapshot = WindowSnapshot.shared
+        guard !snapshot.isQuitting, isRestorable,
+              let controller = windowController as? TerminalController else { return }
+        isRestorable = false
+        snapshot.recordClosedTab(controller.surfaceTree.map { $0.id.uuidString })
+    }
+
     override func close() {
+        let survivingTabs = tabGroup?.windows.filter { $0 !== self } ?? []
+        prepareForExplicitClose()
         tabTitleEditor.finishEditing(commit: true)
         NotificationCenter.default.post(name: Self.terminalWillCloseNotification, object: self)
         super.close()
+
+        let snapshot = WindowSnapshot.shared
+        guard !snapshot.isQuitting else { return }
+        for tab in survivingTabs where tab.isRestorable { tab.invalidateRestorableState() }
+        snapshot.didCloseTab()
     }
 
     override func becomeKey() {
