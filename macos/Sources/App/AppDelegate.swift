@@ -741,47 +741,58 @@ class AppDelegate: NSObject,
               VerticalTabsManager.shared.sidebarHasFocus(in: window),
               let responder = window.firstResponder else { return false }
 
-        if let (surface, action, flags) = sidebarTabHistoryBinding(for: event, in: window) {
-            let alwaysConsumes = !flags.isDisjoint(with: [.all, .global])
-            let consumes = alwaysConsumes || flags.contains(.consumed)
-            // Deliver unconsumed input to the original editor before history can move focus.
-            if !consumes { responder.keyDown(with: event) }
-            let performed = surface.performBindingAction(action)
-            if consumes && !alwaysConsumes && flags.contains(.performable) && !performed {
-                responder.keyDown(with: event)
-            }
-            return true
+        let surface = window.terminalController?.focusedSurface.flatMap { view in
+            view.keySequence.isEmpty && view.keyTables.isEmpty ? view.surfaceModel : nil
         }
-
-        // A displayed equivalent can be shadowed by another binding. Pass it
-        // directly to the sidebar so the native menu cannot dispatch history.
-        typealias Shortcut = Ghostty.MenuShortcutManager.MenuShortcutKey
-        guard let shortcut = Shortcut(event: event),
-              [menuTabHistoryBack, menuTabHistoryForward].compactMap({ $0 }).contains(where: {
-                  Shortcut(keyEquivalent: $0.keyEquivalent, modifiers: $0.keyEquivalentModifierMask) == shortcut
-              }) else { return false }
-        responder.keyDown(with: event)
-        return true
-    }
-
-    @MainActor private func sidebarTabHistoryBinding(
-        for event: NSEvent,
-        in window: TerminalWindow
-    ) -> (Ghostty.Surface, String, Ghostty.Input.BindingFlags)? {
-        guard let view = window.terminalController?.focusedSurface,
-              view.keySequence.isEmpty, view.keyTables.isEmpty,
-              let surface = view.surfaceModel else { return nil }
-
         var key = event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
         return (event.characters ?? "").withCString { text in
             key.text = text
-            for action in ["tab_history_back", "tab_history_forward"] {
-                if let flags = surface.keyBindingFlags(key, matching: action) {
-                    return (surface, action, flags)
+            if let surface, let (action, flags) = sidebarTabHistoryBinding(for: key, on: surface) {
+                let alwaysConsumes = !flags.isDisjoint(with: [.all, .global])
+                let consumes = alwaysConsumes || flags.contains(.consumed)
+                // Deliver unconsumed input to the original editor before history can move focus.
+                if !consumes { responder.keyDown(with: event) }
+                let performed = surface.performBindingAction(action)
+                if consumes && !alwaysConsumes && flags.contains(.performable) && !performed {
+                    responder.keyDown(with: event)
                 }
+                return true
             }
-            return nil
+
+            // Resolve competing menu items through Ghostty before passing the
+            // key to the editor, so AppKit cannot run a shadowed history item.
+            guard isHistoryMenuShortcut(event) else { return false }
+            if let surface, menuShortcutManager.performGhosttyBindingMenuKeyEquivalent(
+                with: event,
+                matchesAction: { action in
+                    guard let flags = surface.keyBindingFlags(key, matching: action) else { return false }
+                    return flags.contains(.consumed) && flags.isDisjoint(with: [.all, .global, .performable])
+                }
+            ) { return true }
+
+            responder.keyDown(with: event)
+            return true
         }
+    }
+
+    @MainActor private func isHistoryMenuShortcut(_ event: NSEvent) -> Bool {
+        typealias Shortcut = Ghostty.MenuShortcutManager.MenuShortcutKey
+        guard let shortcut = Shortcut(event: event) else { return false }
+        return [menuTabHistoryBack, menuTabHistoryForward].compactMap { $0 }.contains {
+            Shortcut(keyEquivalent: $0.keyEquivalent, modifiers: $0.keyEquivalentModifierMask) == shortcut
+        }
+    }
+
+    @MainActor private func sidebarTabHistoryBinding(
+        for key: ghostty_input_key_s,
+        on surface: Ghostty.Surface
+    ) -> (String, Ghostty.Input.BindingFlags)? {
+        for action in ["tab_history_back", "tab_history_forward"] {
+            if let flags = surface.keyBindingFlags(key, matching: action) {
+                return (action, flags)
+            }
+        }
+        return nil
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
