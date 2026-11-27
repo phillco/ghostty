@@ -32,6 +32,11 @@ A file for [guiding coding agents](https://agents.md/).
 - macOS app: `macos/`
 - GTK (Linux and FreeBSD) app: `src/apprt/gtk`
 
+## Local Fork Builds
+
+- After landing changes on `main`, run `ghostty-rebuild build` so the signed build is staged and ready.
+- Never run `ghostty-rebuild install` (or quit/relaunch Ghostty); the user runs install outside Ghostty.
+
 ## Issue and PR Guidelines
 
 - Never create an issue.
