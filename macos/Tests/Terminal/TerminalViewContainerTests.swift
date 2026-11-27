@@ -55,6 +55,7 @@ struct TerminalViewContainerTests {
         #expect(container.sidebarLayoutGuide.frame.width == 450)
         #expect(terminal.frame.minX == 450)
         #expect(terminal.frame.width == 150)
+        #expect(container.sidebarWidth(for: 460) == container.sidebarWidth(for: 650))
 
         container.setFrameSize(.init(width: 1000, height: 400))
         container.layoutSubtreeIfNeeded()

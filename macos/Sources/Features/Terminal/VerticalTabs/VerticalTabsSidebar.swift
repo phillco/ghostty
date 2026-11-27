@@ -321,7 +321,8 @@ struct VerticalTabsSidebar: View {
                         .onEnded { value in
                             let start = dragStartWidth ?? width
                             dragStartWidth = nil
-                            VerticalTabsManager.shared.commitWidth(start + value.translation.width)
+                            VerticalTabsManager.shared.commitWidth(
+                                start + value.translation.width, in: store.host?.tabGroup?.selectedWindow)
                         }
                 )
         }

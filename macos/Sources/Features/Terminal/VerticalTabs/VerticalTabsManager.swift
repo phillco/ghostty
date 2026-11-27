@@ -654,8 +654,15 @@ final class VerticalTabsManager: NSObject {
     }
 
     /// Commits a width: persists it and applies it to every terminal window.
-    func commitWidth(_ width: CGFloat) {
-        settings.setWidth(width)
+    func commitWidth(_ width: CGFloat, in window: NSWindow?) {
+        let preferred = settings.clampWidth(width)
+        if let window = window as? TerminalWindow, let container = window.terminalViewContainerForVerticalTabs,
+           container.sidebarWidth(for: preferred) == container.sidebarWidth(for: settings.width) {
+            // Restore the preferred inset after a drag that stayed against the window's cap.
+            container.leadingInset = settings.width
+            return
+        }
+        settings.setWidth(preferred)
         applyWidth()
     }
 

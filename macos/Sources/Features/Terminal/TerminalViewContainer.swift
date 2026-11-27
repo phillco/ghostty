@@ -94,8 +94,12 @@ class TerminalViewContainer: NSView {
         updateSidebarWidth()
     }
 
+    func sidebarWidth(for preferredWidth: CGFloat) -> CGFloat {
+        min(preferredWidth, bounds.width * Self.maxSidebarShare)
+    }
+
     private func updateSidebarWidth() {
-        let width = min(leadingInset, bounds.width * Self.maxSidebarShare)
+        let width = sidebarWidth(for: leadingInset)
         if sidebarWidthConstraint?.constant != width { sidebarWidthConstraint?.constant = width }
     }
 
