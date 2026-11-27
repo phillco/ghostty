@@ -159,7 +159,7 @@ struct VerticalTabsAgentTests {
         let title = Agent.tabTitle(
             terminalTitle: "Claude Code", hasCustomTitle: false,
             session: Agent.Session(key: "k", autoTitle: "Draft", autoTitleProvisional: true))
-        #expect(title == .init(text: "Draft", isProvisional: true, replacedTitle: "Claude Code"))
+        #expect(title == .init(text: "Draft", isProvisional: true))
         // Ghostty's own rename still beats it.
         #expect(Agent.tabTitle(
             terminalTitle: "Mine", hasCustomTitle: true,
@@ -271,7 +271,7 @@ struct VerticalTabsAgentTests {
     @Test func aLockedAutoTitleIsUpright() {
         let title = Agent.tabTitle(
             terminalTitle: "Claude Code", hasCustomTitle: false, session: titled(auto: "Agentd Title Wire", state: "locked"))
-        #expect(title == .init(text: "Agentd Title Wire", isProvisional: false, replacedTitle: "Claude Code"))
+        #expect(title == .init(text: "Agentd Title Wire", isProvisional: false))
     }
 
     @Test func aProvisionalAutoTitleIsItalic() {
@@ -314,24 +314,6 @@ struct VerticalTabsAgentTests {
             .suggestion == nil)
         #expect(Agent.tabTitle(terminalTitle: "t", hasCustomTitle: false, session: titled(suggested: " "))
             .suggestion == nil)
-    }
-
-    @Test func filterMatchesTheAutoTitleAndTheTitleItReplaced() {
-        final class Token {}
-        let tokens = [Token(), Token()]
-        func tab(_ i: Int, _ session: Agent.Session?) -> VerticalTabs.Tab {
-            let title = Agent.tabTitle(terminalTitle: "Claude Code \(i)", hasCustomTitle: false, session: session)
-            return VerticalTabs.Tab(
-                id: ObjectIdentifier(tokens[i]), surfaceIDs: ["s\(i)"], title: title.text,
-                isProvisionalTitle: title.isProvisional, replacedTitle: title.replacedTitle)
-        }
-        let tabs = [tab(0, titled(auto: "Vertical Tabs Italics", state: "provisional")), tab(1, nil)]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: [])
-        #expect(VerticalTabs.filtered(sections, filter: "italics").map(\.id) == [tabs[0].id])
-        #expect(VerticalTabs.filtered(sections, filter: "vtab ital").map(\.id) == [tabs[0].id])
-        // The terminal title still finds both.
-        #expect(VerticalTabs.filtered(sections, filter: "claude code").count == 2)
-        #expect(VerticalTabs.filtered(sections, filter: "code 0").map(\.id) == [tabs[0].id])
     }
 
     // MARK: Matching

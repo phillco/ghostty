@@ -270,17 +270,14 @@ struct VerticalTabsModelTests {
     @Test func settingsDefaults() {
         withFreshDefaults { defaults in
             let settings = VerticalTabsSettings(defaults: defaults)
-            #expect(settings.rowStyle == .twoLine)
-            #expect(settings.rowStyleOverride == nil)
-            #expect(settings.textSize == .medium)
+            #expect(settings.config.rowStyle == .twoLine)
             #expect(settings.fontSize == 13)
             #expect(settings.secondaryFontSize == 11)
             #expect(settings.config == .init())
-            #expect(settings.showFolders)
-            #expect(settings.showIdleTime)
-            #expect(settings.showShortcuts)
-            #expect(settings.showIcons)
-            #expect(settings.showHistory)
+            #expect(settings.config.showFolders)
+            #expect(settings.config.showIdleTime)
+            #expect(settings.config.showShortcuts)
+            #expect(settings.config.showHistory)
             #expect(settings.historyPinned)
             #expect(settings.config.historyLimit == 6)
         }
@@ -294,12 +291,6 @@ struct VerticalTabsModelTests {
         let natural = NSHostingView(rootView: Text("ghostty").lineLimit(1)).fittingSize.width
         #expect(width("ghostty", max: 96) == natural)
         #expect(width(String(repeating: "long-folder-name ", count: 10), max: 96) <= 96)
-    }
-
-    @Test func textSizePoints() {
-        let sizes = VerticalTabsSettings.TextSize.allCases
-        #expect(sizes.map { $0.pointSize(for: .compact) } == [12, 14, 16])
-        #expect(sizes.map { $0.pointSize(for: .twoLine) } == [12, 13, 15])
     }
 
     @Test func metricsScaleWithFontSize() {
@@ -347,8 +338,6 @@ struct VerticalTabsModelTests {
         #expect(VerticalTabsSettings.ConfigValues() == .init(
             fontSize: nil, secondaryFontSize: nil, historyLimit: 6, recentsDwell: 1, pillMaxChars: 12,
             activityIndicator: true))
-        #expect(VerticalTabsSettings.pointLabel(14) == "14pt")
-        #expect(VerticalTabsSettings.pointLabel(14.5) == "14.5pt")
     }
 
     @Test func sidebarKnobDefaultsAndHistoryLimitFallback() throws {
@@ -486,134 +475,22 @@ struct VerticalTabsModelTests {
         #expect(padded.rowGap == 20)
     }
 
-    @Test func configFontSizePrecedence() {
+    @Test func fontSizeFollowsConfiguredStyleAndSize() {
         withFreshDefaults { defaults in
             let settings = VerticalTabsSettings(defaults: defaults)
-            settings.rowStyle = .compact
-            settings.textSize = .large
-
-            // Setting the key takes over from the menu.
-            settings.applyConfig(.init(fontSize: 13))
-            #expect(settings.textSizeChoice == nil)
             #expect(settings.fontSize == 13)
-            #expect(settings.secondaryFontSize == 9.5)
+            #expect(settings.secondaryFontSize == 11)
 
-            // The menu overrides it, and an unrelated reload keeps that choice.
-            settings.textSizeChoice = .small
-            #expect(settings.fontSize == 12)
-            #expect(settings.textSize == .small)
-            settings.applyConfig(.init(fontSize: 13, historyLimit: 2))
-            #expect(settings.fontSize == 12)
-
-            // Choosing Config again, or changing the key, re-selects it.
-            settings.textSizeChoice = nil
-            #expect(settings.fontSize == 13)
-            settings.textSizeChoice = .medium
-            settings.applyConfig(.init(fontSize: 16, historyLimit: 2))
-            #expect(settings.textSizeChoice == nil)
-            #expect(settings.fontSize == 16)
-
-            // Removing the key falls back to the persisted menu size.
-            settings.applyConfig(.init())
-            #expect(settings.textSizeChoice == .medium)
+            settings.applyConfig(.init(rowStyle: .compact))
             #expect(settings.fontSize == 14)
-            #expect(VerticalTabsSettings(defaults: defaults).textSize == .medium)
+            #expect(settings.secondaryFontSize == 10.5)
 
-            // A preset picked over a configured size survives a restart at that size,
-            // but a different configured size takes over again.
-            settings.applyConfig(.init(fontSize: 13))
-            settings.textSizeChoice = .large
-            let restarted = VerticalTabsSettings(defaults: defaults)
-            restarted.applyConfig(.init(fontSize: 13))
-            #expect(restarted.textSizeChoice == .large)
-            #expect(restarted.fontSize == 16)
-            let changed = VerticalTabsSettings(defaults: defaults)
-            changed.applyConfig(.init(fontSize: 18))
-            #expect(changed.textSizeChoice == nil)
-            #expect(changed.fontSize == 18)
-            settings.applyConfig(.init())
-            settings.textSizeChoice = .medium
-
-            // Config can't be chosen without a configured size.
-            settings.textSizeChoice = nil
-            #expect(settings.fontSize == 14)
-        }
-    }
-
-    @Test func overrideClearedAtLaunchWithoutConfiguredSize() {
-        withFreshDefaults { defaults in
-            let first = VerticalTabsSettings(defaults: defaults)
-            first.applyConfig(.init(fontSize: 13))
-            first.textSizeChoice = .large
-
-            // Launch with the key removed, then add the same size back.
-            let second = VerticalTabsSettings(defaults: defaults)
-            second.applyConfig(.init())
-            second.applyConfig(.init(fontSize: 13))
-            #expect(second.textSizeChoice == nil)
-            #expect(second.fontSize == 13)
-        }
-    }
-
-    @Test func reloadPicksUpTextSizeOverride() {
-        withFreshDefaults { defaults in
-            let running = VerticalTabsSettings(defaults: defaults)
-            running.rowStyle = .compact
-            running.applyConfig(.init(fontSize: 13))
-            #expect(running.textSizeChoice == nil)
-
-            // Another process picks a preset over the same configured size, then clears it.
-            let other = VerticalTabsSettings(defaults: defaults)
-            other.applyConfig(.init(fontSize: 13))
-            other.textSizeChoice = .large
-            running.reloadFromDefaults()
-            #expect(running.textSizeChoice == .large)
-            #expect(running.fontSize == 16)
-
-            other.textSizeChoice = nil
-            running.reloadFromDefaults()
-            #expect(running.textSizeChoice == nil)
-            #expect(running.fontSize == 13)
-        }
-    }
-
-    @Test func configSecondaryFontSize() {
-        withFreshDefaults { defaults in
-            let settings = VerticalTabsSettings(defaults: defaults)
-            settings.textSize = .small
-            #expect(settings.secondaryFontSize == 10)
-            settings.rowStyle = .compact
-            #expect(settings.secondaryFontSize == 9)
             settings.applyConfig(.init(fontSize: 20, secondaryFontSize: 10))
             #expect(settings.fontSize == 20)
             #expect(settings.secondaryFontSize == 10)
             settings.applyConfig(.init(secondaryFontSize: 12))
-            #expect(settings.fontSize == 12)
+            #expect(settings.fontSize == 13)
             #expect(settings.secondaryFontSize == 12)
-        }
-    }
-
-    @Test func settingsPersist() {
-        withFreshDefaults { defaults in
-            let settings = VerticalTabsSettings(defaults: defaults)
-            settings.textSize = .large
-            settings.rowStyle = .compact
-            settings.showFolders = false
-            settings.showIdleTime = false
-            settings.showShortcuts = false
-            settings.showIcons = false
-            settings.showHistory = false
-            settings.historyPinned = false
-
-            let reloaded = VerticalTabsSettings(defaults: defaults)
-            #expect(reloaded.textSize == .large)
-            #expect(reloaded.rowStyle == .compact)
-            #expect(!reloaded.showFolders)
-            #expect(!reloaded.showIdleTime)
-            #expect(!reloaded.showShortcuts)
-            #expect(!reloaded.showIcons)
-            #expect(!reloaded.showHistory)
-            #expect(!reloaded.historyPinned)
         }
     }
 
@@ -624,199 +501,71 @@ struct VerticalTabsModelTests {
             let cancellable = settings.objectWillChange.sink { published += 1 }
             defer { cancellable.cancel() }
 
-            // Nothing changed: nothing published.
             settings.reloadFromDefaults()
             #expect(published == 0)
 
-            // Another process (ghostty-test-mirror) writes our prefs.
+            // Another process (ghostty-test-mirror) writes the interaction state.
             defaults.set(true, forKey: "VerticalTabsEnabled")
             defaults.set(300.0, forKey: "VerticalTabsWidth")
-            defaults.set("compact", forKey: "VerticalTabsRowStyle")
-            defaults.set("two-line", forKey: "VerticalTabsRowStyleOverridesConfig")
-            defaults.set("large", forKey: "VerticalTabsTextSize")
-            defaults.set(false, forKey: "VerticalTabsShowFolders")
-            defaults.set(false, forKey: "VerticalTabsShowHistory")
-            defaults.set(true, forKey: "VerticalTabsHistoryCollapsed")
+            defaults.set(false, forKey: "VerticalTabsHistoryPinned")
             defaults.set(["pin-a", "pin-b"], forKey: "VerticalTabsPins")
             settings.reloadFromDefaults()
             #expect(settings.enabled)
             #expect(settings.width == 300)
-            #expect(settings.rowStyle == .compact)
-            #expect(settings.textSize == .large)
-            #expect(!settings.showFolders)
-            #expect(settings.showIdleTime)
-            #expect(!settings.showHistory)
             #expect(!settings.historyPinned)
             #expect(settings.pins.keys == ["pin-a", "pin-b"])
 
-            // Reloading doesn't write back (or mark the new pins seen).
             #expect(defaults.dictionary(forKey: "VerticalTabsPinsSeen") == nil)
-            // Later edits still persist.
             settings.setWidth(200)
             #expect(defaults.double(forKey: "VerticalTabsWidth") == 200)
         }
     }
 
-    @Test func rowStyleFollowsConfigUntilTheMenuOverridesIt() {
+    @Test func oldAppearanceOverridesAreIgnoredAtLaunchAndAfterMirroring() {
         withFreshDefaults { defaults in
-            let settings = VerticalTabsSettings(defaults: defaults)
-            settings.applyConfig(.init(rowStyle: .compact))
-            #expect(settings.rowStyle == .compact)
-            #expect(settings.fontSize == 14)
-            #expect(settings.secondaryFontSize == 10.5)
-
-            // A config edit reloads live.
-            settings.applyConfig(.init(rowStyle: .twoLine))
-            #expect(settings.rowStyle == .twoLine)
-            #expect(settings.fontSize == 13)
-
-            // The menu overrides it; an unrelated reload keeps the pick.
-            settings.rowStyle = .compact
-            #expect(settings.rowStyleOverride == .compact)
-            settings.applyConfig(.init(historyLimit: 2, rowStyle: .twoLine))
-            #expect(settings.rowStyle == .compact)
-
-            // It survives a restart over the same configured style...
-            let restarted = VerticalTabsSettings(defaults: defaults)
-            restarted.applyConfig(.init(rowStyle: .twoLine))
-            #expect(restarted.rowStyle == .compact)
-
-            // ...until the configured style changes, which takes over for good.
-            settings.applyConfig(.init(rowStyle: .compact))
-            #expect(settings.rowStyleOverride == nil)
-            settings.applyConfig(.init(rowStyle: .twoLine))
-            #expect(settings.rowStyle == .twoLine)
-            #expect(defaults.string(forKey: "VerticalTabsRowStyle") == nil)
-
-            // Picking the configured style is no override at all.
-            settings.rowStyle = .compact
-            settings.rowStyle = .twoLine
-            #expect(settings.rowStyleOverride == nil)
-            #expect(defaults.string(forKey: "VerticalTabsRowStyleOverridesConfig") == nil)
-        }
-    }
-
-    @Test func rowStyleOverrideFromAnotherConfigIsDroppedAtLaunch() {
-        withFreshDefaults { defaults in
-            let first = VerticalTabsSettings(defaults: defaults)
-            first.applyConfig(.init(rowStyle: .compact))
-            first.rowStyle = .twoLine
-
-            // Next launch's config says two-line: the old pick is moot.
-            let second = VerticalTabsSettings(defaults: defaults)
-            second.applyConfig(.init(rowStyle: .twoLine))
-            second.applyConfig(.init(rowStyle: .compact))
-            #expect(second.rowStyle == .compact)
-            #expect(second.rowStyleOverride == nil)
-        }
-    }
-
-    /// sc#0a28: the override survives launch, before the config arrives.
-    @Test func rowStyleOverrideSurvivesRestartInBothDirections() {
-        for (configured, picked) in [(VerticalTabsSettings.RowStyle.compact, VerticalTabsSettings.RowStyle.twoLine),
-                                     (.twoLine, .compact)] {
-            withFreshDefaults { defaults in
-                let first = VerticalTabsSettings(defaults: defaults)
-                first.applyConfig(.init(rowStyle: configured))
-                first.rowStyle = picked
-
-                let restarted = VerticalTabsSettings(defaults: defaults)
-                restarted.applyConfig(.init(rowStyle: configured))
-                #expect(restarted.rowStyle == picked)
-                #expect(restarted.rowStyleOverride == picked)
-                #expect(defaults.string(forKey: "VerticalTabsRowStyle") == picked.rawValue)
+            func writeLegacyOverrides() {
+                defaults.set("compact", forKey: "VerticalTabsRowStyle")
+                defaults.set("two-line", forKey: "VerticalTabsRowStyleOverridesConfig")
+                defaults.set("large", forKey: "VerticalTabsTextSize")
+                defaults.set(18.0, forKey: "VerticalTabsTextSizeOverridesConfig")
+                defaults.set(false, forKey: "VerticalTabsShowIcons")
+                for option in ["Folders", "IdleTime", "Shortcuts", "History"] {
+                    defaults.set(false, forKey: "VerticalTabsShow" + option)
+                    defaults.set(true, forKey: "VerticalTabsShow" + option + "OverridesConfig")
+                }
             }
+
+            writeLegacyOverrides()
+            let settings = VerticalTabsSettings(defaults: defaults)
+            #expect(settings.fontSize == 13)
+            #expect(settings.config == .init())
+
+            let configured = VerticalTabsSettings.ConfigValues(fontSize: 18)
+            settings.applyConfig(configured)
+            #expect(settings.config == configured)
+            #expect(settings.fontSize == 18)
+
+            var published = 0
+            let cancellable = settings.objectWillChange.sink { published += 1 }
+            defer { cancellable.cancel() }
+            writeLegacyOverrides()
+            settings.reloadFromDefaults()
+            #expect(published == 0)
+            #expect(settings.config == configured)
+            #expect(settings.fontSize == 18)
+
+            settings.applyConfig(.init(rowStyle: .compact, showHistory: false))
+            #expect(settings.fontSize == 14)
+            #expect(!settings.config.showHistory)
         }
     }
 
     @Test func retiredDensityKeyIsRemoved() {
         withFreshDefaults { defaults in
-            defaults.set("tall", forKey: "VerticalTabsDensity")
+            defaults.set("compact", forKey: "VerticalTabsDensity")
             let settings = VerticalTabsSettings(defaults: defaults)
-            #expect(settings.rowStyle == .twoLine)
+            #expect(settings.config.rowStyle == .twoLine)
             #expect(defaults.object(forKey: "VerticalTabsDensity") == nil)
-        }
-    }
-
-    @Test func reloadPicksUpRowStyleOverride() {
-        withFreshDefaults { defaults in
-            let running = VerticalTabsSettings(defaults: defaults)
-            let other = VerticalTabsSettings(defaults: defaults)
-            other.rowStyle = .compact
-            running.reloadFromDefaults()
-            #expect(running.rowStyle == .compact)
-            other.rowStyle = .twoLine
-            running.reloadFromDefaults()
-            #expect(running.rowStyle == .twoLine)
-        }
-    }
-
-    @Test func viewOptionsFollowConfigUntilIndividuallyOverridden() {
-        let options: [(WritableKeyPath<VerticalTabsSettings.ConfigValues, Bool>,
-                       ReferenceWritableKeyPath<VerticalTabsSettings, Bool>)] = [
-            (\.showFolders, \.showFolders), (\.showIdleTime, \.showIdleTime),
-            (\.showShortcuts, \.showShortcuts), (\.showHistory, \.showHistory),
-        ]
-        for (configKey, settingKey) in options {
-            for baseline in [true, false] {
-                withFreshDefaults { defaults in
-                    var config = VerticalTabsSettings.ConfigValues()
-                    config[keyPath: configKey] = baseline
-                    let running = VerticalTabsSettings(defaults: defaults)
-                    running.applyConfig(config)
-                    #expect(running[keyPath: settingKey] == baseline)
-
-                    running[keyPath: settingKey] = !baseline
-                    config.leadingTop = .status
-                    running.applyConfig(config)
-                    #expect(running[keyPath: settingKey] == !baseline)
-
-                    let restarted = VerticalTabsSettings(defaults: defaults)
-                    restarted.applyConfig(config)
-                    #expect(restarted[keyPath: settingKey] == !baseline)
-                    restarted[keyPath: settingKey] = baseline
-                    running.reloadFromDefaults()
-                    #expect(running[keyPath: settingKey] == baseline)
-
-                    restarted[keyPath: settingKey] = !baseline
-                    running.reloadFromDefaults()
-                    #expect(running[keyPath: settingKey] == !baseline)
-
-                    config[keyPath: configKey] = !baseline
-                    running.applyConfig(config)
-                    #expect(running[keyPath: settingKey] == !baseline)
-                    config[keyPath: configKey] = baseline
-                    running.applyConfig(config)
-                    #expect(running[keyPath: settingKey] == baseline)
-                }
-            }
-        }
-    }
-
-    @Test func staleViewOptionOverrideIsDroppedAtLaunch() {
-        withFreshDefaults { defaults in
-            let first = VerticalTabsSettings(defaults: defaults)
-            first.applyConfig(.init(showHistory: false))
-            first.showHistory = true
-
-            let restarted = VerticalTabsSettings(defaults: defaults)
-            restarted.applyConfig(.init())
-            restarted.applyConfig(.init(showHistory: false))
-            #expect(!restarted.showHistory)
-        }
-    }
-
-    @Test func legacyViewOptionsAreOverridesOfTheOldDefault() {
-        withFreshDefaults { defaults in
-            defaults.set(false, forKey: "VerticalTabsShowFolders")
-            defaults.set(false, forKey: "VerticalTabsShowHistory")
-            let settings = VerticalTabsSettings(defaults: defaults)
-            settings.applyConfig(.init(showHistory: false))
-            #expect(!settings.showFolders)
-            #expect(!settings.showHistory)
-            settings.applyConfig(.init())
-            #expect(!settings.showFolders)
-            #expect(settings.showHistory)
         }
     }
 
@@ -824,7 +573,7 @@ struct VerticalTabsModelTests {
         func layout(
             _ top: VerticalTabsSettings.LeadingSlot, _ bottom: VerticalTabsSettings.LeadingSlot, project: Bool
         ) -> VerticalTabsLeadingLayout {
-            .init(top: top, bottom: bottom, showIcons: true, hasProject: project, hasStatus: true, hasBell: false)
+            .init(top: top, bottom: bottom, hasProject: project, hasStatus: true, hasBell: false)
         }
 
         let standard = layout(.platform, .project, project: true)
@@ -856,7 +605,7 @@ struct VerticalTabsModelTests {
             for bottom in slots {
                 for hasProject in [true, false] {
                     let agent = VerticalTabsLeadingLayout(
-                        top: top, bottom: bottom, showIcons: true,
+                        top: top, bottom: bottom,
                         hasProject: hasProject, hasStatus: true, hasBell: true)
                     let railStatusCount = [agent.top, agent.bottom].count { $0 == .status }
                     #expect(railStatusCount + (agent.showsInlineStatus ? 1 : 0) == 1)
@@ -864,7 +613,7 @@ struct VerticalTabsModelTests {
                     if bottom == .status, top != .status { #expect(agent.bottom == .status) }
 
                     let shell = VerticalTabsLeadingLayout(
-                        top: top, bottom: bottom, showIcons: true,
+                        top: top, bottom: bottom,
                         hasProject: hasProject, hasStatus: false, hasBell: true)
                     #expect([shell.top, shell.bottom].count { $0 == .bell } <= 1)
                     #expect(!shell.showsInlineStatus)
@@ -873,30 +622,26 @@ struct VerticalTabsModelTests {
             }
         }
         let shellFallback = VerticalTabsLeadingLayout(
-            top: .platform, bottom: .project, showIcons: true, hasProject: false, hasStatus: false, hasBell: true)
+            top: .platform, bottom: .project, hasProject: false, hasStatus: false, hasBell: true)
         #expect(shellFallback.bottom == .bell)
     }
 
     @Test func leadingRailCollapsesOnlyWhenDisabled() {
         let noSlots = VerticalTabsLeadingLayout(
-            top: .none, bottom: .none, showIcons: true, hasProject: true, hasStatus: true, hasBell: false)
-        let noIcons = VerticalTabsLeadingLayout(
-            top: .platform, bottom: .project, showIcons: false, hasProject: true, hasStatus: true, hasBell: false)
-        for layout in [noSlots, noIcons] {
-            #expect(!layout.showsRail)
-            #expect(layout.top == .none && layout.bottom == .none)
-            #expect(!layout.showsProject)
-            #expect(layout.showsInlineStatus)
-        }
+            top: .none, bottom: .none, hasProject: true, hasStatus: true, hasBell: false)
+        #expect(!noSlots.showsRail)
+        #expect(noSlots.top == .none && noSlots.bottom == .none)
+        #expect(!noSlots.showsProject)
+        #expect(noSlots.showsInlineStatus)
         let emptySlot = VerticalTabsLeadingLayout(
-            top: .none, bottom: .project, showIcons: true, hasProject: false, hasStatus: false, hasBell: false)
+            top: .none, bottom: .project, hasProject: false, hasStatus: false, hasBell: false)
         #expect(emptySlot.showsRail)
         #expect(emptySlot.top == .none && emptySlot.bottom == .none)
 
-        #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .none, showIcons: true))
-        #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .platform, bottom: .project, showIcons: false))
-        #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .platform, showIcons: true))
-        #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .status, bottom: .none, showIcons: true))
+        #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .none))
+        #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .none, bottom: .none))
+        #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .platform))
+        #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .status, bottom: .none))
     }
 
     @Test func trailingSlotsRespectVisibleData() {
@@ -923,6 +668,12 @@ struct VerticalTabsModelTests {
         let large = VerticalTabsMetrics(fontSize: 15, secondarySize: 13)
         #expect(large.railWidth == 16)
         #expect(large.projectIconSize == 15)
+    }
+
+    @MainActor @Test func railFitsTheShellMarkAtLargeSecondaryFontSize() {
+        let metrics = VerticalTabsMetrics(fontSize: 8, secondarySize: 28)
+        let mark = Text(">_").font(.system(size: 27, weight: .semibold, design: .monospaced)).fixedSize()
+        #expect(metrics.railWidth >= NSHostingView(rootView: mark).fittingSize.width)
     }
 
     @Test func platformFromTheMatchedProvider() {
@@ -1134,16 +885,73 @@ struct VerticalTabsModelTests {
         #expect(state == VerticalTabs.HistoryState())
     }
 
-    @Test func historyDrawerResizeRespectsSidebarAndRowCount() {
-        let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 16)
-        let max = m.maxListHeight(sidebarHeight: 320, share: 0.35)
-        #expect(max + m.headerHeight == 112)
-        #expect(m.clampListHeight(500, max: max) == max)
-        #expect(m.clampListHeight(0, max: max) == m.rowHeight)
-        #expect(m.maxListHeight(sidebarHeight: 120, share: 0.1) == m.rowHeight)
-        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 20, metrics: m, max: max) == max)
-        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 20, metrics: m, max: 50) == 50)
-        #expect(VerticalTabsHistoryDrawer.listHeight(rows: 2, metrics: m, max: max) == 2 * m.rowHeight + 4)
+    @Test func historyDragCanExceedBothConfiguredLimits() {
+        let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+        func viewport(_ height: CGFloat, rows: Int = 30) -> VerticalTabsHistoryDrawer.Viewport {
+            .init(metrics: metrics, sidebarHeight: height, rows: rows, defaultRows: 6, defaultShare: 0.35)
+        }
+        let tall = viewport(600)
+        #expect(tall.height(preferred: nil) == 6 * metrics.rowHeight + metrics.listBottomPadding)
+        let short = viewport(320)
+        #expect(short.height(preferred: nil) + metrics.headerHeight == 112)
+
+        #expect(tall.changedHeight(350, replacing: nil) == 350)
+        #expect(tall.height(preferred: 350) == 350)
+        #expect(tall.height(preferred: 5_000) + metrics.headerHeight == 470)
+        #expect(viewport(600, rows: 8).height(preferred: 350) == 8 * metrics.rowHeight + metrics.listBottomPadding)
+        #expect(tall.height(preferred: 0) == metrics.rowHeight)
+        #expect(viewport(120).height(preferred: 500) == metrics.rowHeight)
+        #expect(viewport(600, rows: 0).height(preferred: 500) == 0)
+    }
+
+    @Test func cappedHistoryDragPreservesTheSavedPreference() {
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.applyConfig(.init())
+            settings.setHistoryHeight(350)
+            let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+            let short = VerticalTabsHistoryDrawer.Viewport(
+                metrics: metrics, sidebarHeight: 280, rows: 30, defaultRows: 6, defaultShare: 0.35)
+            let tall = VerticalTabsHistoryDrawer.Viewport(
+                metrics: metrics, sidebarHeight: 600, rows: 30, defaultRows: 6, defaultShare: 0.35)
+            let fewRows = VerticalTabsHistoryDrawer.Viewport(
+                metrics: metrics, sidebarHeight: 600, rows: 3, defaultRows: 6, defaultShare: 0.35)
+
+            let start = short.height(preferred: settings.historyHeight)
+            #expect(start < 350)
+            #expect(short.changedHeight(start + 10, replacing: settings.historyHeight) == nil)
+            #expect(fewRows.changedHeight(200, replacing: settings.historyHeight) == nil)
+            #expect(tall.height(preferred: settings.historyHeight) == 350)
+            #expect(short.changedHeight(start - 15, replacing: settings.historyHeight) == start - 15)
+
+            settings.reloadFromDefaults()
+            #expect(settings.historyHeight == 350)
+        }
+    }
+
+    @MainActor @Test func historyPeekOnlyHandlesPlainEscapeWithoutEditingRenameState() throws {
+        let store = VerticalTabsStore()
+        store.isHistoryPeeking = true
+        store.renamingID = id(0)
+        let group = UUID()
+        store.renamingGroupID = group
+
+        func keyEvent(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode))
+        }
+
+        for modifier: NSEvent.ModifierFlags in [.command, .option, .control, .shift, [.command, .shift]] {
+            #expect(!HistoryPeekMonitor.isPlainEscape(try keyEvent(53, modifiers: modifier)))
+        }
+        #expect(!HistoryPeekMonitor.isPlainEscape(try keyEvent(36)))
+        #expect(HistoryPeekMonitor.isPlainEscape(try keyEvent(53)))
+        #expect(store.dismissHistoryPeek())
+        #expect(!store.isHistoryPeeking)
+        #expect(!store.dismissHistoryPeek())
+        #expect(store.renamingID == id(0))
+        #expect(store.renamingGroupID == group)
     }
 
     @Test func historyDrawerPinAndHeightPersistAndReset() {
@@ -1280,29 +1088,44 @@ struct VerticalTabsModelTests {
         #expect(moved == ["p", "c", "r", "a", "b"])
     }
 
-    // MARK: Filter
+    // MARK: Close Idle Tabs
 
-    @Test func filterMatchesTitleAndFolder() {
-        let tabs = [
-            tab(0, title: "Reviewing Claude Audio Detection Proposal", folder: "PopLab"),
-            tab(1, title: "zsh", folder: "ghostty"),
-            tab(2, title: "Deploy notes", folder: "bin"),
-        ]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: [])
+    @Test func closeIdlePresetsParseFromConfigAndReload() throws {
+        typealias Preset = VerticalTabsSettings.IdlePreset
+        #expect(Preset.defaults.map(\.interval) == [3_600, 14_400, 28_800, 86_400, 604_800])
+        #expect(Preset.parse("") == Preset.defaults)
+        #expect(Preset.parse("no, 0h, 2s, -3m, 1.5h") == Preset.defaults)
 
-        #expect(ids(VerticalTabs.filtered(sections, filter: "audio")) == [id(0)])
-        #expect(ids(VerticalTabs.filtered(sections, filter: "GHOST")) == [id(1)])
-        #expect(ids(VerticalTabs.filtered(sections, filter: "poplab review")) == [id(0)])
-        #expect(VerticalTabs.filtered(sections, filter: "nomatch").isEmpty)
-        #expect(VerticalTabs.filtered(sections, filter: "  ").count == 3)
+        let first = try TemporaryConfig("vertical-tabs-close-idle-presets = 1m, 30M, junk, 4h, 240m, 1d")
+        let second = try TemporaryConfig("vertical-tabs-close-idle-presets = 2d")
+        #expect(first.errors.isEmpty)
+        #expect(first.verticalTabsCloseIdlePresets.map(\.interval) == [60, 1_800, 14_400, 86_400])
+        #expect(first.verticalTabsCloseIdlePresets.map(\.label) == [
+            "Older than 1 minute", "Older than 30 minutes", "Older than 4 hours", "Older than 1 day",
+        ])
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.applyConfig(.init(first))
+            #expect(settings.config.closeIdlePresets == first.verticalTabsCloseIdlePresets)
+            settings.applyConfig(.init(second))
+            #expect(settings.config.closeIdlePresets.map(\.label) == ["Older than 2 days"])
+        }
     }
 
-    @Test func substringMatchesRankAheadOfFuzzy() {
-        let tabs = [
-            tab(0, title: "build and test", folder: "x"),  // fuzzy "bat"
-            tab(1, title: "combat log", folder: "y"),      // substring "bat"
-        ]
-        let sections = VerticalTabs.sections(tabs: tabs, pins: [])
-        #expect(ids(VerticalTabs.filtered(sections, filter: "bat")) == [id(1), id(0)])
+    @Test func closeIdleTabsProtectsPinnedSelectedWorkingAndAwaitingTabs() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        var tabs = (0..<10).map { tab($0) }
+        for index in tabs.indices { tabs[index].idleSince = now.addingTimeInterval(-5_000) }
+        tabs[1].isSelected = true
+        tabs[2].agent = VerticalTabs.Agent.summary(of: [.init(key: "working", status: .working)])
+        tabs[3].agent = VerticalTabs.Agent.summary(of: [.init(key: "awaiting", status: .awaiting)])
+        tabs[4].idleSince = now.addingTimeInterval(-3_599)
+        tabs[5].idleSince = now.addingTimeInterval(-3_600)
+        tabs[6].idleSince = nil
+        tabs[7].agent = VerticalTabs.Agent.summary(of: [.init(key: "unread", status: .idle, unread: true)])
+        var sections = VerticalTabs.sections(tabs: tabs, pins: ["s0"])
+        sections.hidden = [id(8)] // A collapsed tab is still eligible.
+        #expect(sections.idleTabIDs(olderThan: 3_600, now: now, selectedID: id(9)) == [id(5), id(7), id(8)])
+        #expect(sections.idleTabIDs(olderThan: 5_001, now: now, selectedID: id(9)).isEmpty)
     }
 }

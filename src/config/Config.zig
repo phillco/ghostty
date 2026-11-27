@@ -3462,7 +3462,7 @@ keybind: Keybinds = .{},
 @"macos-window-buttons": MacWindowButtons = .visible,
 
 /// macOS only. Title font size, in points, of the vertical tabs sidebar.
-/// `0` (the default) uses the size chosen in the sidebar's View Options menu.
+/// `0` (the default) uses 13 points for two-line rows or 14 for compact rows.
 /// Other values are clamped to 8–32. Changes apply on config reload.
 @"vertical-tabs-font-size": f64 = 0,
 
@@ -3478,17 +3478,19 @@ keybind: Keybinds = .{},
 /// Changes apply on config reload.
 @"vertical-tabs-history-font-size": f64 = 0,
 
-/// macOS only. The largest share of the vertical tabs sidebar the History
-/// drawer can occupy, clamped to 0.1–0.75. At least one row can show.
-/// Changes apply on config reload.
+/// macOS only. The maximum fraction of the vertical tabs sidebar occupied
+/// by the History drawer at its default height, clamped to 0.1–0.75.
+/// At least one row can show. Drag the divider to set a preferred height
+/// or double-click it to restore the default. Changes apply on config reload.
 @"vertical-tabs-history-max-height": f64 = 0.35,
 
-/// macOS only. The most History rows visible before scrolling, up to 50.
-/// `0` hides the drawer. If unset, uses `vertical-tabs-recents-limit`
-/// (default 6). Changes apply on config reload.
+/// macOS only. Default number of visible History rows, up to 50 and subject
+/// to `vertical-tabs-history-max-height`. If unset, uses the legacy
+/// `vertical-tabs-recents-limit` (default 6). An explicit `0` also hides
+/// the drawer. Changes apply on config reload.
 @"vertical-tabs-history-limit": ?u16 = null,
 
-/// macOS only. Fallback for `vertical-tabs-history-limit`.
+/// macOS only. Legacy fallback for `vertical-tabs-history-limit`.
 @"vertical-tabs-recents-limit": u16 = 6,
 
 /// macOS only. Seconds a tab reached by `previous_tab`/`next_tab` must stay
@@ -3522,8 +3524,7 @@ keybind: Keybinds = .{},
 ///     project icon or folder, child jobs and age on a second line.
 ///   * `compact` - One line per tab: title, folder pill, badges and age.
 ///
-/// Picking a style in the sidebar's View Options menu overrides this until
-/// the configured value changes. Changes apply on config reload.
+/// Changes apply on config reload.
 @"vertical-tabs-row-style": VerticalTabsRowStyle = .@"two-line",
 
 /// macOS only. The upper leading slot of a two-line vertical tab row.
@@ -3534,17 +3535,22 @@ keybind: Keybinds = .{},
 /// macOS only. The lower leading slot of a two-line vertical tab row.
 /// Values: `project` (default), `platform`, `status`, or `none`.
 /// A missing project icon falls back to status or the shell's bell when
-/// available. Set both leading slots to `none` to remove the leading rail.
+/// available. An explicit status slot takes priority over this fallback.
+/// Set both leading slots to `none` to remove the rail. Status can still
+/// appear inline. Compact rows show a leading glyph when either slot is
+/// set to `platform` or `status`.
 /// Changes apply on config reload.
 @"vertical-tabs-leading-bottom": VerticalTabsLeadingSlot = .project,
 
 /// macOS only. The upper trailing slot of a two-line vertical tab row.
 /// Values: `shortcut` (default), `age`, or `none`. The close button
-/// appears here on hover. Changes apply on config reload.
+/// appears here on hover. A slot with missing data stays empty.
+/// Changes apply on config reload.
 @"vertical-tabs-trailing-top": VerticalTabsTrailingSlot = .shortcut,
 
 /// macOS only. The lower trailing slot of a two-line vertical tab row.
-/// Values: `age` (default), `shortcut`, or `none`.
+/// Values: `age` (default), `shortcut`, or `none`. A slot with missing
+/// data stays empty.
 /// Changes apply on config reload.
 @"vertical-tabs-trailing-bottom": VerticalTabsTrailingSlot = .age,
 
@@ -3552,25 +3558,29 @@ keybind: Keybinds = .{},
 /// Changes apply on config reload.
 @"vertical-tabs-show-jobs": bool = true,
 
-/// macOS only. Show folder labels in the vertical tabs sidebar. The Project
-/// Labels menu toggle overrides this until the configured value changes.
+/// macOS only. Show folder labels in the vertical tabs sidebar.
 /// Changes apply on config reload.
 @"vertical-tabs-show-folders": bool = true,
 
-/// macOS only. Show idle times in the vertical tabs sidebar. The Idle Time
-/// menu toggle overrides this until the configured value changes.
+/// macOS only. Show idle times in the vertical tabs sidebar.
 /// Changes apply on config reload.
 @"vertical-tabs-show-idle-time": bool = true,
 
-/// macOS only. Show tab shortcuts in the vertical tabs sidebar. The Shortcuts
-/// menu toggle overrides this until the configured value changes.
+/// macOS only. Show tab shortcuts in the vertical tabs sidebar.
 /// Changes apply on config reload.
 @"vertical-tabs-show-shortcuts": bool = true,
 
-/// macOS only. Show the vertical tabs sidebar's History drawer. The History
-/// menu toggle overrides this until the configured value changes.
+/// macOS only. Show the vertical tabs sidebar's History drawer. Use
+/// `vertical-tabs-history-limit` to set its default number of visible rows.
 /// Changes apply on config reload.
 @"vertical-tabs-show-history": bool = true,
+
+/// macOS only. Close Idle Tabs presets in the vertical tabs sidebar.
+/// Use comma-separated positive whole numbers with `m` (minutes),
+/// `h` (hours), or `d` (days), for example `30m,4h,2d`. Invalid
+/// entries are ignored. If none remain, use the defaults.
+/// Changes apply on config reload.
+@"vertical-tabs-close-idle-presets": [:0]const u8 = "1h,4h,8h,24h,7d",
 
 /// macOS only. Sidebar width in points, clamped to
 /// `vertical-tabs-min-width` and `vertical-tabs-max-width`.
@@ -3609,7 +3619,8 @@ keybind: Keybinds = .{},
 @"vertical-tabs-group-inactive-intensity": f64 = 0.5,
 
 /// macOS only. Unread reply indicator: `bar-and-wash`, `bar`, `wash`, or
-/// `none`. Changes apply on config reload.
+/// `none`. The `none` style suppresses the row bar and wash while keeping
+/// title emphasis and collapsed-group unread dots. Changes apply on config reload.
 @"vertical-tabs-unread-style": VerticalTabsUnreadStyle = .@"bar-and-wash",
 
 /// macOS only. Opacity of read, unselected two-line titles, clamped to
@@ -11645,7 +11656,7 @@ test "compatibility: window new-window" {
     }
 }
 
-test "vertical tabs row slots and view options" {
+test "vertical tabs row slots and visibility" {
     const testing = std.testing;
     var cfg = try Config.default(testing.allocator);
     defer cfg.deinit();
@@ -11681,6 +11692,17 @@ test "vertical tabs row slots and view options" {
     try testing.expectEqual(VerticalTabsTrailingSlot.age, cfg.@"vertical-tabs-trailing-top");
     try testing.expectEqual(VerticalTabsTrailingSlot.shortcut, cfg.@"vertical-tabs-trailing-bottom");
     inline for (toggles) |key| try testing.expect(!@field(cfg, key));
+}
+
+test "vertical tabs close idle presets" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    try testing.expectEqualStrings("1h,4h,8h,24h,7d", cfg.@"vertical-tabs-close-idle-presets");
+    var it: TestIterator = .{ .data = &.{"--vertical-tabs-close-idle-presets=30m,4h,2d"} };
+    try cfg.loadIter(testing.allocator, &it);
+    try testing.expectEqualStrings("30m,4h,2d", cfg.@"vertical-tabs-close-idle-presets");
 }
 
 test "macOS split promotion shortcuts" {

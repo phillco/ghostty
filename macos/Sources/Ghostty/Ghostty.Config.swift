@@ -168,7 +168,7 @@ extension Ghostty {
             boundedDouble("vertical-tabs-history-max-height", default: 0.35, in: 0.1...0.75)
         }
 
-        /// The History drawer's visible rows; `0` hides it.
+        /// The History drawer's default visible rows; `0` hides it.
         var verticalTabsHistoryLimit: Int {
             let limit = uint("vertical-tabs-history-limit") ?? uint("vertical-tabs-recents-limit")
             return min(limit.map(Int.init) ?? VerticalTabs.historyRowLimit, 50)
@@ -247,11 +247,19 @@ extension Ghostty {
         var verticalTabsShowShortcuts: Bool { bool("vertical-tabs-show-shortcuts") ?? true }
         var verticalTabsShowHistory: Bool { bool("vertical-tabs-show-history") ?? true }
 
+        var verticalTabsCloseIdlePresets: [VerticalTabsSettings.IdlePreset] {
+            VerticalTabsSettings.IdlePreset.parse(string("vertical-tabs-close-idle-presets") ?? "")
+        }
+
         private func configEnum<Value: RawRepresentable>(_ key: String) -> Value? where Value.RawValue == String {
+            string(key).flatMap(Value.init(rawValue:))
+        }
+
+        private func string(_ key: String) -> String? {
             guard let config else { return nil }
             var v: UnsafePointer<Int8>?
             guard ghostty_config_get(config, &v, key, UInt(key.utf8.count)), let v else { return nil }
-            return Value(rawValue: String(cString: v))
+            return String(cString: v)
         }
 
         private func bool(_ key: String) -> Bool? {

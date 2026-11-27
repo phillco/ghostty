@@ -8,7 +8,6 @@ struct VerticalTabsHistoryDrawer: View {
     @ObservedObject var settings: VerticalTabsSettings
     let sidebarSize: CGSize
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isPeeking = false
     @State private var dragStartHeight: CGFloat?
     @State private var dragHeight: CGFloat?
 
@@ -16,14 +15,11 @@ struct VerticalTabsHistoryDrawer: View {
     private var metrics: Metrics {
         Metrics(sidebarFontSize: settings.fontSize, override: settings.config.historyFontSize)
     }
-    private var isOpen: Bool { settings.historyPinned || isPeeking }
-    private var maxListHeight: CGFloat {
-        metrics.maxListHeight(sidebarHeight: sidebarSize.height, share: settings.config.historyMaxHeight)
-    }
-    private var listHeight: CGFloat {
-        let visible = min(history.rows.count, settings.config.historyLimit)
-        let cap = dragHeight ?? settings.historyHeight ?? maxListHeight
-        return Self.listHeight(rows: visible, metrics: metrics, max: min(cap, maxListHeight))
+    private var isOpen: Bool { settings.historyPinned || store.isHistoryPeeking }
+    private var viewport: Viewport {
+        .init(
+            metrics: metrics, sidebarHeight: sidebarSize.height, rows: history.rows.count,
+            defaultRows: settings.config.historyLimit, defaultShare: settings.config.historyMaxHeight)
     }
 
     var body: some View {
@@ -34,7 +30,7 @@ struct VerticalTabsHistoryDrawer: View {
             }
         }
         .background(Color.black.opacity(colorScheme == .dark ? 0.14 : 0.035))
-        .background { if isPeeking { HistoryPeekMonitor(dismiss: dismissPeek) } }
+        .background { if store.isHistoryPeeking { HistoryPeekMonitor(dismiss: dismissPeek) } }
         .overlay(alignment: .top) {
             Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
         }
@@ -51,6 +47,7 @@ struct VerticalTabsHistoryDrawer: View {
         }
         .onChange(of: settings.historyPinned) { _ in dismissPeek() }
         .onChange(of: history.currentID) { _ in dismissPeek() }
+        .onDisappear(perform: dismissPeek)
         // Rows come and go in one frame, like the tab list.
         .transaction { $0.animation = nil }
     }
@@ -62,9 +59,9 @@ struct VerticalTabsHistoryDrawer: View {
             if settings.historyPinned {
                 headerLabel
             } else {
-                Button { isPeeking.toggle() } label: { headerLabel }
+                Button { store.isHistoryPeeking.toggle() } label: { headerLabel }
                     .buttonStyle(.plain)
-                    .help(isPeeking ? "Hide History" : "Peek at History")
+                    .help(store.isHistoryPeeking ? "Hide History" : "Peek at History")
             }
 
             headerButton("chevron.left", enabled: history.canGoBack, help: "Back (⌘[ or Mouse Back)") {
@@ -77,7 +74,7 @@ struct VerticalTabsHistoryDrawer: View {
             }
             headerButton(
                 settings.historyPinned ? "pin.fill" : "pin",
-                help: settings.historyPinned ? "Auto-Hide History" : "Pin History",
+                help: settings.historyPinned ? "Auto-Hide History in All Windows" : "Pin History in All Windows",
                 rotation: settings.historyPinned ? 0 : 45
             ) {
                 dismissPeek()
@@ -126,26 +123,30 @@ struct VerticalTabsHistoryDrawer: View {
     }
 
     private func dismissPeek() {
-        if isPeeking { isPeeking = false }
+        _ = store.dismissHistoryPeek()
     }
 
     private func resize(by delta: CGFloat, finished: Bool) {
-        let start = dragStartHeight ?? listHeight
-        let height = metrics.clampListHeight(start + delta, max: maxListHeight)
+        let viewport = self.viewport
+        let preferred = settings.historyHeight
+        let start = dragStartHeight ?? viewport.height(preferred: preferred)
+        let proposed = start + delta
         if finished {
-            settings.setHistoryHeight(height)
+            if let height = viewport.changedHeight(proposed, replacing: preferred) {
+                settings.setHistoryHeight(height)
+            }
             dragHeight = nil
             dragStartHeight = nil
         } else {
             dragStartHeight = start
-            dragHeight = height
+            dragHeight = proposed
         }
     }
 
     // MARK: List
 
     private var list: some View {
-        let height = listHeight
+        let height = viewport.height(preferred: dragHeight ?? settings.historyHeight)
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
@@ -170,15 +171,32 @@ struct VerticalTabsHistoryDrawer: View {
         }
     }
 
-    /// `rows` rows tall, but never over `max` (at least one row shows).
-    static func listHeight(rows: Int, metrics: Metrics, max: CGFloat) -> CGFloat {
-        let full = CGFloat(rows) * metrics.rowHeight + metrics.listBottomPadding
-        return metrics.clampListHeight(full, max: max)
-    }
-
     private func scrollToCurrent(_ proxy: ScrollViewProxy, anchor: UnitPoint?) {
         guard let id = history.currentID else { return }
         proxy.scrollTo(id, anchor: anchor)
+    }
+
+    struct Viewport {
+        let metrics: Metrics
+        let sidebarHeight: CGFloat
+        let rows: Int
+        let defaultRows: Int
+        let defaultShare: CGFloat
+
+        func height(preferred: CGFloat?) -> CGFloat {
+            // Leave about 100 points for tabs, plus room for the sidebar toolbar.
+            let available = sidebarHeight - 130 - metrics.headerHeight
+            let visible = preferred == nil ? min(rows, defaultRows) : rows
+            guard visible > 0 else { return 0 }
+            let content = CGFloat(visible) * metrics.rowHeight + metrics.listBottomPadding
+            let cap = preferred.map { min($0, available) } ?? (sidebarHeight * defaultShare - metrics.headerHeight)
+            return min(content, max(metrics.rowHeight, cap))
+        }
+
+        func changedHeight(_ proposed: CGFloat, replacing preferred: CGFloat?) -> CGFloat? {
+            let candidate = height(preferred: proposed)
+            return candidate == height(preferred: preferred) ? nil : candidate
+        }
     }
 
     /// Sizes in proportion to the History font.
@@ -197,14 +215,6 @@ struct VerticalTabsHistoryDrawer: View {
         var stepButtonWidth: CGFloat { (fontSize * 1.8).rounded() }
         var listBottomPadding: CGFloat { (fontSize * 0.4).rounded() }
         var spacing: CGFloat { (fontSize * 0.45).rounded() }
-
-        func maxListHeight(sidebarHeight: CGFloat, share: CGFloat) -> CGFloat {
-            max(rowHeight, sidebarHeight * share - headerHeight)
-        }
-
-        func clampListHeight(_ height: CGFloat, max: CGFloat) -> CGFloat {
-            Swift.max(rowHeight, Swift.min(height, max))
-        }
     }
 }
 
@@ -213,7 +223,11 @@ private struct HistoryResizeHandle: NSViewRepresentable {
     var resize: (CGFloat, Bool) -> Void
     var reset: () -> Void
 
-    func makeNSView(context: Context) -> HandleView { HandleView() }
+    func makeNSView(context: Context) -> HandleView {
+        let view = HandleView()
+        view.toolTip = "Drag to resize History. Double-click to restore the default."
+        return view
+    }
 
     func updateNSView(_ view: HandleView, context: Context) {
         view.resize = resize
@@ -253,8 +267,13 @@ private struct HistoryResizeHandle: NSViewRepresentable {
 }
 
 /// Observe outside clicks without taking focus from the terminal or consuming the click.
-private struct HistoryPeekMonitor: NSViewRepresentable {
+struct HistoryPeekMonitor: NSViewRepresentable {
     let dismiss: () -> Void
+
+    static func isPlainEscape(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.keyCode == 53
+            && event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift])
+    }
 
     func makeNSView(context: Context) -> MonitorView { MonitorView() }
 
@@ -288,16 +307,9 @@ private struct HistoryPeekMonitor: NSViewRepresentable {
                 MainActor.assumeIsolated { self?.dismiss?() }
             }
             monitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
             ) { [weak self] event in
                 guard let self, let window = self.window else { return event }
-                if event.type == .keyDown {
-                    if event.window === window, event.keyCode == 53 {
-                        self.dismiss?()
-                        return nil
-                    }
-                    return event
-                }
                 // The separator's hit area extends two points above the drawer.
                 let point = self.convert(event.locationInWindow, from: nil)
                 if event.window !== window || !self.bounds.insetBy(dx: 0, dy: -2).contains(point) {

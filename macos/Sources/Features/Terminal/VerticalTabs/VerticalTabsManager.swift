@@ -211,7 +211,7 @@ final class VerticalTabsManager: NSObject {
             ageTimer?.invalidate()
             ageTimer = nil
             stopAgentClient()
-            // The filter or rename field may have focus; the terminal gets it back.
+            // A rename field may have focus; the terminal gets it back.
             // Other controls (a Find field) keep theirs.
             let sidebarFocused = terminalWindows.filter { window in
                 hosts.values.contains { $0.contains(window.firstResponder) }
@@ -233,6 +233,13 @@ final class VerticalTabsManager: NSObject {
     func sidebarHasFocus(in window: TerminalWindow) -> Bool {
         guard let tabGroup = window.tabGroup else { return false }
         return hosts[ObjectIdentifier(tabGroup)]?.contains(window.firstResponder) ?? false
+    }
+
+    @MainActor func dismissHistoryPeek(for event: NSEvent) -> Bool {
+        guard HistoryPeekMonitor.isPlainEscape(event),
+              let window = event.window as? TerminalWindow, let tabGroup = window.tabGroup,
+              tabGroup.selectedWindow === window else { return false }
+        return hosts[ObjectIdentifier(tabGroup)]?.store.dismissHistoryPeek() ?? false
     }
 
     /// Hides or restores AppKit's native tab bar accessory for this window.
@@ -695,8 +702,6 @@ final class VerticalTabsManager: NSObject {
         viewMenu.addItem(separator)
         viewMenu.addItem(item("Show Vertical Tabs", #selector(toggleVerticalTabs(_:)), "s", [.control, .command]))
         viewMenu.addItem(item("Pin Tab", #selector(togglePinTab(_:)), "p", [.option, .command]))
-        viewMenu.addItem(item("Filter Tabs", #selector(focusTabFilter(_:)), "f", [.option, .command]))
-        viewMenu.addItem(item("Two-Line Tab Rows", #selector(toggleRowStyle(_:)), "", []))
     }
 
     private var mainTerminalWindow: TerminalWindow? {
@@ -710,17 +715,6 @@ final class VerticalTabsManager: NSObject {
     @objc func togglePinTab(_ sender: Any?) {
         guard isEnabled, let window = mainTerminalWindow, let tabGroup = window.tabGroup else { return }
         host(for: tabGroup).togglePin(ObjectIdentifier(window))
-    }
-
-    @objc func focusTabFilter(_ sender: Any?) {
-        guard isEnabled, let window = mainTerminalWindow, let tabGroup = window.tabGroup else { return }
-        let host = host(for: tabGroup)
-        host.attach(to: window)
-        host.focusFilter()
-    }
-
-    @objc func toggleRowStyle(_ sender: Any?) {
-        settings.rowStyle = settings.rowStyle == .compact ? .twoLine : .compact
     }
 }
 
@@ -739,13 +733,6 @@ extension VerticalTabsManager: NSMenuItemValidation {
             let pinned = host(for: tabGroup).isPinned(ObjectIdentifier(window))
             item.title = pinned ? "Unpin Tab" : "Pin Tab"
             return true
-
-        case #selector(focusTabFilter(_:)):
-            return isEnabled && mainTerminalWindow != nil
-
-        case #selector(toggleRowStyle(_:)):
-            item.state = settings.rowStyle == .twoLine ? .on : .off
-            return isEnabled
 
         default:
             return true

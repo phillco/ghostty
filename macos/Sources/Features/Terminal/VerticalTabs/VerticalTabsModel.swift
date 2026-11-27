@@ -180,8 +180,6 @@ enum VerticalTabs {
         var title: String
         /// Draw `title` in italics: a provisional `agentd` auto-title.
         var isProvisionalTitle = false
-        /// The terminal title an auto-title replaced; the filter matches it too.
-        var replacedTitle: String?
         /// The rename `agentd` suggests, for the context menu.
         var titleSuggestion: Agent.TitleSuggestion?
         var folder: String?
@@ -192,6 +190,8 @@ enum VerticalTabs {
         var isSelected: Bool = false
         /// Last title change or bell ring, else when the tab was last left; drives the idle age.
         var lastActive: Date?
+        /// Latest known tab interaction or agent activity, for Close Idle Tabs.
+        var idleSince: Date?
         /// The pin key this tab matched last time, if any. A claimed key keeps
         /// matching this tab even after its surface moves to another tab (split
         /// promoted to a new tab); the manager then re-keys the pin.
@@ -227,6 +227,16 @@ enum VerticalTabs {
 
         /// Every row in sidebar order; previous/next tab step through it.
         var visual: [Tab] { pinned + open }
+
+        func idleTabIDs(olderThan interval: TimeInterval, now: Date, selectedID: ObjectIdentifier?) -> [ObjectIdentifier] {
+            let cutoff = now.addingTimeInterval(-interval)
+            return open.compactMap { tab in
+                guard !tab.isSelected, tab.id != selectedID,
+                      tab.agent?.display != .working, tab.agent?.display != .awaiting,
+                      let idleSince = tab.idleSince, idleSince <= cutoff else { return nil }
+                return tab.id
+            }
+        }
 
         /// The shortcut label for a tab, following Ghostty's default bindings:
         /// `Cmd+1..8` are `goto_tab:1..8` and `Cmd+9` is `last_tab`. So the first
@@ -393,44 +403,5 @@ enum VerticalTabs {
         moved.move(fromOffsets: source, toOffset: destination)
         var iterator = moved.makeIterator()
         return order.map { members.contains($0) ? iterator.next()! : $0 }
-    }
-
-    // MARK: Filter
-
-    /// Case-insensitive match of every whitespace-separated term, each either a
-    /// substring or an in-order subsequence of the title or folder.
-    static func matches(_ tab: Tab, filter: String) -> Bool {
-        let terms = filter.lowercased().split(whereSeparator: \.isWhitespace)
-        guard !terms.isEmpty else { return true }
-        let haystacks = [tab.title.lowercased(), tab.folder?.lowercased() ?? "", tab.replacedTitle?.lowercased() ?? ""]
-        return terms.allSatisfy { term in
-            haystacks.contains { $0.contains(term) || isSubsequence(term, of: $0) }
-        }
-    }
-
-    /// Filtered rows in display order. Substring matches rank ahead of fuzzy ones.
-    static func filtered(_ sections: Sections, filter: String) -> [Tab] {
-        let all = sections.pinned + sections.open
-        let trimmed = filter.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return all }
-        let matching = all.filter { matches($0, filter: trimmed) }
-        let needle = trimmed.lowercased()
-        let exact = matching.filter {
-            $0.title.lowercased().contains(needle) || ($0.folder?.lowercased().contains(needle) ?? false)
-                || ($0.replacedTitle?.lowercased().contains(needle) ?? false)
-        }
-        let exactIDs = Set(exact.map(\.id))
-        return exact + matching.filter { !exactIDs.contains($0.id) }
-    }
-
-    private static func isSubsequence<S: StringProtocol>(_ needle: S, of haystack: String) -> Bool {
-        var it = haystack.makeIterator()
-        outer: for c in needle {
-            while let h = it.next() {
-                if h == c { continue outer }
-            }
-            return false
-        }
-        return true
     }
 }

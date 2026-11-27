@@ -2,12 +2,11 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The vertical tab sidebar: filter, Pinned / Open sections, the History
+/// The vertical tab sidebar: Pinned / Open sections, the History
 /// drawer docked below them, and a draggable divider on its trailing edge.
 struct VerticalTabsSidebar: View {
     @ObservedObject var store: VerticalTabsStore
     @ObservedObject var settings: VerticalTabsSettings
-    @FocusState private var filterFocused: Bool
     @State private var dragStartWidth: CGFloat?
     @State private var hoveringDivider = false
 
@@ -16,7 +15,7 @@ struct VerticalTabsSidebar: View {
             VStack(spacing: 0) {
                 header
                 list
-                if settings.showHistory, settings.config.historyLimit > 0 {
+                if settings.config.showHistory, settings.config.historyLimit > 0 {
                     VerticalTabsHistoryDrawer(store: store, settings: settings, sidebarSize: geometry.size)
                 }
             }
@@ -31,19 +30,9 @@ struct VerticalTabsSidebar: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            TextField("Filter", text: $store.filter)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .focused($filterFocused)
-                .onSubmit { store.host?.submitFilter() }
-                .onExitCommand { store.host?.cancelFilter() }
-                .help("Filter tabs by title or folder (⌥⌘F)")
-
-            // Offer a pin target in the toolbar without moving the rows under the drag.
-            if store.isDragging, store.pinned.isEmpty, !isFiltering {
+            Spacer(minLength: 0)
+            if store.isDragging, store.pinned.isEmpty {
                 pinDropChip
-            } else {
-                viewOptions
             }
 
             Button { store.host?.newTab() } label: {
@@ -51,60 +40,22 @@ struct VerticalTabsSidebar: View {
             }
             .buttonStyle(.borderless)
             .help("New Tab")
+
+            VerticalTabsSidebarActions(store: store, presets: settings.config.closeIdlePresets)
+                .frame(width: 20, height: 20)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .onChange(of: store.filterFocusRequest) { _ in filterFocused = true }
-    }
-
-    private var viewOptions: some View {
-        Menu {
-            Picker("Row Style", selection: $settings.rowStyle) {
-                Text("Two-Line").tag(VerticalTabsSettings.RowStyle.twoLine)
-                Text("Compact").tag(VerticalTabsSettings.RowStyle.compact)
-            }
-            .pickerStyle(.inline)
-
-            Picker("Text Size", selection: $settings.textSizeChoice) {
-                if let size = settings.config.fontSize {
-                    Text("Config (\(VerticalTabsSettings.pointLabel(size)))")
-                        .tag(VerticalTabsSettings.TextSize?.none)
-                }
-                Text("Small").tag(VerticalTabsSettings.TextSize?.some(.small))
-                Text("Medium").tag(VerticalTabsSettings.TextSize?.some(.medium))
-                Text("Large").tag(VerticalTabsSettings.TextSize?.some(.large))
-            }
-            .pickerStyle(.inline)
-
-            Divider()
-
-            Toggle("Project Labels", isOn: $settings.showFolders)
-            Toggle("Idle Time", isOn: $settings.showIdleTime)
-            Toggle("Shortcuts", isOn: $settings.showShortcuts)
-            Toggle("Icons", isOn: $settings.showIcons)
-            Toggle("History", isOn: $settings.showHistory)
-                .disabled(settings.config.historyLimit == 0)
-        } label: {
-            Image(systemName: "slider.horizontal.3")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("View Options")
     }
 
     // MARK: List
-
-    private var isFiltering: Bool {
-        !store.filter.trimmingCharacters(in: .whitespaces).isEmpty
-    }
 
     /// A plain stack rather than `List`: `NSTableView` animates selection and
     /// redraws its highlight when the sidebar moves between tab windows.
     private var list: some View {
         ScrollViewReader { proxy in
             stack
-                // Keyboard and filter selection can land offscreen; follow it.
+                // Keyboard selection can land offscreen; follow it.
                 .onChange(of: selectedID) { id in
                     if let id { proxy.scrollTo(id) }
                 }
@@ -118,17 +69,13 @@ struct VerticalTabsSidebar: View {
     private var stack: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
-                if isFiltering {
-                    plainRows(store.filteredRows)
-                } else {
-                    if !store.pinned.isEmpty {
-                        dropHeader(pinned: true) { Text("Pinned") }
-                        section(store.pinned)
-                        dropHeader(pinned: false) { Text("Tabs") }
-                    }
-
-                    section(store.open)
+                if !store.pinned.isEmpty {
+                    dropHeader(pinned: true) { Text("Pinned") }
+                    section(store.pinned)
+                    dropHeader(pinned: false) { Text("Tabs") }
                 }
+
+                section(store.open)
             }
             .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
             .padding(.bottom, 6)
@@ -185,14 +132,13 @@ struct VerticalTabsSidebar: View {
 
     private var rowStyle: VerticalTabRowStyle {
         VerticalTabRowStyle(
-            rowStyle: settings.rowStyle,
+            rowStyle: settings.config.rowStyle,
             metrics: metrics,
             pillMaxChars: settings.config.pillMaxChars,
             pillMaxWidth: settings.width * 0.4,
-            showFolders: settings.showFolders,
-            showIdleTime: settings.showIdleTime,
-            showShortcuts: settings.showShortcuts,
-            showIcons: settings.showIcons,
+            showFolders: settings.config.showFolders,
+            showIdleTime: settings.config.showIdleTime,
+            showShortcuts: settings.config.showShortcuts,
             leadingTop: settings.config.leadingTop,
             leadingBottom: settings.config.leadingBottom,
             trailingTop: settings.config.trailingTop,
@@ -201,11 +147,6 @@ struct VerticalTabsSidebar: View {
             activityIndicator: settings.config.activityIndicator,
             unreadStyle: settings.config.unreadStyle,
             readTitleOpacity: settings.config.readTitleOpacity)
-    }
-
-    /// Rows that can't be dragged or dropped on: filter results.
-    private func plainRows(_ rows: [VerticalTabRow]) -> some View {
-        ForEach(rows) { row in self.row(row).id(row.id) }
     }
 
     /// A draggable section: loose rows and group cards, in order.
@@ -239,7 +180,7 @@ struct VerticalTabsSidebar: View {
                 target: .row(row.id, group: row.groupID, first: first, last: last), store: store))
     }
 
-    /// `inCard`: drawn inside its group's card, not loose (as in a filter).
+    /// `inCard`: drawn inside its group's card.
     private func row(_ row: VerticalTabRow, inCard: Bool = false) -> some View {
         VerticalTabRowView(row: row, store: store, style: rowStyle, inCard: inCard)
             .contextMenu {
@@ -330,6 +271,65 @@ struct VerticalTabsSidebar: View {
     }
 }
 
+/// Build the native menu at click time so idle counts stay current between sidebar refreshes.
+private struct VerticalTabsSidebarActions: NSViewRepresentable {
+    let store: VerticalTabsStore
+    let presets: [VerticalTabsSettings.IdlePreset]
+
+    func makeNSView(context: Context) -> MenuButton {
+        let button = MenuButton(frame: .zero)
+        button.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.toolTip = "Sidebar Actions"
+        button.setAccessibilityLabel("Sidebar Actions")
+        button.target = button
+        button.action = #selector(MenuButton.showActions)
+        return button
+    }
+
+    func updateNSView(_ button: MenuButton, context: Context) {
+        button.store = store
+        button.presets = presets
+    }
+
+    final class MenuButton: NSButton {
+        private struct IdleSelection {
+            let interval: TimeInterval
+            let ids: Set<ObjectIdentifier>
+        }
+
+        weak var store: VerticalTabsStore?
+        var presets: [VerticalTabsSettings.IdlePreset] = []
+
+        @objc func showActions() {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let close = menu.addItem(withTitle: "Close Idle Tabs", action: nil, keyEquivalent: "")
+            let idleMenu = NSMenu()
+            idleMenu.autoenablesItems = false
+            close.submenu = idleMenu
+
+            let now = Date()
+            for preset in presets {
+                let ids = store?.host?.idleTabIDs(olderThan: preset.interval, now: now) ?? []
+                let item = idleMenu.addItem(
+                    withTitle: "\(preset.label) (\(ids.count))",
+                    action: #selector(closeIdleTabs(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = IdleSelection(interval: preset.interval, ids: Set(ids))
+                item.isEnabled = !ids.isEmpty
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.maxY : bounds.minY), in: self)
+        }
+
+        @objc private func closeIdleTabs(_ item: NSMenuItem) {
+            guard let selection = item.representedObject as? IdleSelection else { return }
+            store?.host?.closeIdleTabs(olderThan: selection.interval, offered: selection.ids)
+        }
+    }
+}
+
 // MARK: - Row
 
 /// Sidebar spacing in proportion to the text, like CSS `em`s, so every text
@@ -361,7 +361,10 @@ struct VerticalTabsMetrics: Equatable {
     // Two-line rows.
 
     /// The leading column both lines share when either slot is enabled.
-    var railWidth: CGFloat { (fontSize * 1.08).rounded() }
+    var railWidth: CGFloat {
+        // The shell mark has two monospaced characters at secondarySize - 1.
+        max((fontSize * 1.08).rounded(), ((secondarySize - 1) * 1.24).rounded(.up))
+    }
     var railSpacing: CGFloat { max(3, (fontSize * 0.38).rounded()) }
     var twoLineVerticalPadding: CGFloat { verticalPadding ?? max(2, (fontSize * 0.38).rounded()) }
     var lineSpacing: CGFloat { max(1, (fontSize * 0.15).rounded()) }
@@ -413,16 +416,16 @@ struct VerticalTabsLeadingLayout {
     var showsBell: Bool { top == .bell || bottom == .bell }
 
     static func showsCompactGlyph(
-        top: VerticalTabsSettings.LeadingSlot, bottom: VerticalTabsSettings.LeadingSlot, showIcons: Bool
+        top: VerticalTabsSettings.LeadingSlot, bottom: VerticalTabsSettings.LeadingSlot
     ) -> Bool {
-        showIcons && (top == .platform || bottom == .platform || top == .status || bottom == .status)
+        top == .platform || bottom == .platform || top == .status || bottom == .status
     }
 
     init(
         top: VerticalTabsSettings.LeadingSlot, bottom: VerticalTabsSettings.LeadingSlot,
-        showIcons: Bool, hasProject: Bool, hasStatus: Bool, hasBell: Bool
+        hasProject: Bool, hasStatus: Bool, hasBell: Bool
     ) {
-        showsRail = showIcons && (top != .none || bottom != .none)
+        showsRail = top != .none || bottom != .none
         let status: Mark = hasStatus ? .status : (hasBell ? .bell : .none)
 
         func mark(_ slot: VerticalTabsSettings.LeadingSlot, showsStatus: Bool) -> Mark {
@@ -445,7 +448,7 @@ struct VerticalTabsLeadingLayout {
     }
 }
 
-/// How rows draw, from the config and the View Options menu.
+/// How rows draw, from the config.
 private struct VerticalTabRowStyle: Equatable {
     let rowStyle: VerticalTabsSettings.RowStyle
     let metrics: VerticalTabsMetrics
@@ -457,7 +460,6 @@ private struct VerticalTabRowStyle: Equatable {
     let showFolders: Bool
     let showIdleTime: Bool
     let showShortcuts: Bool
-    let showIcons: Bool
     let leadingTop: VerticalTabsSettings.LeadingSlot
     let leadingBottom: VerticalTabsSettings.LeadingSlot
     let trailingTop: VerticalTabsSettings.TrailingSlot
@@ -486,10 +488,10 @@ private struct VerticalTabRowView: View {
     private var shortcutNumber: Int? { style.showShortcuts ? row.shortcut : nil }
     private var showsCompactGlyph: Bool {
         VerticalTabsLeadingLayout.showsCompactGlyph(
-            top: style.leadingTop, bottom: style.leadingBottom, showIcons: style.showIcons)
+            top: style.leadingTop, bottom: style.leadingBottom)
     }
     private var leadingLayout: VerticalTabsLeadingLayout {
-        .init(top: style.leadingTop, bottom: style.leadingBottom, showIcons: style.showIcons,
+        .init(top: style.leadingTop, bottom: style.leadingBottom,
               hasProject: row.projectIcon != nil, hasStatus: row.status != nil, hasBell: row.bell)
     }
     private var trailingTop: VerticalTabsSettings.TrailingSlot {
@@ -678,21 +680,21 @@ private struct VerticalTabRowView: View {
     @ViewBuilder
     private func rail(_ slot: VerticalTabsLeadingLayout.Mark) -> some View {
         if leadingLayout.showsRail {
-            Text(" ").hidden()
-                .frame(width: style.metrics.railWidth)
-                .overlay {
-                    switch slot {
-                    case .platform: platformMark
-                    case .project:
-                        if let icon = row.projectIcon {
-                            VerticalTabsProjectIconView(icon: icon, metrics: style.metrics)
-                        }
-                    case .status:
-                        if let status = row.status { statusMark(status) }
-                    case .bell: bell
-                    case .none: EmptyView()
+            ZStack {
+                Text(" ").hidden()
+                switch slot {
+                case .platform: platformMark
+                case .project:
+                    if let icon = row.projectIcon {
+                        VerticalTabsProjectIconView(icon: icon, metrics: style.metrics)
                     }
+                case .status:
+                    if let status = row.status { statusMark(status) }
+                case .bell: bell
+                case .none: EmptyView()
                 }
+            }
+            .frame(width: style.metrics.railWidth)
         }
     }
 

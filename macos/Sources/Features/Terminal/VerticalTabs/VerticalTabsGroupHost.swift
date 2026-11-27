@@ -10,9 +10,6 @@ struct VerticalTabRow: Identifiable, Equatable {
     var isProvisionalTitle = false
     /// The rename `agentd` suggests, for the context menu.
     var titleSuggestion: VerticalTabs.Agent.TitleSuggestion?
-    /// The terminal title an auto-title replaced. The filter matches it, so
-    /// it's here to republish rows (and refilter) when only it changes.
-    var replacedTitle: String?
     let platform: VerticalTabs.Platform
     let folder: String?
     /// The working directory, `~`-abbreviated, for the tooltip.
@@ -51,15 +48,13 @@ struct VerticalTabGroupInfo: Identifiable, Equatable {
 final class VerticalTabsStore: ObservableObject {
     @Published var pinned: [VerticalTabRow] = []
     @Published var open: [VerticalTabRow] = []
-    @Published var filter: String = ""
     /// The History drawer: `TabHistory` as this sidebar shows it.
     @Published var history = VerticalTabs.HistoryState()
+    @Published var isHistoryPeeking = false
     @Published var renamingID: ObjectIdentifier?
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
     @Published var renamingGroupID: UUID?
-    /// Bumped to move keyboard focus into the filter field.
-    @Published var filterFocusRequest: Int = 0
     /// The row (or group) being dragged, and where it would land. A
     /// cancelled drag leaves them set; `dragPayload` proves a drop is that drag.
     var draggingID: ObjectIdentifier?
@@ -128,15 +123,11 @@ final class VerticalTabsStore: ObservableObject {
 
     weak var host: VerticalTabsGroupHost?
 
-    /// Rows matching the current filter, best first.
-    var filteredRows: [VerticalTabRow] {
-        guard let host else { return [] }
-        let ids = VerticalTabs.filtered(host.sections, filter: filter).map(\.id)
-        let all = Dictionary(allRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return ids.compactMap { all[$0] }
+    func dismissHistoryPeek() -> Bool {
+        guard isHistoryPeeking else { return false }
+        isHistoryPeeking = false
+        return true
     }
-
-    var allRows: [VerticalTabRow] { pinned + open }
 
     /// A group's rows in order.
     func rows(in group: UUID) -> [VerticalTabRow] {
@@ -187,7 +178,7 @@ final class VerticalTabsGroupHost {
     /// The order and grouping as of the last refresh.
     private(set) var arrangement = VerticalTabs.Arrangement(pinned: [], unpinned: [])
     /// The selection a collapsed group last expanded for: a newly selected
-    /// tab (Filter, Cmd+N, AppleScript) inside a collapsed group expands it.
+    /// tab (Cmd+N, AppleScript) inside a collapsed group expands it.
     private var expandedForSelection: ObjectIdentifier?
     /// Catches a quick repeat click on a group's `+` (see `newTab(inGroup:)`).
     private var repeatClickMonitor: Any?
@@ -289,6 +280,7 @@ final class VerticalTabsGroupHost {
             let pwd = controller?.focusedSurface?.pwd ?? surfaces.first?.pwd
             var agent: VerticalTabs.Agent.Summary?
             var agentEdge: VerticalTabs.Agent.EdgeMark?
+            var agentLastActive: Date?
             // The title is the focused split's, so its platform comes from that
             // split's session too, not whichever split's status ranks highest.
             var focusedProvider: String?
@@ -303,6 +295,7 @@ final class VerticalTabsGroupHost {
                 sessionKeys[ObjectIdentifier(window)] = sessions.map(\.key)
                 agent = VerticalTabs.Agent.summary(of: sessions)
                 agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
+                agentLastActive = VerticalTabs.Agent.date(ms: sessions.compactMap(\.lastActivityMs).max())
                 titleSession = sessions.first
             }
             let tabTitle = VerticalTabs.Agent.tabTitle(
@@ -314,7 +307,6 @@ final class VerticalTabsGroupHost {
                 surfaceIDs: surfaces.map(\.id.uuidString),
                 title: tabTitle.text,
                 isProvisionalTitle: tabTitle.isProvisional,
-                replacedTitle: tabTitle.replacedTitle,
                 titleSuggestion: tabTitle.suggestion,
                 folder: VerticalTabs.folderName(forPath: pwd),
                 path: pwd,
@@ -322,6 +314,8 @@ final class VerticalTabsGroupHost {
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
                 lastActive: tracker.shownActive,
+                idleSince: [tracker.shownActive, tracker.lastEntered, tracker.lastLeft, agentLastActive]
+                    .compactMap { $0 }.max(),
                 claimedPinKey: tracker.claimedPinKey,
                 agent: agent,
                 agentEdge: agentEdge,
@@ -360,7 +354,6 @@ final class VerticalTabsGroupHost {
                     title: tab.title,
                     isProvisionalTitle: tab.isProvisionalTitle,
                     titleSuggestion: tab.titleSuggestion,
-                    replacedTitle: tab.replacedTitle,
                     platform: tab.platform,
                     folder: tab.folder,
                     path: VerticalTabs.abbreviatedPath(tab.path),
@@ -692,12 +685,11 @@ final class VerticalTabsGroupHost {
 
     func select(_ id: ObjectIdentifier) {
         guard let window = windowsByID[id] else { return }
-        if !store.filter.isEmpty { store.filter = "" }
         // Highlight now; switch after the current SwiftUI event so the sidebar
         // isn't reparented mid-event, then hand keyboard focus to the terminal.
         store.markSelected(id)
         pendingSelection = id
-        // Picked outright (Filter, even the tab already selected): never leave it in a collapsed group.
+        // An explicit pick expands its group, even when the tab was already selected.
         if let group = arrangement.groupOf[id] { updateGroup(group, refresh: false) { $0.isCollapsed = false } }
         // A click reads the tab: its reply acks at once, with no dwell.
         if let terminal = window as? TerminalWindow { manager.markExplicitSelection(terminal) }
@@ -726,6 +718,49 @@ final class VerticalTabsGroupHost {
     func close(_ id: ObjectIdentifier) {
         guard let controller = windowsByID[id]?.terminalController else { return }
         DispatchQueue.main.async { controller.closeTab(nil) }
+    }
+
+    func idleTabIDs(olderThan interval: TimeInterval, now: Date = Date()) -> [ObjectIdentifier] {
+        guard let selected = tabGroup?.selectedWindow else { return [] }
+        return sections.idleTabIDs(olderThan: interval, now: now, selectedID: ObjectIdentifier(selected))
+    }
+
+    func closeIdleTabs(olderThan interval: TimeInterval, offered: Set<ObjectIdentifier>) {
+        // AppKit must finish menu tracking before any windows disappear.
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let anchor = (self.tabGroup?.selectedWindow as? TerminalWindow)?.terminalController else { return }
+            let controllers = self.idleControllers(olderThan: interval, offered: offered)
+            guard !controllers.isEmpty else { return }
+
+            guard controllers.contains(where: { $0.surfaceTree.contains(where: { $0.needsConfirmQuit }) }) else {
+                self.closeIdleControllers(controllers, from: anchor)
+                return
+            }
+
+            let response = await anchor.confirmCloseAsync(
+                messageText: "Close Idle Tabs?",
+                informativeText: "At least one of these tabs still has a running process. Closing the tab will kill it.")
+            guard response == .alertFirstButtonReturn else { return }
+            // A tab can become selected, pinned, or active while the sheet is open.
+            self.closeIdleControllers(self.idleControllers(olderThan: interval, offered: offered), from: anchor)
+        }
+    }
+
+    private func idleControllers(olderThan interval: TimeInterval, offered: Set<ObjectIdentifier>) -> [TerminalController] {
+        refresh(enforceOrder: false)
+        return idleTabIDs(olderThan: interval).compactMap { id in
+            offered.contains(id) ? windowsByID[id]?.terminalController : nil
+        }
+    }
+
+    private func closeIdleControllers(_ controllers: [TerminalController], from anchor: TerminalController) {
+        guard !controllers.isEmpty else { return }
+        let undoManager = anchor.undoManager
+        undoManager?.beginUndoGrouping()
+        for controller in controllers { controller.closeTabImmediately(registerRedo: false) }
+        undoManager?.setActionName("Close Idle Tabs")
+        undoManager?.endUndoGrouping()
     }
 
     func closeOthers(_ id: ObjectIdentifier) {
@@ -934,27 +969,6 @@ final class VerticalTabsGroupHost {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         windowsByID[id]?.terminalController?.titleOverride = trimmed.isEmpty ? nil : trimmed
         scheduleRefresh()
-    }
-
-    func focusFilter() {
-        store.filterFocusRequest += 1
-    }
-
-    /// Enter in the filter: select the best match and clear the filter.
-    func submitFilter() {
-        let first = store.filteredRows.first
-        store.filter = ""
-        if let first {
-            select(first.id)
-        } else {
-            focusTerminal()
-        }
-    }
-
-    /// Esc in the filter: clear it and return focus to the terminal.
-    func cancelFilter() {
-        store.filter = ""
-        focusTerminal()
     }
 
     func focusTerminal() {

@@ -92,6 +92,7 @@ extension VerticalTabs.Agent {
         var turnSinceMs: Int64?
         var lastPromptMs: Int64?
         var lastReplyMs: Int64?
+        var lastActivityMs: Int64? { [lastPromptMs, lastReplyMs].compactMap { $0 }.max() }
         var lastReplyId: String = ""
         var unread: Bool = false
         /// Output since you last looked, short of a finished reply (agentd's
@@ -603,13 +604,12 @@ extension VerticalTabs.Agent {
             details.append("⚙ \(job.name)" + (job.agent.map { " [\($0)]" } ?? "") + " — \(job.status)")
         }
 
-        let inactive = [primary.lastPromptMs, primary.lastReplyMs].compactMap { $0 }.max()
         let primaryNote = primary.note.flatMap { $0.stale == true ? nil : $0 }
         return Summary(
             display: display,
             awaitingKind: primary.awaitingKind,
             turnSince: display >= .working ? date(ms: primary.turnSinceMs) : nil,
-            inactiveSince: display >= .working ? nil : date(ms: inactive),
+            inactiveSince: display >= .working ? nil : date(ms: primary.lastActivityMs),
             badge: Badge(
                 kind: note.flatMap { badgeKind(noteState: $0.state) },
                 icon: note?.icon,
@@ -673,9 +673,6 @@ extension VerticalTabs.Agent {
         var isProvisional = false
         /// The rename to offer in the context menu, if any.
         var suggestion: TitleSuggestion?
-        /// The terminal's own title when an auto-title replaced it, so the
-        /// filter still finds the tab by it.
-        var replacedTitle: String?
     }
 
     /// The title for a tab whose terminal title is `terminalTitle`, given
@@ -693,8 +690,7 @@ extension VerticalTabs.Agent {
         return .init(
             text: auto,
             isProvisional: session.isAutoTitleProvisional,
-            suggestion: suggestion,
-            replacedTitle: auto == terminalTitle || terminalTitle.isEmpty ? nil : terminalTitle)
+            suggestion: suggestion)
     }
 }
 
