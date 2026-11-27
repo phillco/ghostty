@@ -188,7 +188,7 @@ final class VerticalTabsSettings: ObservableObject {
         }
         let first = !configApplied
         let previousHistoryLimit = first ? defaults.object(forKey: Key.historyHeightLimit) as? Int : config.historyLimit
-        if historyHeight != nil, previousHistoryLimit != values.historyLimit {
+        if previousHistoryLimit != values.historyLimit {
             setHistoryHeight(nil)
         }
         configApplied = true
@@ -369,7 +369,7 @@ final class VerticalTabsSettings: ObservableObject {
     @Published private(set) var historyHeight: CGFloat?
 
     func setHistoryHeight(_ height: CGFloat?) {
-        historyHeight = height
+        if historyHeight != height { historyHeight = height }
         if let height {
             defaults.set(Double(height), forKey: Key.historyHeight)
             defaults.set(config.historyLimit, forKey: Key.historyHeightLimit)

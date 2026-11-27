@@ -1181,6 +1181,23 @@ struct VerticalTabsModelTests {
         }
     }
 
+    @Test func changingHistoryLimitClearsAnOverrideMirroredFromAnotherConfig() {
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.applyConfig(.init(historyLimit: 8))
+            let other = VerticalTabsSettings(defaults: defaults)
+            other.applyConfig(.init(historyLimit: 10))
+            other.setHistoryHeight(40)
+
+            settings.reloadFromDefaults()
+            #expect(settings.historyHeight == nil)
+            settings.applyConfig(.init(historyLimit: 10))
+            let reopened = VerticalTabsSettings(defaults: defaults)
+            reopened.applyConfig(.init(historyLimit: 10))
+            #expect(reopened.historyHeight == nil)
+        }
+    }
+
     @Test func historyDrawerMetricsScaleFromOverride() {
         for size: CGFloat in [12, 13, 14, 16, 20, 32] {
             let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: size)
