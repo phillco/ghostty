@@ -112,11 +112,30 @@ struct TerminalRestorableTests {
 
     @MainActor
     @Test func readsLegacySurfaceIDsBeforeMakingTerminals() throws {
-        let archive = try unarchive(v5Data, className: "CodableBridge<Terminal>", as: CodableBridge<TerminalRestorableState>.self)
-        #expect(TerminalRestorableState.surfaceIDs(in: archive) == [
-            "926F3F2A-824C-40C9-87CA-2CDCA4E11049",
-            "AC5E829B-85FD-4C69-B196-2EE469C72A90",
-        ])
+        let id = UUID().uuidString
+        let state = LegacyWindowArchive(surfaceTree: .init(root: .init(view: .init(uuid: id))))
+        let className = "CodableBridge<Terminal>"
+        let bytes = try archive(CodableBridge(state), className: className)
+        let saved = try unarchive(bytes, className: className, as: CodableBridge<TerminalRestorableState>.self)
+        #expect(TerminalRestorableState.surfaceIDs(in: saved) == [id])
+    }
+
+    /// A terminal leaf used the "uuid" key even before the v7 window metadata.
+    private struct LegacyWindowArchive: Codable {
+        let surfaceTree: Tree
+
+        struct Tree: Codable {
+            var version = 1
+            let root: Node
+
+            struct Node: Codable {
+                let view: Surface
+
+                struct Surface: Codable {
+                    let uuid: String
+                }
+            }
+        }
     }
 }
 

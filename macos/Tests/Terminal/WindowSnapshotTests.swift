@@ -33,23 +33,23 @@ struct WindowSnapshotTests {
             allowedTabs: [[open, split]], closedSurfaces: [closed],
             pinnedSurfaces: nil, resumeDirectory: directory)
 
-        #expect(!policy.allowsTab([closed], fromAppKit: true))
-        #expect(!policy.allowsTab([closed], fromAppKit: false))
-        #expect(!policy.allowsTab([open], fromAppKit: true))
-        #expect(!policy.allowsTab([open, split, closed], fromAppKit: true))
-        #expect(policy.allowsTab([open, split], fromAppKit: true))
+        #expect(policy.allowsTab([closed], fromAppKit: true) == false)
+        #expect(policy.allowsTab([closed], fromAppKit: false) == false)
+        #expect(policy.allowsTab([open], fromAppKit: true) == false)
+        #expect(policy.allowsTab([open, split, closed], fromAppKit: true) == false)
+        #expect(policy.allowsTab([open, split], fromAppKit: true) == true)
         policy.didRestoreAppKitTab([open, split])
-        #expect(!policy.allowsTab([open, split], fromAppKit: true))
+        #expect(policy.allowsTab([open, split], fromAppKit: true) == false)
 
         // Periodic snapshots can predate an open tab, but their explicit closes still apply.
         var periodic = WindowRestorePolicy(
             allowedTabs: nil, closedSurfaces: [closed], pinnedSurfaces: nil, resumeDirectory: directory)
-        #expect(periodic.allowsTab([open], fromAppKit: true))
-        #expect(!periodic.allowsTab([closed], fromAppKit: true))
+        #expect(periodic.allowsTab([open], fromAppKit: true) == true)
+        #expect(periodic.allowsTab([closed], fromAppKit: true) == false)
 
         var empty = WindowRestorePolicy(
             allowedTabs: [], closedSurfaces: [], pinnedSurfaces: nil, resumeDirectory: directory)
-        #expect(!empty.allowsTab([open], fromAppKit: true))
+        #expect(empty.allowsTab([open], fromAppKit: true) == false)
     }
 
     @Test func resumableOnlyKeepsPinnedTabsAndWholeMixedSplits() throws {
@@ -68,11 +68,11 @@ struct WindowSnapshotTests {
             pinnedSurfaces: [pinned], resumeDirectory: directory)
 
         for fromAppKit in [true, false] {
-            #expect(policy.allowsTab([agent, shell], fromAppKit: fromAppKit))
-            #expect(policy.allowsTab([pinned], fromAppKit: fromAppKit))
-            #expect(!policy.allowsTab([shell], fromAppKit: fromAppKit))
-            #expect(!policy.allowsTab([empty], fromAppKit: fromAppKit))
-            #expect(!policy.allowsTab([malformed], fromAppKit: fromAppKit))
+            #expect(policy.allowsTab([agent, shell], fromAppKit: fromAppKit) == true)
+            #expect(policy.allowsTab([pinned], fromAppKit: fromAppKit) == true)
+            #expect(policy.allowsTab([shell], fromAppKit: fromAppKit) == false)
+            #expect(policy.allowsTab([empty], fromAppKit: fromAppKit) == false)
+            #expect(policy.allowsTab([malformed], fromAppKit: fromAppKit) == false)
         }
         #expect(policy.skippedUnmarkedTab)
     }
