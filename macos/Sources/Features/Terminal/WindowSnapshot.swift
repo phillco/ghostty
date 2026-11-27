@@ -183,12 +183,26 @@ final class WindowSnapshot {
             .replacingOccurrences(of: ":", with: "-")
         let name = "window-snapshot-\(stamp)-\(UUID().uuidString).json"
         try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+        pruneArchives(in: directory)
+    }
 
-        let archives = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("window-snapshot-") && $0.pathExtension == "json" }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    private static func pruneArchives(in directory: URL) {
+        let fm = FileManager.default
+        let archives: [URL]
+        do {
+            archives = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix("window-snapshot-") && $0.pathExtension == "json" }
+                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        } catch {
+            logger.warning("window snapshot history listing failed: \(error, privacy: .public)")
+            return
+        }
         for archive in archives.dropFirst(10) {
-            try fm.removeItem(at: archive)
+            do {
+                try fm.removeItem(at: archive)
+            } catch {
+                logger.warning("window snapshot history pruning failed: \(error, privacy: .public)")
+            }
         }
     }
 

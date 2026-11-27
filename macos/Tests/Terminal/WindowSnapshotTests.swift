@@ -24,6 +24,34 @@ struct WindowSnapshotTests {
         #expect(Set(contents) == Set((3..<13).map(String.init)))
     }
 
+    @MainActor
+    @Test func lockedHistoryFileDoesNotFailAnArchive() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = directory.appendingPathComponent("window-snapshots")
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
+        var locked = history.appendingPathComponent("window-snapshot-2000-01-01.json")
+        try Data("locked".utf8).write(to: locked)
+        var values = URLResourceValues()
+        values.isUserImmutable = true
+        try locked.setResourceValues(values)
+        defer {
+            values.isUserImmutable = false
+            try? locked.setResourceValues(values)
+        }
+        let snapshot = directory.appendingPathComponent("window-snapshot.json")
+        let start = Date(timeIntervalSince1970: 1_750_000_000)
+
+        for i in 0..<12 {
+            try WindowSnapshot.archive(Data("\(i)".utf8), beside: snapshot, at: start.addingTimeInterval(Double(i)))
+        }
+
+        let archives = try FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: nil)
+        let contents = try archives.map { try String(contentsOf: $0, encoding: .utf8) }
+        #expect(archives.count == 11)
+        #expect(Set(contents) == Set((2..<12).map(String.init) + ["locked"]))
+    }
+
     @Test func rejectsClosedStaleAndDuplicateAppKitTabs() {
         let closed = UUID().uuidString
         let open = UUID().uuidString
