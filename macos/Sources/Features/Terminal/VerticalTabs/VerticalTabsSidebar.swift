@@ -194,6 +194,11 @@ struct VerticalTabsSidebar: View {
             showIdleTime: settings.showIdleTime,
             showShortcuts: settings.showShortcuts,
             showIcons: settings.showIcons,
+            leadingTop: settings.config.leadingTop,
+            leadingBottom: settings.config.leadingBottom,
+            trailingTop: settings.config.trailingTop,
+            trailingBottom: settings.config.trailingBottom,
+            showJobs: settings.config.showJobs,
             activityIndicator: settings.config.activityIndicator)
     }
 
@@ -348,8 +353,7 @@ struct VerticalTabsMetrics: Equatable {
 
     // Two-line rows.
 
-    /// The leading column both lines share: the platform glyph above, the
-    /// project icon or status mark below, so the title and line 2 align.
+    /// The leading column both lines share when either slot is enabled.
     var railWidth: CGFloat { (fontSize * 1.08).rounded() }
     var railSpacing: CGFloat { max(3, (fontSize * 0.38).rounded()) }
     var twoLineVerticalPadding: CGFloat { max(2, (fontSize * 0.38).rounded()) }
@@ -357,7 +361,7 @@ struct VerticalTabsMetrics: Equatable {
     /// `2/3`, `⚙2`, `⌘1`.
     var chipSize: CGFloat { max(9, secondarySize - 1) }
     var projectIconSize: CGFloat { min(railWidth, (secondarySize + 2).rounded()) }
-    /// Below this the title gives up the resting `⌘N` (about seven characters).
+    /// Below this the title gives up the top trailing slot (about seven characters).
     var titleFloor: CGFloat { (fontSize * 7).rounded() }
     /// Line 2's note keeps this much before the folder and progress make room.
     var noteFloor: CGFloat { (secondarySize * 6).rounded() }
@@ -389,7 +393,54 @@ enum VerticalTabsRowHighlight {
     }
 }
 
-/// How rows draw, from the View Options menu.
+/// Resolves the two-line rail against what this tab can show.
+struct VerticalTabsLeadingLayout {
+    enum Mark: Equatable {
+        case platform, project, status, bell, none
+    }
+
+    let showsRail: Bool
+    let top: Mark
+    let bottom: Mark
+    let showsInlineStatus: Bool
+
+    var showsProject: Bool { top == .project || bottom == .project }
+    var showsBell: Bool { top == .bell || bottom == .bell }
+
+    static func showsCompactGlyph(
+        top: VerticalTabsSettings.LeadingSlot, bottom: VerticalTabsSettings.LeadingSlot, showIcons: Bool
+    ) -> Bool {
+        showIcons && (top == .platform || bottom == .platform || top == .status || bottom == .status)
+    }
+
+    init(
+        top: VerticalTabsSettings.LeadingSlot, bottom: VerticalTabsSettings.LeadingSlot,
+        showIcons: Bool, hasProject: Bool, hasStatus: Bool, hasBell: Bool
+    ) {
+        showsRail = showIcons && (top != .none || bottom != .none)
+        let status: Mark = hasStatus ? .status : (hasBell ? .bell : .none)
+
+        func mark(_ slot: VerticalTabsSettings.LeadingSlot, showsStatus: Bool) -> Mark {
+            switch slot {
+            case .platform: return .platform
+            case .project: return hasProject ? .project : (showsStatus ? status : .none)
+            case .status: return showsStatus ? status : .none
+            case .none: return .none
+            }
+        }
+
+        // An explicitly assigned status wins over a project fallback. Otherwise
+        // the top slot gets first pick, including when both ask for status.
+        let topMark = showsRail ? mark(top, showsStatus: top == .status || bottom != .status) : .none
+        let statusInTop = topMark == .status || topMark == .bell
+        let bottomMark = showsRail ? mark(bottom, showsStatus: !statusInTop) : .none
+        self.top = topMark
+        self.bottom = bottomMark
+        showsInlineStatus = hasStatus && topMark != .status && bottomMark != .status
+    }
+}
+
+/// How rows draw, from the config and the View Options menu.
 private struct VerticalTabRowStyle: Equatable {
     let rowStyle: VerticalTabsSettings.RowStyle
     let metrics: VerticalTabsMetrics
@@ -402,6 +453,11 @@ private struct VerticalTabRowStyle: Equatable {
     let showIdleTime: Bool
     let showShortcuts: Bool
     let showIcons: Bool
+    let leadingTop: VerticalTabsSettings.LeadingSlot
+    let leadingBottom: VerticalTabsSettings.LeadingSlot
+    let trailingTop: VerticalTabsSettings.TrailingSlot
+    let trailingBottom: VerticalTabsSettings.TrailingSlot
+    let showJobs: Bool
     /// `vertical-tabs-activity-indicator`: draw the dim activity bar.
     let activityIndicator: Bool
 }
@@ -421,6 +477,20 @@ private struct VerticalTabRowView: View {
     private var folder: String? { style.showFolders ? row.folder : nil }
     private var age: String? { style.showIdleTime ? row.age : nil }
     private var shortcutNumber: Int? { style.showShortcuts ? row.shortcut : nil }
+    private var showsCompactGlyph: Bool {
+        VerticalTabsLeadingLayout.showsCompactGlyph(
+            top: style.leadingTop, bottom: style.leadingBottom, showIcons: style.showIcons)
+    }
+    private var leadingLayout: VerticalTabsLeadingLayout {
+        .init(top: style.leadingTop, bottom: style.leadingBottom, showIcons: style.showIcons,
+              hasProject: row.projectIcon != nil, hasStatus: row.status != nil, hasBell: row.bell)
+    }
+    private var trailingTop: VerticalTabsSettings.TrailingSlot {
+        style.trailingTop.visible(hasShortcut: shortcutNumber != nil, hasAge: age != nil)
+    }
+    private var trailingBottom: VerticalTabsSettings.TrailingSlot {
+        style.trailingBottom.visible(hasShortcut: shortcutNumber != nil, hasAge: age != nil)
+    }
 
     var body: some View {
         Group {
@@ -435,7 +505,7 @@ private struct VerticalTabRowView: View {
             alignment: .leading)
         // Compact rows keep status in the leading padding, like Mail's unread
         // dot, so titles stay aligned and narrow rows lose nothing to it.
-        // Two-line rows put it on line 2.
+        // Two-line rows put it in the rail or on line 2.
         .overlay(alignment: .leading) { if style.rowStyle == .compact { statusDot } }
         // Unread/activity: a bar in the gutter left of the row, independent of the dot.
         .overlay(alignment: .leading) { edgeBar }
@@ -539,7 +609,7 @@ private struct VerticalTabRowView: View {
             // One editor (a hover can't swap branches and reset the draft),
             // with the row to itself; Return and Esc finish it.
             HStack(spacing: style.metrics.itemSpacing) {
-                if style.showIcons { glyph }
+                if showsCompactGlyph { glyph }
                 title(minWidth: 0).layoutPriority(1)
             }
         } else {
@@ -561,7 +631,7 @@ private struct VerticalTabRowView: View {
             }
             compactRow(pill: false, age: true, titleMin: keep, measured: keep)
             compactRow(pill: false, age: false, titleMin: 0, measured: keep)
-            if style.showIcons { compactRow(pill: false, age: false, titleMin: 0, measured: 0, icon: false) }
+            if showsCompactGlyph { compactRow(pill: false, age: false, titleMin: 0, measured: 0, icon: false) }
         }
     }
 
@@ -574,7 +644,7 @@ private struct VerticalTabRowView: View {
         titleMin: CGFloat, measured: CGFloat, icon: Bool = true
     ) -> some View {
         HStack(spacing: style.metrics.itemSpacing) {
-            if icon, style.showIcons { glyph }
+            if icon, showsCompactGlyph { glyph }
             title(minWidth: titleMin, measuredWidth: measured)
             Spacer(minLength: style.metrics.spacerMin)
             if hasBadge, badge != .none {
@@ -588,9 +658,7 @@ private struct VerticalTabRowView: View {
 
     // MARK: Two-line
 
-    /// Line 1 is the platform and the whole title; line 2 the live status,
-    /// note, project and age. Both start in a shared rail, so the title and
-    /// line 2's text align.
+    /// Both lines share a rail so the title and line 2's text align.
     private var twoLine: some View {
         VStack(alignment: .leading, spacing: style.metrics.lineSpacing) {
             lineOne
@@ -599,14 +667,26 @@ private struct VerticalTabRowView: View {
         .padding(.vertical, style.metrics.twoLineVerticalPadding)
     }
 
-    /// Holds its width and a line of text's height even when empty: an empty
-    /// view would vanish from the stack, pulling line 2's text left or (with
-    /// nothing else on it) collapsing the line.
-    private func rail<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        Text(" ")
-            .hidden()
-            .frame(width: style.metrics.railWidth)
-            .overlay { content() }
+    /// Either slot can be empty while the rail remains aligned across rows.
+    @ViewBuilder
+    private func rail(_ slot: VerticalTabsLeadingLayout.Mark) -> some View {
+        if leadingLayout.showsRail {
+            Text(" ").hidden()
+                .frame(width: style.metrics.railWidth)
+                .overlay {
+                    switch slot {
+                    case .platform: platformMark
+                    case .project:
+                        if let icon = row.projectIcon {
+                            VerticalTabsProjectIconView(icon: icon, metrics: style.metrics)
+                        }
+                    case .status:
+                        if let status = row.status { statusMark(status) }
+                    case .bell: bell
+                    case .none: EmptyView()
+                    }
+                }
+        }
     }
 
     @ViewBuilder
@@ -614,30 +694,32 @@ private struct VerticalTabRowView: View {
         if store.renamingID == row.id {
             // One editor: a `ViewThatFits` would hold two and reset the draft.
             HStack(spacing: style.metrics.railSpacing) {
-                rail { if style.showIcons { platformMark } }
+                rail(leadingLayout.top)
                 title(minWidth: 0).layoutPriority(1)
             }
+        } else if trailingTop == .none {
+            lineOneRow(trailing: .none, measured: 0)
         } else {
-            // The resting `⌘N` goes once the title would drop under `titleFloor`.
+            // The resting slot goes once the title would drop under `titleFloor`.
             ViewThatFits(in: .horizontal) {
-                lineOneRow(shortcut: true, measured: style.metrics.titleFloor)
-                lineOneRow(shortcut: false, measured: 0)
+                lineOneRow(trailing: trailingTop, measured: style.metrics.titleFloor)
+                lineOneRow(trailing: .none, measured: 0)
             }
         }
     }
 
-    private func lineOneRow(shortcut showShortcut: Bool, measured: CGFloat) -> some View {
-        // A reserved `⌘N` slot swaps for the close button in place; without
-        // one, the close button overlays the title's faded end.
-        let reserved = showShortcut && shortcutNumber != nil
+    private func lineOneRow(trailing: VerticalTabsSettings.TrailingSlot, measured: CGFloat) -> some View {
+        // With a visible trailing slot, the close button swaps in place.
+        // Otherwise it overlays the title's faded end.
+        let reserved = trailing != .none
         let overlayClose = hovering && !reserved
         return HStack(spacing: style.metrics.railSpacing) {
-            rail { if style.showIcons { platformMark } }
+            rail(leadingLayout.top)
             title(minWidth: 0, measuredWidth: measured)
             Spacer(minLength: style.metrics.spacerMin)
             if reserved {
                 ZStack(alignment: .trailing) {
-                    shortcut.opacity(hovering ? 0 : 1)
+                    trailingMark(trailing).opacity(hovering ? 0 : 1)
                     closeButton.opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
                 }
             }
@@ -657,7 +739,7 @@ private struct VerticalTabRowView: View {
         .overlay(alignment: .trailing) { if overlayClose { closeButton } }
     }
 
-    /// The platform glyph: never replaced by status, which line 2 shows.
+    /// The platform glyph in a two-line rail.
     private var platformMark: some View {
         Group {
             switch row.platform {
@@ -679,23 +761,18 @@ private struct VerticalTabRowView: View {
         Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.75))
     }
 
-    private var projectIcon: VerticalTabs.ProjectIcon? { style.showIcons ? row.projectIcon : nil }
-
     private var lineTwo: some View {
         HStack(spacing: style.metrics.railSpacing) {
-            rail {
-                if let projectIcon {
-                    VerticalTabsProjectIconView(icon: projectIcon, metrics: style.metrics)
-                } else if let status = row.status {
-                    statusMark(status)
-                } else if row.bell {
-                    bell
+            rail(leadingLayout.bottom)
+            ZStack(alignment: .leading) {
+                if !leadingLayout.showsRail {
+                    Text(" ").hidden() // Keep line 2's height even when empty.
                 }
-            }
-            if let status = row.status {
-                agentLineTwo(status)
-            } else {
-                shellLineTwo
+                if let status = row.status {
+                    agentLineTwo(status)
+                } else {
+                    shellLineTwo
+                }
             }
         }
         .font(.system(size: style.secondarySize))
@@ -707,20 +784,20 @@ private struct VerticalTabRowView: View {
             status: status, awaitingKind: row.awaitingKind, badge: row.badge, metrics: style.metrics)
     }
 
-    /// `[folder or ~]  …  [bell] [age]`. A project icon in the rail already
+    /// `[folder or ~]  …  [bell] [trailing slot]`. A project icon in the rail already
     /// names the project, so the folder goes quiet.
     private var shellLineTwo: some View {
         HStack(spacing: style.metrics.itemSpacing) {
             if let folder {
-                if projectIcon == nil {
-                    folderLabel(folder)
-                } else {
+                if leadingLayout.showsProject {
                     Text(folder).foregroundStyle(.secondary).truncationMode(.middle)
+                } else {
+                    folderLabel(folder)
                 }
             }
             Spacer(minLength: style.metrics.spacerMin)
-            if row.bell, projectIcon != nil { bell }
-            if let age { lineAge(age, active: false) }
+            if row.bell, !leadingLayout.showsBell { bell }
+            trailingMark(trailingBottom)
         }
     }
 
@@ -729,16 +806,15 @@ private struct VerticalTabRowView: View {
         var folder = true
         var progress = true
         var word = true
-        var age = true
+        var trailing = true
     }
 
     /// Drops the folder (on rows with a note or request), then the progress,
     /// then the `Working`/`Idle` word, so the note keeps `noteFloor`; the
-    /// last fallback lets everything shrink. `⚙N` stays, and the tooltip
-    /// keeps whatever goes.
+    /// last fallback lets everything shrink. The jobs pill stays when enabled.
     private func agentLineTwo(_ status: VerticalTabs.Agent.Display) -> some View {
         let primary = primaryText(status)
-        let hasFolder = folder != nil && projectIcon == nil
+        let hasFolder = folder != nil && !leadingLayout.showsProject
         let hasProgress = progress(status) != nil
         return ViewThatFits(in: .horizontal) {
             agentLine(status, primary: primary, parts: .init(), measured: style.metrics.noteFloor)
@@ -755,7 +831,7 @@ private struct VerticalTabRowView: View {
             agentLine(status, primary: primary, parts: .init(folder: false, progress: false, word: primary != nil),
                       measured: 0)
             agentLine(status, primary: primary, parts: .init(folder: false, progress: false, word: primary != nil,
-                                                             age: false), measured: 0)
+                                                             trailing: false), measured: 0)
         }
     }
 
@@ -788,10 +864,9 @@ private struct VerticalTabRowView: View {
     private func agentLine(
         _ status: VerticalTabs.Agent.Display, primary: Text?, parts: LineTwoParts, measured: CGFloat
     ) -> some View {
-        let folder = parts.folder && projectIcon == nil ? self.folder : nil
+        let folder = parts.folder && !leadingLayout.showsProject ? self.folder : nil
         return HStack(spacing: style.metrics.itemSpacing) {
-            // With a project icon in the rail, the status mark leads the text.
-            if projectIcon != nil { statusMark(status) }
+            if leadingLayout.showsInlineStatus { statusMark(status) }
             if let primary {
                 primary
                     .truncationMode(.tail)
@@ -814,11 +889,21 @@ private struct VerticalTabRowView: View {
             }
             Spacer(minLength: style.metrics.spacerMin)
             if row.bell { bell }
-            if row.badge.jobs > 0 {
+            if style.showJobs, row.badge.jobs > 0 {
                 VerticalTabsAgentBadges.JobsPill(
                     count: row.badge.jobs, blocked: row.badge.hasBlockedJob, metrics: style.metrics)
             }
-            if parts.age, let age { lineAge(age, active: status >= .working) }
+            if parts.trailing { trailingMark(trailingBottom) }
+        }
+    }
+
+    @ViewBuilder
+    private func trailingMark(_ slot: VerticalTabsSettings.TrailingSlot) -> some View {
+        switch slot {
+        case .shortcut: shortcut
+        case .age:
+            if let age { lineAge(age, active: row.status.map { $0 >= .working } ?? false) }
+        case .none: EmptyView()
         }
     }
 

@@ -13,6 +13,22 @@ final class VerticalTabsSettings: ObservableObject {
         case compact
     }
 
+    enum LeadingSlot: String, CaseIterable {
+        case platform, project, status, none
+    }
+
+    enum TrailingSlot: String, CaseIterable {
+        case shortcut, age, none
+
+        func visible(hasShortcut: Bool, hasAge: Bool) -> Self {
+            switch self {
+            case .shortcut: return hasShortcut ? .shortcut : .none
+            case .age: return hasAge ? .age : .none
+            case .none: return .none
+            }
+        }
+    }
+
     enum TextSize: String, CaseIterable {
         case small
         case medium
@@ -46,6 +62,15 @@ final class VerticalTabsSettings: ObservableObject {
         /// Draw the dim new-activity edge bar (the unread bar always draws).
         var activityIndicator = true
         var rowStyle: RowStyle = .twoLine
+        var leadingTop: LeadingSlot = .platform
+        var leadingBottom: LeadingSlot = .project
+        var trailingTop: TrailingSlot = .shortcut
+        var trailingBottom: TrailingSlot = .age
+        var showJobs = true
+        var showFolders = true
+        var showIdleTime = true
+        var showShortcuts = true
+        var showHistory = true
     }
 
     static let defaultWidth: CGFloat = 240
@@ -65,12 +90,7 @@ final class VerticalTabsSettings: ObservableObject {
         static let textSize = "VerticalTabsTextSize"
         /// The configured font size a menu preset overrides, so it survives restarts.
         static let textSizeOverrides = "VerticalTabsTextSizeOverridesConfig"
-        static let showFolders = "VerticalTabsShowFolders"
-        static let showIdleTime = "VerticalTabsShowIdleTime"
-        static let showShortcuts = "VerticalTabsShowShortcuts"
         static let showIcons = "VerticalTabsShowIcons"
-        /// New keys, not the retired Recents section's: hiding Recents said nothing about History.
-        static let showHistory = "VerticalTabsShowHistory"
         static let historyCollapsed = "VerticalTabsHistoryCollapsed"
         static let pins = "VerticalTabsPins"
         static let pinsSeen = "VerticalTabsPinsSeen"
@@ -118,13 +138,17 @@ final class VerticalTabsSettings: ObservableObject {
         configApplied = true
         guard values != config else {
             // The real config at last: a stored row style override can be judged.
-            if first { loadRowStyleOverride() }
+            if first {
+                loadRowStyleOverride()
+                loadViewOptionOverrides()
+            }
             return
         }
         let fontChanged = values.fontSize != config.fontSize
         let styleChanged = values.rowStyle != config.rowStyle
         config = values
         if styleChanged || first { loadRowStyleOverride() }
+        loadViewOptionOverrides()
         guard fontChanged else { return }
         let overridden = defaults.object(forKey: Key.textSizeOverrides) as? Double
         useConfigFontSize = values.fontSize.map { Double($0) != overridden } ?? false
@@ -199,17 +223,73 @@ final class VerticalTabsSettings: ObservableObject {
         String(format: "%gpt", Double(size))
     }
 
-    /// Project (folder) labels on each row.
-    @Published var showFolders: Bool {
-        didSet { save(showFolders, Key.showFolders) }
+    private enum ViewOption: String, CaseIterable {
+        case folders = "VerticalTabsShowFolders"
+        case idleTime = "VerticalTabsShowIdleTime"
+        case shortcuts = "VerticalTabsShowShortcuts"
+        case history = "VerticalTabsShowHistory"
+
+        var baselineKey: String { rawValue + "OverridesConfig" }
+
+        var configKey: KeyPath<ConfigValues, Bool> {
+            switch self {
+            case .folders: return \.showFolders
+            case .idleTime: return \.showIdleTime
+            case .shortcuts: return \.showShortcuts
+            case .history: return \.showHistory
+            }
+        }
     }
 
-    @Published var showIdleTime: Bool {
-        didSet { save(showIdleTime, Key.showIdleTime) }
+    @Published private var viewOptionOverrides: [ViewOption: Bool] = [:]
+
+    private func viewOption(_ option: ViewOption) -> Bool {
+        viewOptionOverrides[option] ?? config[keyPath: option.configKey]
     }
 
-    @Published var showShortcuts: Bool {
-        didSet { save(showShortcuts, Key.showShortcuts) }
+    private func setViewOption(_ option: ViewOption, to value: Bool) {
+        let configured = config[keyPath: option.configKey]
+        if value == configured {
+            viewOptionOverrides.removeValue(forKey: option)
+            defaults.removeObject(forKey: option.rawValue)
+            defaults.removeObject(forKey: option.baselineKey)
+        } else {
+            viewOptionOverrides[option] = value
+            defaults.set(value, forKey: option.rawValue)
+            defaults.set(configured, forKey: option.baselineKey)
+        }
+    }
+
+    private func loadViewOptionOverrides() {
+        var overrides: [ViewOption: Bool] = [:]
+        for option in ViewOption.allCases {
+            let configured = config[keyPath: option.configKey]
+            let stored = defaults.object(forKey: option.rawValue) as? Bool
+            let baseline = defaults.object(forKey: option.baselineKey) as? Bool
+            // Existing menu preferences were picked over the old default of true.
+            if let stored, stored != configured, (baseline ?? true) == configured {
+                overrides[option] = stored
+            } else if configApplied, stored != nil || baseline != nil {
+                defaults.removeObject(forKey: option.rawValue)
+                defaults.removeObject(forKey: option.baselineKey)
+            }
+        }
+        if viewOptionOverrides != overrides { viewOptionOverrides = overrides }
+    }
+
+    var showFolders: Bool {
+        get { viewOption(.folders) }
+        set { setViewOption(.folders, to: newValue) }
+    }
+
+    var showIdleTime: Bool {
+        get { viewOption(.idleTime) }
+        set { setViewOption(.idleTime, to: newValue) }
+    }
+
+    var showShortcuts: Bool {
+        get { viewOption(.shortcuts) }
+        set { setViewOption(.shortcuts, to: newValue) }
     }
 
     /// Agent / terminal glyphs at the start of each row.
@@ -218,8 +298,9 @@ final class VerticalTabsSettings: ObservableObject {
     }
 
     /// The History drawer at the bottom of the sidebar.
-    @Published var showHistory: Bool {
-        didSet { save(showHistory, Key.showHistory) }
+    var showHistory: Bool {
+        get { viewOption(.history) }
+        set { setViewOption(.history, to: newValue) }
     }
 
     /// The History drawer folded down to its header bar.
@@ -260,11 +341,7 @@ final class VerticalTabsSettings: ObservableObject {
         enabled = stored.enabled
         width = stored.width
         textSize = stored.textSize
-        showFolders = stored.showFolders
-        showIdleTime = stored.showIdleTime
-        showShortcuts = stored.showShortcuts
         showIcons = stored.showIcons
-        showHistory = stored.showHistory
         historyCollapsed = stored.historyCollapsed
         pins = stored.pins
         pinsSeen = stored.pinsSeen
@@ -272,6 +349,7 @@ final class VerticalTabsSettings: ObservableObject {
         stored.pruneExpiredPins(in: defaults)
         defaults.removeObject(forKey: Key.density)
         loadRowStyleOverride()
+        loadViewOptionOverrides()
     }
 
     /// Re-reads every preference another process (`ghostty-test-mirror`) may
@@ -288,11 +366,8 @@ final class VerticalTabsSettings: ObservableObject {
             let useConfig = Double(size) != defaults.object(forKey: Key.textSizeOverrides) as? Double
             if useConfigFontSize != useConfig { useConfigFontSize = useConfig }
         }
-        if showFolders != stored.showFolders { showFolders = stored.showFolders }
-        if showIdleTime != stored.showIdleTime { showIdleTime = stored.showIdleTime }
-        if showShortcuts != stored.showShortcuts { showShortcuts = stored.showShortcuts }
+        loadViewOptionOverrides()
         if showIcons != stored.showIcons { showIcons = stored.showIcons }
-        if showHistory != stored.showHistory { showHistory = stored.showHistory }
         if historyCollapsed != stored.historyCollapsed { historyCollapsed = stored.historyCollapsed }
         if pins != stored.pins { pins = stored.pins }
         if groups != stored.groups { groups = stored.groups }
@@ -305,11 +380,7 @@ final class VerticalTabsSettings: ObservableObject {
         let enabled: Bool
         let width: CGFloat
         let textSize: TextSize
-        let showFolders: Bool
-        let showIdleTime: Bool
-        let showShortcuts: Bool
         let showIcons: Bool
-        let showHistory: Bool
         let historyCollapsed: Bool
         let pins: VerticalTabs.Pins
         let pinsSeen: [String: Double]
@@ -323,11 +394,7 @@ final class VerticalTabsSettings: ObservableObject {
             let storedWidth = defaults.double(forKey: Key.width)
             width = storedWidth > 0 ? VerticalTabsSettings.clamp(CGFloat(storedWidth)) : VerticalTabsSettings.defaultWidth
             textSize = defaults.string(forKey: Key.textSize).flatMap(TextSize.init(rawValue:)) ?? .medium
-            showFolders = defaults.object(forKey: Key.showFolders) as? Bool ?? true
-            showIdleTime = defaults.object(forKey: Key.showIdleTime) as? Bool ?? true
-            showShortcuts = defaults.object(forKey: Key.showShortcuts) as? Bool ?? true
             showIcons = defaults.object(forKey: Key.showIcons) as? Bool ?? true
-            showHistory = defaults.object(forKey: Key.showHistory) as? Bool ?? true
             historyCollapsed = defaults.bool(forKey: Key.historyCollapsed)
             let seen = defaults.dictionary(forKey: Key.pinsSeen) as? [String: Double] ?? [:]
 
@@ -376,6 +443,15 @@ extension VerticalTabsSettings.ConfigValues {
             recentsDwell: config.verticalTabsRecentsDwell,
             pillMaxChars: config.verticalTabsPillMaxChars,
             activityIndicator: config.verticalTabsActivityIndicator,
-            rowStyle: config.verticalTabsRowStyle)
+            rowStyle: config.verticalTabsRowStyle,
+            leadingTop: config.verticalTabsLeadingTop,
+            leadingBottom: config.verticalTabsLeadingBottom,
+            trailingTop: config.verticalTabsTrailingTop,
+            trailingBottom: config.verticalTabsTrailingBottom,
+            showJobs: config.verticalTabsShowJobs,
+            showFolders: config.verticalTabsShowFolders,
+            showIdleTime: config.verticalTabsShowIdleTime,
+            showShortcuts: config.verticalTabsShowShortcuts,
+            showHistory: config.verticalTabsShowHistory)
     }
 }

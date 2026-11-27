@@ -187,6 +187,42 @@ extension Ghostty {
             return VerticalTabsSettings.RowStyle(rawValue: String(cString: ptr)) ?? .twoLine
         }
 
+        var verticalTabsLeadingTop: VerticalTabsSettings.LeadingSlot {
+            configEnum("vertical-tabs-leading-top") ?? .platform
+        }
+
+        var verticalTabsLeadingBottom: VerticalTabsSettings.LeadingSlot {
+            configEnum("vertical-tabs-leading-bottom") ?? .project
+        }
+
+        var verticalTabsTrailingTop: VerticalTabsSettings.TrailingSlot {
+            configEnum("vertical-tabs-trailing-top") ?? .shortcut
+        }
+
+        var verticalTabsTrailingBottom: VerticalTabsSettings.TrailingSlot {
+            configEnum("vertical-tabs-trailing-bottom") ?? .age
+        }
+
+        var verticalTabsShowJobs: Bool { bool("vertical-tabs-show-jobs") ?? true }
+        var verticalTabsShowFolders: Bool { bool("vertical-tabs-show-folders") ?? true }
+        var verticalTabsShowIdleTime: Bool { bool("vertical-tabs-show-idle-time") ?? true }
+        var verticalTabsShowShortcuts: Bool { bool("vertical-tabs-show-shortcuts") ?? true }
+        var verticalTabsShowHistory: Bool { bool("vertical-tabs-show-history") ?? true }
+
+        private func configEnum<Value: RawRepresentable>(_ key: String) -> Value? where Value.RawValue == String {
+            guard let config else { return nil }
+            var v: UnsafePointer<Int8>?
+            guard ghostty_config_get(config, &v, key, UInt(key.utf8.count)), let v else { return nil }
+            return Value(rawValue: String(cString: v))
+        }
+
+        private func bool(_ key: String) -> Bool? {
+            guard let config else { return nil }
+            var v = false
+            guard ghostty_config_get(config, &v, key, UInt(key.utf8.count)) else { return nil }
+            return v
+        }
+
         var verticalTabsActivityIndicator: Bool {
             guard let config = self.config else { return true }
             var v = true

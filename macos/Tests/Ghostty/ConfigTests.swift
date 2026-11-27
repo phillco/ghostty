@@ -209,6 +209,47 @@ struct ConfigTests {
 
     // MARK: - Multiple Config Lines
 
+    @Test func verticalTabsSlotDefaults() throws {
+        let config = try TemporaryConfig("")
+        #expect(VerticalTabsSettings.ConfigValues(config) == .init())
+        #expect(VerticalTabsSettings.ConfigValues(Ghostty.Config(config: nil)) == .init())
+    }
+
+    @Test(arguments: VerticalTabsSettings.LeadingSlot.allCases)
+    func verticalTabsLeadingSlots(_ slot: VerticalTabsSettings.LeadingSlot) throws {
+        let config = try TemporaryConfig("vertical-tabs-leading-top = \(slot.rawValue)")
+        #expect(config.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(config) == .init(leadingTop: slot))
+
+        let bottom = try TemporaryConfig("vertical-tabs-leading-bottom = \(slot.rawValue)")
+        #expect(bottom.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(bottom) == .init(leadingBottom: slot))
+    }
+
+    @Test(arguments: VerticalTabsSettings.TrailingSlot.allCases)
+    func verticalTabsTrailingSlots(_ slot: VerticalTabsSettings.TrailingSlot) throws {
+        let config = try TemporaryConfig("vertical-tabs-trailing-top = \(slot.rawValue)")
+        #expect(config.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(config) == .init(trailingTop: slot))
+
+        let bottom = try TemporaryConfig("vertical-tabs-trailing-bottom = \(slot.rawValue)")
+        #expect(bottom.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(bottom) == .init(trailingBottom: slot))
+    }
+
+    @Test(arguments: [
+        ("jobs", VerticalTabsSettings.ConfigValues(showJobs: false)),
+        ("folders", .init(showFolders: false)),
+        ("idle-time", .init(showIdleTime: false)),
+        ("shortcuts", .init(showShortcuts: false)),
+        ("history", .init(showHistory: false)),
+    ])
+    func verticalTabsVisibilityKeys(suffix: String, expected: VerticalTabsSettings.ConfigValues) throws {
+        let config = try TemporaryConfig("vertical-tabs-show-\(suffix) = false")
+        #expect(config.errors.isEmpty)
+        #expect(VerticalTabsSettings.ConfigValues(config) == expected)
+    }
+
     @Test func multipleConfigValues() throws {
         let config = try TemporaryConfig("""
         initial-window = false

@@ -616,6 +616,163 @@ struct VerticalTabsModelTests {
         }
     }
 
+    @Test func viewOptionsFollowConfigUntilIndividuallyOverridden() {
+        let options: [(WritableKeyPath<VerticalTabsSettings.ConfigValues, Bool>,
+                       ReferenceWritableKeyPath<VerticalTabsSettings, Bool>)] = [
+            (\.showFolders, \.showFolders), (\.showIdleTime, \.showIdleTime),
+            (\.showShortcuts, \.showShortcuts), (\.showHistory, \.showHistory),
+        ]
+        for (configKey, settingKey) in options {
+            for baseline in [true, false] {
+                withFreshDefaults { defaults in
+                    var config = VerticalTabsSettings.ConfigValues()
+                    config[keyPath: configKey] = baseline
+                    let running = VerticalTabsSettings(defaults: defaults)
+                    running.applyConfig(config)
+                    #expect(running[keyPath: settingKey] == baseline)
+
+                    running[keyPath: settingKey] = !baseline
+                    config.leadingTop = .status
+                    running.applyConfig(config)
+                    #expect(running[keyPath: settingKey] == !baseline)
+
+                    let restarted = VerticalTabsSettings(defaults: defaults)
+                    restarted.applyConfig(config)
+                    #expect(restarted[keyPath: settingKey] == !baseline)
+                    restarted[keyPath: settingKey] = baseline
+                    running.reloadFromDefaults()
+                    #expect(running[keyPath: settingKey] == baseline)
+
+                    restarted[keyPath: settingKey] = !baseline
+                    running.reloadFromDefaults()
+                    #expect(running[keyPath: settingKey] == !baseline)
+
+                    config[keyPath: configKey] = !baseline
+                    running.applyConfig(config)
+                    #expect(running[keyPath: settingKey] == !baseline)
+                    config[keyPath: configKey] = baseline
+                    running.applyConfig(config)
+                    #expect(running[keyPath: settingKey] == baseline)
+                }
+            }
+        }
+    }
+
+    @Test func staleViewOptionOverrideIsDroppedAtLaunch() {
+        withFreshDefaults { defaults in
+            let first = VerticalTabsSettings(defaults: defaults)
+            first.applyConfig(.init(showHistory: false))
+            first.showHistory = true
+
+            let restarted = VerticalTabsSettings(defaults: defaults)
+            restarted.applyConfig(.init())
+            restarted.applyConfig(.init(showHistory: false))
+            #expect(!restarted.showHistory)
+        }
+    }
+
+    @Test func legacyViewOptionsAreOverridesOfTheOldDefault() {
+        withFreshDefaults { defaults in
+            defaults.set(false, forKey: "VerticalTabsShowFolders")
+            defaults.set(false, forKey: "VerticalTabsShowHistory")
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.applyConfig(.init(showHistory: false))
+            #expect(!settings.showFolders)
+            #expect(!settings.showHistory)
+            settings.applyConfig(.init())
+            #expect(!settings.showFolders)
+            #expect(settings.showHistory)
+        }
+    }
+
+    @Test func leadingSlotsUseProjectIconsAndFallBackDynamically() {
+        func layout(
+            _ top: VerticalTabsSettings.LeadingSlot, _ bottom: VerticalTabsSettings.LeadingSlot, project: Bool
+        ) -> VerticalTabsLeadingLayout {
+            .init(top: top, bottom: bottom, showIcons: true, hasProject: project, hasStatus: true, hasBell: false)
+        }
+
+        let standard = layout(.platform, .project, project: true)
+        #expect(standard.top == .platform)
+        #expect(standard.bottom == .project)
+        #expect(standard.showsProject)
+        #expect(standard.showsInlineStatus)
+
+        let fallback = layout(.platform, .project, project: false)
+        #expect(fallback.top == .platform)
+        #expect(fallback.bottom == .status)
+        #expect(!fallback.showsProject)
+        #expect(!fallback.showsInlineStatus)
+
+        let loneProject = layout(.project, .none, project: true)
+        #expect(loneProject.top == .project)
+        #expect(loneProject.bottom == .none)
+        #expect(loneProject.showsInlineStatus)
+
+        let swapped = layout(.project, .platform, project: true)
+        #expect(swapped.top == .project)
+        #expect(swapped.bottom == .platform)
+        #expect(swapped.showsInlineStatus)
+    }
+
+    @Test func leadingStatusAndBellNeverDuplicate() {
+        let slots = VerticalTabsSettings.LeadingSlot.allCases
+        for top in slots {
+            for bottom in slots {
+                for hasProject in [true, false] {
+                    let agent = VerticalTabsLeadingLayout(
+                        top: top, bottom: bottom, showIcons: true,
+                        hasProject: hasProject, hasStatus: true, hasBell: true)
+                    let railStatusCount = [agent.top, agent.bottom].count { $0 == .status }
+                    #expect(railStatusCount + (agent.showsInlineStatus ? 1 : 0) == 1)
+                    #expect(!agent.showsBell)
+                    if bottom == .status, top != .status { #expect(agent.bottom == .status) }
+
+                    let shell = VerticalTabsLeadingLayout(
+                        top: top, bottom: bottom, showIcons: true,
+                        hasProject: hasProject, hasStatus: false, hasBell: true)
+                    #expect([shell.top, shell.bottom].count { $0 == .bell } <= 1)
+                    #expect(!shell.showsInlineStatus)
+                    if bottom == .status, top != .status { #expect(shell.bottom == .bell) }
+                }
+            }
+        }
+        let shellFallback = VerticalTabsLeadingLayout(
+            top: .platform, bottom: .project, showIcons: true, hasProject: false, hasStatus: false, hasBell: true)
+        #expect(shellFallback.bottom == .bell)
+    }
+
+    @Test func leadingRailCollapsesOnlyWhenDisabled() {
+        let noSlots = VerticalTabsLeadingLayout(
+            top: .none, bottom: .none, showIcons: true, hasProject: true, hasStatus: true, hasBell: false)
+        let noIcons = VerticalTabsLeadingLayout(
+            top: .platform, bottom: .project, showIcons: false, hasProject: true, hasStatus: true, hasBell: false)
+        for layout in [noSlots, noIcons] {
+            #expect(!layout.showsRail)
+            #expect(layout.top == .none && layout.bottom == .none)
+            #expect(!layout.showsProject)
+            #expect(layout.showsInlineStatus)
+        }
+        let emptySlot = VerticalTabsLeadingLayout(
+            top: .none, bottom: .project, showIcons: true, hasProject: false, hasStatus: false, hasBell: false)
+        #expect(emptySlot.showsRail)
+        #expect(emptySlot.top == .none && emptySlot.bottom == .none)
+
+        #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .none, showIcons: true))
+        #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .platform, bottom: .project, showIcons: false))
+        #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .platform, showIcons: true))
+        #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .status, bottom: .none, showIcons: true))
+    }
+
+    @Test func trailingSlotsRespectVisibleData() {
+        typealias Slot = VerticalTabsSettings.TrailingSlot
+        #expect(Slot.age.visible(hasShortcut: false, hasAge: true) == .age)
+        #expect(Slot.age.visible(hasShortcut: true, hasAge: false) == .none)
+        #expect(Slot.shortcut.visible(hasShortcut: true, hasAge: false) == .shortcut)
+        #expect(Slot.shortcut.visible(hasShortcut: false, hasAge: true) == .none)
+        #expect(Slot.none.visible(hasShortcut: true, hasAge: true) == .none)
+    }
+
     @Test func twoLineMetrics() {
         let medium = VerticalTabsMetrics(fontSize: 13, secondarySize: 11)
         #expect(medium.railWidth == 14)

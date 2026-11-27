@@ -3513,6 +3513,52 @@ keybind: Keybinds = .{},
 /// the configured value changes. Changes apply on config reload.
 @"vertical-tabs-row-style": VerticalTabsRowStyle = .@"two-line",
 
+/// macOS only. The upper leading slot of a two-line vertical tab row.
+/// Values: `platform` (default), `project`, `status`, or `none`.
+/// Changes apply on config reload.
+@"vertical-tabs-leading-top": VerticalTabsLeadingSlot = .platform,
+
+/// macOS only. The lower leading slot of a two-line vertical tab row.
+/// Values: `project` (default), `platform`, `status`, or `none`.
+/// A missing project icon falls back to status or the shell's bell when
+/// available. Set both leading slots to `none` to remove the leading rail.
+/// Changes apply on config reload.
+@"vertical-tabs-leading-bottom": VerticalTabsLeadingSlot = .project,
+
+/// macOS only. The upper trailing slot of a two-line vertical tab row.
+/// Values: `shortcut` (default), `age`, or `none`. The close button
+/// appears here on hover. Changes apply on config reload.
+@"vertical-tabs-trailing-top": VerticalTabsTrailingSlot = .shortcut,
+
+/// macOS only. The lower trailing slot of a two-line vertical tab row.
+/// Values: `age` (default), `shortcut`, or `none`.
+/// Changes apply on config reload.
+@"vertical-tabs-trailing-bottom": VerticalTabsTrailingSlot = .age,
+
+/// macOS only. Show the child-jobs pill on two-line vertical tab rows.
+/// Changes apply on config reload.
+@"vertical-tabs-show-jobs": bool = true,
+
+/// macOS only. Show folder labels in the vertical tabs sidebar. The Project
+/// Labels menu toggle overrides this until the configured value changes.
+/// Changes apply on config reload.
+@"vertical-tabs-show-folders": bool = true,
+
+/// macOS only. Show idle times in the vertical tabs sidebar. The Idle Time
+/// menu toggle overrides this until the configured value changes.
+/// Changes apply on config reload.
+@"vertical-tabs-show-idle-time": bool = true,
+
+/// macOS only. Show tab shortcuts in the vertical tabs sidebar. The Shortcuts
+/// menu toggle overrides this until the configured value changes.
+/// Changes apply on config reload.
+@"vertical-tabs-show-shortcuts": bool = true,
+
+/// macOS only. Show the vertical tabs sidebar's History drawer. The History
+/// menu toggle overrides this until the configured value changes.
+/// Changes apply on config reload.
+@"vertical-tabs-show-history": bool = true,
+
 /// The style of the macOS titlebar. Available values are: "native",
 /// "transparent", "tabs", and "hidden".
 ///
@@ -5640,6 +5686,10 @@ pub const VerticalTabsRowStyle = enum {
     @"two-line",
     compact,
 };
+
+pub const VerticalTabsLeadingSlot = enum { platform, project, status, none };
+
+pub const VerticalTabsTrailingSlot = enum { shortcut, age, none };
 
 pub const WindowPaddingColor = enum {
     background,
@@ -11528,6 +11578,44 @@ test "compatibility: window new-window" {
             cfg.@"macos-dock-drop-behavior",
         );
     }
+}
+
+test "vertical tabs row slots and view options" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    try testing.expectEqual(VerticalTabsLeadingSlot.platform, cfg.@"vertical-tabs-leading-top");
+    try testing.expectEqual(VerticalTabsLeadingSlot.project, cfg.@"vertical-tabs-leading-bottom");
+    try testing.expectEqual(VerticalTabsTrailingSlot.shortcut, cfg.@"vertical-tabs-trailing-top");
+    try testing.expectEqual(VerticalTabsTrailingSlot.age, cfg.@"vertical-tabs-trailing-bottom");
+
+    const toggles = .{
+        "vertical-tabs-show-jobs",
+        "vertical-tabs-show-folders",
+        "vertical-tabs-show-idle-time",
+        "vertical-tabs-show-shortcuts",
+        "vertical-tabs-show-history",
+    };
+    inline for (toggles) |key| try testing.expect(@field(cfg, key));
+
+    var it: TestIterator = .{ .data = &.{
+        "--vertical-tabs-leading-top=status",
+        "--vertical-tabs-leading-bottom=none",
+        "--vertical-tabs-trailing-top=age",
+        "--vertical-tabs-trailing-bottom=shortcut",
+        "--vertical-tabs-show-jobs=false",
+        "--vertical-tabs-show-folders=false",
+        "--vertical-tabs-show-idle-time=false",
+        "--vertical-tabs-show-shortcuts=false",
+        "--vertical-tabs-show-history=false",
+    } };
+    try cfg.loadIter(testing.allocator, &it);
+    try testing.expectEqual(VerticalTabsLeadingSlot.status, cfg.@"vertical-tabs-leading-top");
+    try testing.expectEqual(VerticalTabsLeadingSlot.none, cfg.@"vertical-tabs-leading-bottom");
+    try testing.expectEqual(VerticalTabsTrailingSlot.age, cfg.@"vertical-tabs-trailing-top");
+    try testing.expectEqual(VerticalTabsTrailingSlot.shortcut, cfg.@"vertical-tabs-trailing-bottom");
+    inline for (toggles) |key| try testing.expect(!@field(cfg, key));
 }
 
 test "macOS split promotion shortcuts" {
