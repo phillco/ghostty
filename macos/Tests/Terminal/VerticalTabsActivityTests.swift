@@ -101,6 +101,7 @@ struct VerticalTabsActivityTests {
         let tracker = fixture.tracker
         tracker.lastActive = past
         tracker.lastEntered = past
+        tracker.firstLeft = past
         let departure = past.addingTimeInterval(7_200)
         tracker.recordDeparture(at: departure, dwell: 1, directional: true)
         #expect(tracker.idleSince == departure)

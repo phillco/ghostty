@@ -189,7 +189,8 @@ struct VerticalTabsHistoryDrawer: View {
             let visible = preferred == nil ? min(rows, defaultRows) : rows
             guard visible > 0 else { return 0 }
             let content = CGFloat(visible) * metrics.rowHeight + metrics.listBottomPadding
-            let cap = preferred.map { min($0, available) } ?? (sidebarHeight * defaultShare - metrics.headerHeight)
+            let requested = preferred ?? (sidebarHeight * defaultShare - metrics.headerHeight)
+            let cap = min(requested, available)
             return min(content, max(metrics.rowHeight, cap))
         }
 

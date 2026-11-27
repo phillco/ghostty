@@ -929,6 +929,15 @@ struct VerticalTabsModelTests {
         }
     }
 
+    @Test func draggingUpAtTheShortWindowCapPreservesTheDefaultHeight() {
+        let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+        let viewport = VerticalTabsHistoryDrawer.Viewport(
+            metrics: metrics, sidebarHeight: 400, rows: 30, defaultRows: 20, defaultShare: 0.75)
+        let start = viewport.height(preferred: nil)
+        #expect(start + metrics.headerHeight == 270)
+        #expect(viewport.changedHeight(start + 30, replacing: nil) == nil)
+    }
+
     @MainActor @Test func historyPeekOnlyHandlesPlainEscapeWithoutEditingRenameState() throws {
         let store = VerticalTabsStore()
         store.isHistoryPeeking = true
