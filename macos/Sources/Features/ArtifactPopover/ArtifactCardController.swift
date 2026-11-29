@@ -204,6 +204,21 @@ final class ArtifactWebView: WKWebView {
         super.keyDown(with: event)
     }
 
+    /// Ghostty's Edit › Copy has no ⌘C (the surface handles it as a binding), so map ⌘C and
+    /// ⌘A to the standard actions while the card has focus.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, let responder = window?.firstResponder as? NSView,
+           responder === self || responder.isDescendant(of: self),
+           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+            case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
     }
