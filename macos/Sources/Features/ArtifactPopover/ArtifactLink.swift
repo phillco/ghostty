@@ -1,0 +1,169 @@
+import Foundation
+
+// `<scheme>://artifact/<id>`: an OSC 8 link `richblock` producers (ag) print beside a rich
+// block preview. A click opens the artifact's interactive card docked in the clicked split.
+// AppKit-free so it runs in hostless tests.
+//
+// Only in-surface OSC 8 clicks open cards. Regex-detected links, external opens, malformed
+// links and links in another build's scheme are claimed and dropped, so none of them reach
+// Launch Services or the untrusted-URL opener.
+
+/// How a URL string relates to artifact links.
+enum ArtifactLink: Equatable {
+    /// Not an artifact link; callers fall through.
+    case notOurs
+    /// An artifact link we claim but can't honor (bad id, extra parts, other build's scheme).
+    case rejected
+    /// A well-formed link for this build.
+    case open(id: String)
+
+    static let host = "artifact"
+
+    /// Schemes whose `artifact` links are always claimed, whichever build is running.
+    static let familySchemes: Set<String> = ["ghostty-phil", "ghostty-phil-test"]
+
+    /// Classifies `string`. `schemes` are the ones this build honors (`FocusLink.schemes`).
+    static func classify(_ string: String, schemes: Set<String>) -> ArtifactLink {
+        guard let colon = string.firstIndex(of: ":") else { return .notOurs }
+        let scheme = string[..<colon].lowercased()
+        guard familySchemes.union(schemes).contains(scheme) else { return .notOurs }
+        // Read the raw text: URLComponents accepts `artifact:80`, `%61rtifact` and others as
+        // host `artifact`, and slash-less `ghostty-phil:artifact/…` must be claimed too.
+        let rest = string[string.index(after: colon)...]
+        let trimmed = rest.drop { $0 == "/" }
+        let authority = trimmed.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        let decoded = (String(authority).removingPercentEncoding ?? String(authority)).lowercased()
+        guard decoded.contains(host) else { return .notOurs }
+
+        guard schemes.contains(scheme), rest.count - trimmed.count == 2, authority == host else { return .rejected }
+        let path = trimmed.dropFirst(authority.count)
+        guard path.hasPrefix("/") else { return .rejected }
+        let id = String(path.dropFirst())
+        return isValidID(id) ? .open(id: id) : .rejected
+    }
+
+    /// Exactly 24 lowercase hex characters (`^[a-f0-9]{24}$`).
+    static func isValidID(_ id: String) -> Bool {
+        id.utf8.count == 24 && id.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// `^[A-Za-z0-9._-]{1,64}$`, and not `.` or `..`.
+    static func isValidVersion(_ ver: String) -> Bool {
+        guard (1...64).contains(ver.utf8.count), ver != ".", ver != ".." else { return false }
+        return ver.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A)
+                || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
+        }
+    }
+}
+
+/// `meta.json` of one artifact, validated.
+struct ArtifactMeta: Equatable, Decodable {
+    enum Kind: String, Decodable {
+        case vegaLite = "vega-lite", mermaid, svg, table
+
+        var label: String {
+            switch self {
+            case .vegaLite: "Vega-Lite"
+            case .mermaid: "Mermaid"
+            case .svg: "SVG"
+            case .table: "Table"
+            }
+        }
+    }
+
+    var id: String
+    var kind: Kind
+    var title: String?
+    var version: String
+    var width: Double?
+    var height: Double?
+
+    /// The preferred content aspect (width / height), when the producer gave a sane one.
+    var aspect: Double? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        let a = width / height
+        return (0.4...3).contains(a) ? a : nil
+    }
+}
+
+/// The on-disk artifact store: `$RICHBLOCK_STATE_DIR`, else `~/.local/state/richblock`.
+struct ArtifactStore: Equatable {
+    var root: URL
+
+    static func `default`(environment: [String: String] = ProcessInfo.processInfo.environment) -> ArtifactStore {
+        if let dir = environment["RICHBLOCK_STATE_DIR"], !dir.isEmpty {
+            return ArtifactStore(root: URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true))
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return ArtifactStore(root: home.appendingPathComponent(".local/state/richblock", isDirectory: true))
+    }
+
+    /// Reads and validates `meta.json`; nil when missing, oversized, malformed or mismatched.
+    /// Blocking: call off the main thread.
+    func meta(id: String) -> ArtifactMeta? {
+        guard ArtifactLink.isValidID(id),
+              let data = ConfinedFile.read(root: root, ["artifacts", id, "meta.json"], maxBytes: 64 * 1024),
+              let meta = try? JSONDecoder().decode(ArtifactMeta.self, from: data),
+              meta.id == id, ArtifactLink.isValidVersion(meta.version) else { return nil }
+        return meta
+    }
+
+    /// `source.txt`, for the card's Copy button. Blocking.
+    func source(id: String) -> String? {
+        guard ArtifactLink.isValidID(id),
+              let data = ConfinedFile.read(root: root, ["artifacts", id, "source.txt"], maxBytes: 1024 * 1024)
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Reads a regular file at `root/<components...>` that must stay inside the store: the
+/// root may be a symlink (a symlinked state dir), nothing below it may be. Every directory
+/// below the root is `lstat`ed, the file is opened with `O_NOFOLLOW` and re-checked with
+/// `fstat`, and its canonical path must equal the expected one.
+enum ConfinedFile {
+    static func read(root: URL, _ components: [String], maxBytes: Int) -> Data? {
+        guard let last = components.last, components.allSatisfy(isSafeComponent),
+              let realRoot = canonical(root.path) else { return nil }
+        var path = realRoot
+        for dir in components.dropLast() {
+            path += "/" + dir
+            var st = stat()
+            guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        }
+        path += "/" + last
+
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0,
+              st.st_size <= off_t(maxBytes), canonical(path) == path else { return nil }
+        var data = Data(count: Int(st.st_size))
+        var total = 0
+        let ok = data.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress else { return true }
+            while total < buf.count {
+                let n = Darwin.read(fd, base + total, buf.count - total)
+                if n < 0 { if errno == EINTR { continue }; return false }
+                if n == 0 { break }
+                total += n
+            }
+            return true
+        }
+        return ok ? data.prefix(total) : nil
+    }
+
+    /// One plain path component: no separators, NUL, `%`, `.`/`..`, or leading dot.
+    static func isSafeComponent(_ c: String) -> Bool {
+        !c.isEmpty && c.utf8.count <= 255 && !c.hasPrefix(".")
+            && !c.utf8.contains(where: { $0 == 0x2F || $0 == 0 || $0 == 0x25 || $0 == 0x5C })
+    }
+
+    private static func canonical(_ path: String) -> String? {
+        guard let p = realpath(path, nil) else { return nil }
+        defer { free(p) }
+        return String(cString: p)
+    }
+}
