@@ -59,38 +59,39 @@ final class ArtifactCardController: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, mine == self.generation,
                           let view = self.surfaceView, view.window != nil else { return }
-                    guard let meta, let policy = ArtifactResourcePolicy(id: meta.id, version: meta.version, kind: meta.kind) else {
+                    guard let meta,
+                          let policy = ArtifactResourcePolicy(id: meta.id, version: meta.version, kind: meta.kind)
+                    else {
                         CopyToast.show("Artifact expired", over: view)
                         return
                     }
-                    self.present(meta: meta, store: store, policy: policy)
+                    // Rules first, so the old card stays up until the new one can replace it.
+                    ArtifactContentRules.load { [weak self] rules in
+                        guard let self, mine == self.generation,
+                              let view = self.surfaceView, view.window != nil else { return }
+                        self.present(meta: meta, store: store, policy: policy, rules: rules, over: view)
+                    }
                 }
             }
         }
     }
 
-    private func present(meta: ArtifactMeta, store: ArtifactStore, policy: ArtifactResourcePolicy) {
+    private func present(
+        meta: ArtifactMeta, store: ArtifactStore, policy: ArtifactResourcePolicy,
+        rules: WKContentRuleList?, over view: NSView
+    ) {
+        let handler = ArtifactSchemeHandler(store: store, policy: policy)
+        guard let config = ArtifactSandbox.configuration(handler: handler, rules: rules) else {
+            CopyToast.show("Widget blocked: sandbox unavailable", over: view)
+            return
+        }
         if let old = presented {
             let refocus = ownsFirstResponder(old.webView)
             Self.tearDown(old)
             if refocus { restoreSurfaceFocus() }
         }
 
-        let handler = ArtifactSchemeHandler(store: store, policy: policy)
         let navigation = ArtifactNavigationPolicy(indexURL: policy.indexURL)
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(handler, forURLScheme: ArtifactResourcePolicy.scheme)
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.preferences.isElementFullscreenEnabled = false
-        config.preferences.isFraudulentWebsiteWarningEnabled = false
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        config.suppressesIncrementalRendering = true
-        if #available(macOS 15.0, *) {
-            // No Writing Tools affordance: it outlives the card when a split closes.
-            config.writingToolsBehavior = .none
-        }
-
         let webView = ArtifactWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = navigation
         webView.uiDelegate = navigation
