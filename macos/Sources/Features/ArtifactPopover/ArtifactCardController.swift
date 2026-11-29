@@ -121,20 +121,14 @@ final class ArtifactCardController: ObservableObject {
 
     private static func tearDown(_ p: Presented) {
         let web = p.webView
-        // Drop focus, then the page's selection, before the view leaves its window: a
-        // selection still live at removal leaves the system's selection button behind.
-        if let window = web.window, let responder = window.firstResponder as? NSView,
-           responder === web || responder.isDescendant(of: web) {
-            window.makeFirstResponder(nil)
-        }
+        web.relinquishFocus()
         web.onFocusChange = nil
         web.onEscape = nil
         web.navigationDelegate = nil
         web.uiDelegate = nil
-        web.inputContext?.discardMarkedText()
-        web.inputContext?.deactivate()
         web.isHidden = true
-        web.evaluateJavaScript("getSelection().removeAllRanges()") { _, _ in
+        // Scripts run in order: once this one answers, the selection is gone.
+        web.evaluateJavaScript("0") { _, _ in
             web.stopLoading()
             web.removeFromSuperview()
         }
@@ -237,6 +231,18 @@ final class ArtifactWebView: WKWebView {
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
+    }
+
+    /// Gives up keyboard focus (if held) and clears the page selection and input context,
+    /// so no selection UI is left once the view leaves its window.
+    func relinquishFocus() {
+        inputContext?.discardMarkedText()
+        if let window, let responder = window.firstResponder as? NSView,
+           responder === self || responder.isDescendant(of: self) {
+            window.makeFirstResponder(nil)
+        }
+        inputContext?.deactivate()
+        evaluateJavaScript("getSelection().removeAllRanges()", completionHandler: nil)
     }
 
     func allowFocus(_ body: () -> Void) {

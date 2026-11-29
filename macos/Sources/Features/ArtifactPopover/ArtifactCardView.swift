@@ -192,6 +192,13 @@ private struct ArtifactWebViewHost: NSViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("not supported") }
 
+        /// Leaving the window (split closing or rebuilt) while the card is focused: let go of
+        /// focus and selection first, or the system selection button outlives the card.
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil, webView.superview === self { webView.relinquishFocus() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             claim()
