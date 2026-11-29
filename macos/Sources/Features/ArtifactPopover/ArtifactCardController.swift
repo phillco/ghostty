@@ -86,6 +86,10 @@ final class ArtifactCardController: ObservableObject {
         config.preferences.isFraudulentWebsiteWarningEnabled = false
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.suppressesIncrementalRendering = true
+        if #available(macOS 15.0, *) {
+            // No Writing Tools affordance: it outlives the card when a split closes.
+            config.writingToolsBehavior = .none
+        }
 
         let webView = ArtifactWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = navigation
@@ -116,6 +120,11 @@ final class ArtifactCardController: ObservableObject {
     }
 
     private static func tearDown(_ p: Presented) {
+        // Drop focus and selection UI before the view leaves its window.
+        if let window = p.webView.window, let responder = window.firstResponder as? NSView,
+           responder === p.webView || responder.isDescendant(of: p.webView) {
+            window.makeFirstResponder(nil)
+        }
         p.webView.onFocusChange = nil
         p.webView.onEscape = nil
         p.webView.stopLoading()

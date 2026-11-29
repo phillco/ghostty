@@ -34,7 +34,7 @@ private struct ArtifactCardPlacement: View {
     var body: some View {
         let frame = current.frame(in: container)
         VStack(spacing: 0) {
-            ArtifactCardHeader(meta: presented.meta, onCopy: card.copySource, onClose: card.close)
+            ArtifactCardHeader(meta: presented.meta, width: frame.width, onCopy: card.copySource, onClose: card.close)
                 .contentShape(Rectangle())
                 .gesture(drag { $0.moved(by: $1, in: container) })
             ArtifactWebViewHost(webView: presented.webView)
@@ -68,30 +68,46 @@ private struct ArtifactCardPlacement: View {
 
 private struct ArtifactCardHeader: View {
     let meta: ArtifactMeta
+    /// The card's width: narrower cards drop the kind pill, then the Copy label, so × stays.
+    let width: CGFloat
     let onCopy: () -> Void
     let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(meta.kind.label)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(.white.opacity(0.9))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.accentColor.opacity(0.55)))
+        HStack(spacing: 6) {
+            if width >= 200 {
+                Text(meta.kind.label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.55)))
+            }
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white.opacity(0.85))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(title)
-            Spacer(minLength: 4)
-            Button(action: onCopy) {
-                Label("Copy", systemImage: "doc.on.doc")
-                    .font(.system(size: 11, weight: .medium))
+            Spacer(minLength: 0)
+            if width >= 120 {
+                Button(action: onCopy) {
+                    if width >= 300 {
+                        Label("Copy", systemImage: "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize()
+                    } else {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                }
+                .buttonStyle(ArtifactHeaderButtonStyle())
+                .help("Copy source")
+                .layoutPriority(1)
             }
-            .buttonStyle(ArtifactHeaderButtonStyle())
-            .help("Copy source")
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
@@ -99,9 +115,10 @@ private struct ArtifactCardHeader: View {
             }
             .buttonStyle(ArtifactHeaderButtonStyle())
             .help("Close (Esc)")
+            .layoutPriority(2)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
+        .padding(.leading, width >= 120 ? 10 : 4)
+        .padding(.trailing, width >= 120 ? 6 : 2)
         .frame(height: ArtifactCardLayout.headerHeight)
         .frame(maxWidth: .infinity)
         .background(Color(nsColor: NSColor(calibratedWhite: 0.16, alpha: 1)))
@@ -150,26 +167,47 @@ private struct ArtifactResizeGrip: View {
     }
 }
 
-/// Hosts the controller's web view. SwiftUI may rebuild this host when the split tree
-/// changes; the web view moves to the newest host instead of being recreated.
+/// Hosts the controller's web view. SwiftUI may build a new host before dropping the old
+/// one when the split tree changes, so a host claims the web view only while it's in a
+/// window: a host that is leaving can't take it back.
 private struct ArtifactWebViewHost: NSViewRepresentable {
     let webView: ArtifactWebView
 
-    func makeNSView(context: Context) -> NSView {
-        let host = NSView()
-        attach(to: host)
-        return host
+    func makeNSView(context: Context) -> Host {
+        Host(webView: webView)
     }
 
-    func updateNSView(_ host: NSView, context: Context) {
-        attach(to: host)
+    func updateNSView(_ host: Host, context: Context) {
+        host.webView = webView
+        host.claim()
     }
 
-    private func attach(to host: NSView) {
-        guard webView.superview !== host else { return }
-        webView.removeFromSuperview()
-        webView.frame = host.bounds
-        webView.autoresizingMask = [.width, .height]
-        host.addSubview(webView)
+    final class Host: NSView {
+        var webView: ArtifactWebView
+
+        init(webView: ArtifactWebView) {
+            self.webView = webView
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not supported") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            claim()
+        }
+
+        override func layout() {
+            super.layout()
+            if webView.superview === self { webView.frame = bounds }
+        }
+
+        func claim() {
+            guard window != nil, webView.superview !== self else { return }
+            webView.removeFromSuperview()
+            webView.frame = bounds
+            webView.autoresizingMask = [.width, .height]
+            addSubview(webView)
+        }
     }
 }

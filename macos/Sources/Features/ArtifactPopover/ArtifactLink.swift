@@ -119,27 +119,26 @@ struct ArtifactStore: Equatable {
 }
 
 /// Reads a regular file at `root/<components...>` that must stay inside the store: the
-/// root may be a symlink (a symlinked state dir), nothing below it may be. Every directory
-/// below the root is `lstat`ed, the file is opened with `O_NOFOLLOW` and re-checked with
-/// `fstat`, and its canonical path must equal the expected one.
+/// root may be a symlink (a symlinked state dir), nothing below it may be. Walks from the
+/// root with `openat(O_NOFOLLOW)` one component at a time, so a concurrent rename or
+/// symlink swap in the store can't redirect the read, then checks the leaf with `fstat`.
 enum ConfinedFile {
     static func read(root: URL, _ components: [String], maxBytes: Int) -> Data? {
-        guard let last = components.last, components.allSatisfy(isSafeComponent),
-              let realRoot = canonical(root.path) else { return nil }
-        var path = realRoot
-        for dir in components.dropLast() {
-            path += "/" + dir
-            var st = stat()
-            guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
-        }
-        path += "/" + last
-
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard !components.isEmpty, components.allSatisfy(isSafeComponent) else { return nil }
+        var fd = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return nil }
+        for (i, name) in components.enumerated() {
+            let leaf = i == components.count - 1
+            let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (leaf ? O_NONBLOCK : O_DIRECTORY)
+            let next = openat(fd, name, flags)
+            close(fd)
+            guard next >= 0 else { return nil }
+            fd = next
+        }
         defer { close(fd) }
         var st = stat()
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size >= 0,
-              st.st_size <= off_t(maxBytes), canonical(path) == path else { return nil }
+              st.st_size <= off_t(maxBytes) else { return nil }
         var data = Data(count: Int(st.st_size))
         var total = 0
         let ok = data.withUnsafeMutableBytes { buf -> Bool in
@@ -155,15 +154,9 @@ enum ConfinedFile {
         return ok ? data.prefix(total) : nil
     }
 
-    /// One plain path component: no separators, NUL, `%`, `.`/`..`, or leading dot.
+    /// One plain path component: not `.`/`..`, no separators, NUL, `%` or backslash.
     static func isSafeComponent(_ c: String) -> Bool {
-        !c.isEmpty && c.utf8.count <= 255 && !c.hasPrefix(".")
+        !c.isEmpty && c.utf8.count <= 255 && c != "." && c != ".."
             && !c.utf8.contains(where: { $0 == 0x2F || $0 == 0 || $0 == 0x25 || $0 == 0x5C })
-    }
-
-    private static func canonical(_ path: String) -> String? {
-        guard let p = realpath(path, nil) else { return nil }
-        defer { free(p) }
-        return String(cString: p)
     }
 }

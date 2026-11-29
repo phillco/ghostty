@@ -139,6 +139,25 @@ struct ConfinedFileTests {
         #expect(ConfinedFile.read(root: f.root, ["artifacts", "\(id)/../\(sibling)", "data.json"], maxBytes: 100) == nil)
     }
 
+    /// Every version `meta.json` accepts must also load its assets.
+    @Test func leadingDotVersionLoads() throws {
+        let f = try StoreFixture()
+        let dir = f.root.appendingPathComponent("assets/.preview")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try f.write("assets/.preview/host.js", "x")
+        let policy = try #require(ArtifactResourcePolicy(id: id, version: ".preview"))
+        let res = try #require(policy.resolve(f.url("assets/.preview/host.js")))
+        #expect(ConfinedFile.read(root: f.root, res.components, maxBytes: 10) == Data("x".utf8))
+    }
+
+    @Test func rejectsSymlinkedIntermediateDirectory() throws {
+        let f = try StoreFixture()
+        let assets = f.root.appendingPathComponent("assets")
+        try FileManager.default.moveItem(at: assets, to: f.base.appendingPathComponent("real-assets"))
+        try FileManager.default.createSymbolicLink(at: assets, withDestinationURL: f.base.appendingPathComponent("real-assets"))
+        #expect(ConfinedFile.read(root: f.root, ["assets", ver, "host.js"], maxBytes: 100) == nil)
+    }
+
     @Test func allowsSymlinkedStoreRoot() throws {
         let f = try StoreFixture()
         let alias = f.base.appendingPathComponent("alias")
