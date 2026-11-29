@@ -120,17 +120,24 @@ final class ArtifactCardController: ObservableObject {
     }
 
     private static func tearDown(_ p: Presented) {
-        // Drop focus and selection UI before the view leaves its window.
-        if let window = p.webView.window, let responder = window.firstResponder as? NSView,
-           responder === p.webView || responder.isDescendant(of: p.webView) {
+        let web = p.webView
+        // Drop focus, then the page's selection, before the view leaves its window: a
+        // selection still live at removal leaves the system's selection button behind.
+        if let window = web.window, let responder = window.firstResponder as? NSView,
+           responder === web || responder.isDescendant(of: web) {
             window.makeFirstResponder(nil)
         }
-        p.webView.onFocusChange = nil
-        p.webView.onEscape = nil
-        p.webView.stopLoading()
-        p.webView.navigationDelegate = nil
-        p.webView.uiDelegate = nil
-        p.webView.removeFromSuperview()
+        web.onFocusChange = nil
+        web.onEscape = nil
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web.inputContext?.discardMarkedText()
+        web.inputContext?.deactivate()
+        web.isHidden = true
+        web.evaluateJavaScript("getSelection().removeAllRanges()") { _, _ in
+            web.stopLoading()
+            web.removeFromSuperview()
+        }
     }
 
     private func ownsFirstResponder(_ webView: NSView) -> Bool {
