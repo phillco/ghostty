@@ -121,16 +121,20 @@ final class ArtifactCardController: ObservableObject {
 
     private static func tearDown(_ p: Presented) {
         let web = p.webView
+        web.stopLoading()
         web.relinquishFocus()
         web.onFocusChange = nil
         web.onEscape = nil
-        web.navigationDelegate = nil
-        web.uiDelegate = nil
         web.isHidden = true
-        // Scripts run in order: once this one answers, the selection is gone.
+        // Scripts run in order: once this one answers, the selection is gone. The navigation
+        // policy stays installed (and retained by the closure) until the view is removed.
+        let navigation = p.navigation
         web.evaluateJavaScript("0") { _, _ in
             web.stopLoading()
             web.removeFromSuperview()
+            web.navigationDelegate = nil
+            web.uiDelegate = nil
+            withExtendedLifetime(navigation) {}
         }
     }
 
