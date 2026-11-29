@@ -1777,9 +1777,13 @@ extension Ghostty {
         private func addLinkItems(to menu: NSMenu, for value: String) {
             var item: NSMenuItem
             guard let link = LocalFileLink(value, pwd: pwd) else {
-                item = menu.addItem(withTitle: "Open Link", action: #selector(openLinkFromMenu(_:)), keyEquivalent: "")
-                item.representedObject = value
-                item.setImageIfDesired(systemSymbolName: "safari")
+                // Artifact cards open only from an OSC 8 click, and the hovered URL
+                // doesn't say whether it was one; the external opener drops them.
+                if ArtifactLink.classify(value, schemes: FocusLink.schemes) == .notOurs {
+                    item = menu.addItem(withTitle: "Open Link", action: #selector(openLinkFromMenu(_:)), keyEquivalent: "")
+                    item.representedObject = value
+                    item.setImageIfDesired(systemSymbolName: "safari")
+                }
                 item = menu.addItem(withTitle: "Copy Link", action: #selector(copyLinkFromMenu(_:)), keyEquivalent: "")
                 item.representedObject = value
                 item.setImageIfDesired(systemSymbolName: "link")
