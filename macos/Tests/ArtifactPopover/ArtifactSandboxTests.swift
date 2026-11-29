@@ -57,8 +57,14 @@ private final class Canary: @unchecked Sendable {
 
     func stop() { shutdown(fd, SHUT_RDWR); close(fd) }
 
-    /// A `name` probe reached the server (by path or WebSocket upgrade path).
-    func saw(_ name: String) -> Bool { requests.contains { $0.contains("/\(name)") } }
+    /// A request (HTTP or WebSocket upgrade) for exactly `/<name>` reached the server.
+    func saw(_ name: String) -> Bool {
+        requests.contains { line in
+            let parts = line.split(separator: " ")
+            let target = parts.first == "WS" ? parts.dropFirst(2).first : parts.dropFirst().first
+            return target == "/\(name)"
+        }
+    }
 
     private func acceptLoop() {
         while true {
