@@ -2,7 +2,7 @@ import Foundation
 import WebKit
 
 /// Which `richblock-local://app/...` URLs one artifact's web view may load, and as what.
-/// Bound to exactly one artifact id and one asset version.
+/// Bound to exactly one artifact id, asset version and kind.
 struct ArtifactResourcePolicy: Equatable {
     static let scheme = "richblock-local"
     static let host = "app"
@@ -11,20 +11,38 @@ struct ArtifactResourcePolicy: Equatable {
     static let assetFiles: Set<String> = [
         "host.js", "host.css", "table-explorer.js",
         "vega.min.js", "vega-lite.min.js", "vega-embed.min.js", "vega-interpreter.min.js",
-        "mermaid.min.js",
+        "mermaid.min.js", "widget-host.js", "widget-host.css",
     ]
 
-    static let csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    /// Declarative kinds: only richblock's own bundles run.
+    static let declarativeCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         + "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; "
         + "object-src 'none'; base-uri 'none'; form-action 'none'"
 
+    /// Widgets run their own inline scripts, so they get no network at all: no fetch (even
+    /// same-origin), frames, workers, media, `blob:` or eval.
+    static let widgetCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+        + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
+        + "media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; "
+        + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+
+    static func csp(for kind: ArtifactMeta.Kind) -> String {
+        kind == .widget ? widgetCSP : declarativeCSP
+    }
+
     let id: String
     let version: String
+    let kind: ArtifactMeta.Kind
+    /// Sent on every response. Settable only so tests can prove the other layers hold
+    /// without it.
+    var csp: String
 
-    init?(id: String, version: String) {
+    init?(id: String, version: String, kind: ArtifactMeta.Kind) {
         guard ArtifactLink.isValidID(id), ArtifactLink.isValidVersion(version) else { return nil }
         self.id = id
         self.version = version
+        self.kind = kind
+        self.csp = Self.csp(for: kind)
     }
 
     var indexURL: URL {
@@ -75,7 +93,7 @@ struct ArtifactResourcePolicy: Equatable {
         }
     }
 
-    static func headers(mimeType: String, length: Int) -> [String: String] {
+    func headers(mimeType: String, length: Int) -> [String: String] {
         [
             "Content-Type": mimeType,
             "Content-Length": String(length),
@@ -124,7 +142,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
                 guard let url, let resource, let data,
                       let response = HTTPURLResponse(
                         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: ArtifactResourcePolicy.headers(mimeType: resource.mimeType, length: data.count))
+                        headerFields: self.policy.headers(mimeType: resource.mimeType, length: data.count))
                 else {
                     let code = resource == nil ? NSURLErrorNoPermissionsToReadFile : NSURLErrorFileDoesNotExist
                     task.didFailWithError(NSError(domain: NSURLErrorDomain, code: code))

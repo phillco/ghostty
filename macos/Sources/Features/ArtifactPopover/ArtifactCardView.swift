@@ -76,7 +76,8 @@ private struct ArtifactCardHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             if width >= 200 {
-                Text(meta.kind.label)
+                Label(meta.kind.label, systemImage: meta.kind.symbol)
+                    .labelStyle(ArtifactBadgeLabelStyle())
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundColor(.white.opacity(0.9))
                     .lineLimit(1)
@@ -130,6 +131,16 @@ private struct ArtifactCardHeader: View {
     private var title: String {
         let t = meta.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return t.isEmpty ? meta.kind.label : t
+    }
+}
+
+/// Icon and kind name, tight enough for the header pill.
+private struct ArtifactBadgeLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) {
+            configuration.icon.imageScale(.small)
+            configuration.title
+        }
     }
 }
 

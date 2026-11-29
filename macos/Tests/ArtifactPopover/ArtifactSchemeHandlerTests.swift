@@ -39,7 +39,7 @@ private final class StoreFixture {
 }
 
 struct ArtifactResourcePolicyTests {
-    let policy = ArtifactResourcePolicy(id: id, version: ver)!
+    let policy = ArtifactResourcePolicy(id: id, version: ver, kind: .vegaLite)!
 
     private func resolve(_ s: String) -> ArtifactResourcePolicy.Resource? {
         URL(string: s).flatMap(policy.resolve)
@@ -79,18 +79,41 @@ struct ArtifactResourcePolicyTests {
     }
 
     @Test func rejectsBadBindings() {
-        #expect(ArtifactResourcePolicy(id: "nothex", version: ver) == nil)
-        #expect(ArtifactResourcePolicy(id: id, version: "..") == nil)
-        #expect(ArtifactResourcePolicy(id: id, version: "a/b") == nil)
+        #expect(ArtifactResourcePolicy(id: "nothex", version: ver, kind: .svg) == nil)
+        #expect(ArtifactResourcePolicy(id: id, version: "..", kind: .svg) == nil)
+        #expect(ArtifactResourcePolicy(id: id, version: "a/b", kind: .svg) == nil)
     }
 
     @Test func headersCarryCSPAndMIME() {
-        let h = ArtifactResourcePolicy.headers(mimeType: "application/json", length: 3)
-        #expect(h["Content-Security-Policy"] == ArtifactResourcePolicy.csp)
+        let h = policy.headers(mimeType: "application/json", length: 3)
+        #expect(h["Content-Security-Policy"] == ArtifactResourcePolicy.declarativeCSP)
         #expect(h["Content-Type"] == "application/json")
         #expect(h["X-Content-Type-Options"] == "nosniff")
-        #expect(ArtifactResourcePolicy.csp.contains("default-src 'none'"))
-        #expect(!ArtifactResourcePolicy.csp.contains("unsafe-eval"))
+    }
+
+    @Test(arguments: [ArtifactMeta.Kind.vegaLite, .mermaid, .svg, .table])
+    func declarativeKindsKeepStrictCSP(_ kind: ArtifactMeta.Kind) throws {
+        let p = try #require(ArtifactResourcePolicy(id: id, version: ver, kind: kind))
+        #expect(p.csp == "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            + "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; "
+            + "object-src 'none'; base-uri 'none'; form-action 'none'")
+    }
+
+    @Test func widgetCSPHasNoNetwork() throws {
+        let p = try #require(ArtifactResourcePolicy(id: id, version: ver, kind: .widget))
+        #expect(p.csp == "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+            + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
+            + "media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; "
+            + "worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        #expect(!p.csp.contains("blob:") && !p.csp.contains("unsafe-eval"))
+        #expect(p.headers(mimeType: "text/html", length: 1)["Content-Security-Policy"] == p.csp)
+    }
+
+    @Test func widgetAssetsAllowed() {
+        #expect(resolve("richblock-local://app/assets/\(ver)/widget-host.js")?.mimeType
+            == "application/javascript; charset=utf-8")
+        #expect(resolve("richblock-local://app/assets/\(ver)/widget-host.css")?.mimeType == "text/css; charset=utf-8")
+        #expect(resolve("richblock-local://app/assets/\(ver)/widget.html") == nil)
     }
 }
 
@@ -104,6 +127,13 @@ struct ConfinedFileTests {
         #expect(meta.aspect != nil)
         #expect(f.store.source(id: id) == "SOURCE")
         #expect(f.store.meta(id: sibling) == nil)
+    }
+
+    @Test func decodesWidgetMeta() throws {
+        let f = try StoreFixture()
+        try f.write("artifacts/\(id)/meta.json", #"{"id":"\#(id)","kind":"widget","title":"W","version":"\#(ver)"}"#)
+        let meta = try #require(f.store.meta(id: id))
+        #expect(meta.kind == .widget && meta.kind.label == "Widget")
     }
 
     @Test func rejectsSymlinkedFile() throws {
@@ -145,7 +175,7 @@ struct ConfinedFileTests {
         let dir = f.root.appendingPathComponent("assets/.preview")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try f.write("assets/.preview/host.js", "x")
-        let policy = try #require(ArtifactResourcePolicy(id: id, version: ".preview"))
+        let policy = try #require(ArtifactResourcePolicy(id: id, version: ".preview", kind: .widget))
         let res = try #require(policy.resolve(f.url("assets/.preview/host.js")))
         #expect(ConfinedFile.read(root: f.root, res.components, maxBytes: 10) == Data("x".utf8))
     }
@@ -198,7 +228,7 @@ struct ArtifactSchemeHandlerTests {
 
     @Test func servesAllowedFileWithHeaders() async throws {
         let f = try StoreFixture()
-        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver)!)
+        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver, kind: .vegaLite)!)
         let task = FakeTask(f.url("artifacts/\(id)/data.json"))
         handler.webView(WKWebView(), start: task)
         try await settle { task.finished || task.error != nil }
@@ -206,7 +236,7 @@ struct ArtifactSchemeHandlerTests {
         #expect(task.data == Data(#"{"kind":"svg"}"#.utf8))
         #expect(task.response?.statusCode == 200)
         #expect(task.response?.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        #expect(task.response?.value(forHTTPHeaderField: "Content-Security-Policy") == ArtifactResourcePolicy.csp)
+        #expect(task.response?.value(forHTTPHeaderField: "Content-Security-Policy") == ArtifactResourcePolicy.declarativeCSP)
         #expect(handler.activeTaskCount == 0)
     }
 
@@ -218,7 +248,7 @@ struct ArtifactSchemeHandlerTests {
     ])
     func failsDisallowedRequests(_ path: String) async throws {
         let f = try StoreFixture()
-        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver)!)
+        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver, kind: .vegaLite)!)
         let task = FakeTask(f.url(path))
         handler.webView(WKWebView(), start: task)
         try await settle { task.error != nil || task.finished }
@@ -230,7 +260,7 @@ struct ArtifactSchemeHandlerTests {
         let link = f.root.appendingPathComponent("artifacts/\(id)/data.json")
         try FileManager.default.removeItem(at: link)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
-        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver)!)
+        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver, kind: .vegaLite)!)
         let task = FakeTask(f.url("artifacts/\(id)/data.json"))
         handler.webView(WKWebView(), start: task)
         try await settle { task.error != nil || task.finished }
@@ -240,7 +270,7 @@ struct ArtifactSchemeHandlerTests {
     /// `stop` before the read completes: the task must never hear from the handler again.
     @Test func stopBeforeFinishSendsNothing() async throws {
         let f = try StoreFixture()
-        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver)!)
+        let handler = ArtifactSchemeHandler(store: f.store, policy: .init(id: id, version: ver, kind: .vegaLite)!)
         let web = WKWebView()
         let tasks = (0..<20).map { _ in FakeTask(f.url("artifacts/\(id)/index.html")) }
         for t in tasks {
@@ -261,7 +291,7 @@ struct ArtifactSchemeHandlerTests {
 @MainActor
 struct ArtifactNavigationPolicyTests {
     @Test func allowsOnlyTheInitialIndexNavigation() {
-        let index = ArtifactResourcePolicy(id: id, version: ver)!.indexURL
+        let index = ArtifactResourcePolicy(id: id, version: ver, kind: .vegaLite)!.indexURL
         let nav = ArtifactNavigationPolicy(indexURL: index)
         #expect(!nav.allowNavigation(to: URL(string: "https://example.com"), mainFrame: true))
         #expect(!nav.allowNavigation(to: index, mainFrame: false))

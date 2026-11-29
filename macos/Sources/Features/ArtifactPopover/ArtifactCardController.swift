@@ -59,7 +59,7 @@ final class ArtifactCardController: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, mine == self.generation,
                           let view = self.surfaceView, view.window != nil else { return }
-                    guard let meta, let policy = ArtifactResourcePolicy(id: meta.id, version: meta.version) else {
+                    guard let meta, let policy = ArtifactResourcePolicy(id: meta.id, version: meta.version, kind: meta.kind) else {
                         CopyToast.show("Artifact expired", over: view)
                         return
                     }

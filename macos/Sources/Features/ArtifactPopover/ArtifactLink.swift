@@ -60,7 +60,7 @@ enum ArtifactLink: Equatable {
 /// `meta.json` of one artifact, validated.
 struct ArtifactMeta: Equatable, Decodable {
     enum Kind: String, Decodable {
-        case vegaLite = "vega-lite", mermaid, svg, table
+        case vegaLite = "vega-lite", mermaid, svg, table, widget
 
         var label: String {
             switch self {
@@ -68,6 +68,18 @@ struct ArtifactMeta: Equatable, Decodable {
             case .mermaid: "Mermaid"
             case .svg: "SVG"
             case .table: "Table"
+            case .widget: "Widget"
+            }
+        }
+
+        /// SF Symbol for the header badge.
+        var symbol: String {
+            switch self {
+            case .vegaLite: "chart.bar.xaxis"
+            case .mermaid: "point.3.connected.trianglepath.dotted"
+            case .svg: "photo"
+            case .table: "tablecells"
+            case .widget: "cursorarrow.rays"
             }
         }
     }
