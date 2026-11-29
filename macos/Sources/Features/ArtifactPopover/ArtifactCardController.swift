@@ -31,6 +31,8 @@ final class ArtifactCardController: ObservableObject {
     /// Bumped per open request (and on close) so a slow `meta.json` read can't present a
     /// card for a request that was superseded.
     private var generation = 0
+    /// The id of the open request still loading, if any.
+    private var pendingID: String?
     private let ioQueue = DispatchQueue(label: "com.mitchellh.ghostty.artifact-meta", qos: .userInitiated)
 
     init(surfaceView: Ghostty.SurfaceView) {
@@ -45,30 +47,41 @@ final class ArtifactCardController: ObservableObject {
     // MARK: Opening
 
     /// Handles a click on `ghostty-phil://artifact/<id>` in this split: toggles the card if it
-    /// shows `id`, else loads `meta.json` off main and replaces the card.
+    /// shows `id` (or is still opening it), else loads `meta.json` off main and replaces the card.
     func open(id: String, store: ArtifactStore = .default()) {
+        if pendingID == id {
+            generation += 1
+            pendingID = nil
+            return
+        }
         if presented?.meta.id == id {
             close()
             return
         }
         generation += 1
+        pendingID = id
         let mine = generation
         ioQueue.async { [weak self] in
             let meta = store.meta(id: id)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, mine == self.generation,
-                          let view = self.surfaceView, view.window != nil else { return }
+                    guard let self, mine == self.generation else { return }
+                    guard let view = self.surfaceView, view.window != nil else {
+                        self.pendingID = nil
+                        return
+                    }
                     guard let meta,
                           let policy = ArtifactResourcePolicy(id: meta.id, version: meta.version, kind: meta.kind)
                     else {
+                        self.pendingID = nil
                         CopyToast.show("Artifact expired", over: view)
                         return
                     }
                     // Rules first, so the old card stays up until the new one can replace it.
                     ArtifactContentRules.load { [weak self] rules in
-                        guard let self, mine == self.generation,
-                              let view = self.surfaceView, view.window != nil else { return }
+                        guard let self, mine == self.generation else { return }
+                        self.pendingID = nil
+                        guard let view = self.surfaceView, view.window != nil else { return }
                         self.present(meta: meta, store: store, policy: policy, rules: rules, over: view)
                     }
                 }
@@ -112,6 +125,7 @@ final class ArtifactCardController: ObservableObject {
     /// the split is still in the key window.
     func close() {
         generation += 1
+        pendingID = nil
         guard let p = presented else { return }
         let refocus = ownsFirstResponder(p.webView)
         presented = nil
