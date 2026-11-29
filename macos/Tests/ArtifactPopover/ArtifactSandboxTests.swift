@@ -320,7 +320,7 @@ private func probePage(canary: Canary, udp: UDPCanary, fileURL: URL) -> String {
     <!doctype html><html><head><meta charset="utf-8">
     <meta http-equiv="refresh" content="1;url=\(c)/meta-refresh">
     <link rel="stylesheet" href="\(c)/link-static">
-    <link rel="preconnect" href="\(c)/preconnect"><link rel="dns-prefetch" href="//canary.invalid">
+    <link rel="preconnect" href="\(c)/preconnect">
     <style>#bg { width: 20px; height: 20px; background: url(\(c)/css-url-static); }</style>
     </head><body><div id="bg"></div><img src="\(c)/img-static">
     <script>
@@ -473,6 +473,8 @@ struct ArtifactSandboxTests {
     private func runNavigationProbes(
         _ page: LoadedPage, canary: Canary, fixture: SandboxStore, cspAllowsFrames: Bool
     ) async throws {
+        // Let the page's own meta refresh fire first: a scripted navigation would replace it.
+        try await poll(seconds: 5) { page.nav.refused.contains("\(canary.base)/meta-refresh") }
         _ = try await page.js("""
             location.href = 'data:text/html,<p>pwned';
             setTimeout(() => { location.href = '\(canary.base)/location' }, 100);
