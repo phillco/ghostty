@@ -7,6 +7,11 @@ private let test: Set<String> = ["ghostty-phil", "ghostty-phil-test"]
 private let id = "0123456789abcdef01234567"
 
 struct ArtifactLinkTests {
+    /// ag gates card links on these; widget links only reach sandboxed builds.
+    @Test func surfacesAdvertiseArtifactAndWidgetCards() {
+        #expect(ArtifactLink.surfaceEnvironment == ["GHOSTTY_PHIL_ARTIFACT": "1", "GHOSTTY_PHIL_ARTIFACT_WIDGET": "1"])
+    }
+
     @Test func opensValidLinks() {
         #expect(ArtifactLink.classify("ghostty-phil://artifact/\(id)", schemes: prod) == .open(id: id))
         #expect(ArtifactLink.classify("ghostty-phil-test://artifact/\(id)", schemes: test) == .open(id: id))

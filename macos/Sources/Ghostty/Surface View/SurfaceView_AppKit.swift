@@ -431,8 +431,8 @@ extension Ghostty {
             // Expose the view UUID, which window restoration preserves, so
             // programs can key state to this surface across app relaunches.
             surface_cfg.environmentVariables["GHOSTTY_SURFACE_UUID"] = self.id.uuidString
-            // Tells richblock producers (ag) that ghostty-phil://artifact links open cards.
-            surface_cfg.environmentVariables["GHOSTTY_PHIL_ARTIFACT"] = "1"
+            // Tells richblock producers (ag) which ghostty-phil://artifact links open cards.
+            surface_cfg.environmentVariables.merge(ArtifactLink.surfaceEnvironment) { _, new in new }
 
             let surface = surface_cfg.withCValue(view: self) { surface_cfg_c in
                 ghostty_surface_new(app, &surface_cfg_c)

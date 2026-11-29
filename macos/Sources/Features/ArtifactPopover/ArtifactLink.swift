@@ -19,6 +19,10 @@ enum ArtifactLink: Equatable {
 
     static let host = "artifact"
 
+    /// Exported to every surface so producers (ag) print only links this build can open:
+    /// artifact cards at all, and widget cards (sandboxed, so safe to offer).
+    static let surfaceEnvironment = ["GHOSTTY_PHIL_ARTIFACT": "1", "GHOSTTY_PHIL_ARTIFACT_WIDGET": "1"]
+
     /// Schemes whose `artifact` links are always claimed, whichever build is running.
     static let familySchemes: Set<String> = ["ghostty-phil", "ghostty-phil-test"]
 
