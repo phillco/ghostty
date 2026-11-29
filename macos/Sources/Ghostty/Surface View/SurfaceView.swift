@@ -26,7 +26,7 @@ extension Ghostty {
         @Environment(\.ghosttyLastFocusedSurface) private var lastFocusedSurface
 
         private var isFocusedSurface: Bool {
-            surfaceFocus || lastFocusedSurface?.value === surfaceView
+            surfaceFocus || surfaceView.artifactFocused || lastFocusedSurface?.value === surfaceView
         }
 
         var body: some View {
@@ -119,6 +119,9 @@ extension Ghostty {
                     windowFocus {
                     SecureInputOverlay()
                 }
+
+                // Interactive artifact card, docked in this split.
+                ArtifactCardOverlay(card: surfaceView.artifactCard)
 
                 // Search overlay
                 if let searchState = surfaceView.searchState {

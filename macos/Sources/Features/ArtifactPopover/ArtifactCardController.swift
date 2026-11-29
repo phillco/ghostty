@@ -1,0 +1,226 @@
+import AppKit
+import Combine
+import Foundation
+import WebKit
+
+extension Notification.Name {
+    /// Posted with the `Ghostty.SurfaceView` whose artifact card took keyboard focus, so its
+    /// window treats that split as focused (no unfocused-split dimming, actions target it).
+    static let ghosttyArtifactCardDidFocus = Notification.Name("com.mitchellh.ghostty.artifactCardDidFocus")
+}
+
+/// The one artifact card of a split. Owned by its `Ghostty.SurfaceView`, not by SwiftUI, so
+/// split tree changes that rebuild `SurfaceWrapper` keep the card and its web view; closing
+/// the split or releasing the view tears it down.
+@MainActor
+final class ArtifactCardController: ObservableObject {
+    /// A card on screen.
+    struct Presented {
+        let meta: ArtifactMeta
+        let store: ArtifactStore
+        let webView: ArtifactWebView
+        let handler: ArtifactSchemeHandler
+        let navigation: ArtifactNavigationPolicy
+    }
+
+    @Published private(set) var presented: Presented?
+    /// Nil while docked at the default spot; set once the card is moved or resized.
+    @Published var layout: ArtifactCardLayout?
+
+    private weak var surfaceView: Ghostty.SurfaceView?
+    /// Bumped per open request (and on close) so a slow `meta.json` read can't present a
+    /// card for a request that was superseded.
+    private var generation = 0
+    private let ioQueue = DispatchQueue(label: "com.mitchellh.ghostty.artifact-meta", qos: .userInitiated)
+
+    init(surfaceView: Ghostty.SurfaceView) {
+        self.surfaceView = surfaceView
+    }
+
+    deinit {
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { presented.map(Self.tearDown) }
+    }
+
+    // MARK: Opening
+
+    /// Handles a click on `ghostty-phil://artifact/<id>` in this split: toggles the card if it
+    /// shows `id`, else loads `meta.json` off main and replaces the card.
+    func open(id: String, store: ArtifactStore = .default()) {
+        if presented?.meta.id == id {
+            close()
+            return
+        }
+        generation += 1
+        let mine = generation
+        ioQueue.async { [weak self] in
+            let meta = store.meta(id: id)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, mine == self.generation,
+                          let view = self.surfaceView, view.window != nil else { return }
+                    guard let meta, let policy = ArtifactResourcePolicy(id: meta.id, version: meta.version) else {
+                        CopyToast.show("Artifact expired", over: view)
+                        return
+                    }
+                    self.present(meta: meta, store: store, policy: policy)
+                }
+            }
+        }
+    }
+
+    private func present(meta: ArtifactMeta, store: ArtifactStore, policy: ArtifactResourcePolicy) {
+        if let old = presented {
+            let refocus = ownsFirstResponder(old.webView)
+            Self.tearDown(old)
+            if refocus { restoreSurfaceFocus() }
+        }
+
+        let handler = ArtifactSchemeHandler(store: store, policy: policy)
+        let navigation = ArtifactNavigationPolicy(indexURL: policy.indexURL)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(handler, forURLScheme: ArtifactResourcePolicy.scheme)
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.preferences.isElementFullscreenEnabled = false
+        config.preferences.isFraudulentWebsiteWarningEnabled = false
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        config.suppressesIncrementalRendering = true
+
+        let webView = ArtifactWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = navigation
+        webView.uiDelegate = navigation
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+        webView.underPageBackgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1)
+        webView.onFocusChange = { [weak self] focused in self?.webViewFocusChanged(focused) }
+        webView.onEscape = { [weak self] in self?.close() }
+        webView.load(URLRequest(url: policy.indexURL))
+
+        layout = nil
+        presented = Presented(meta: meta, store: store, webView: webView, handler: handler, navigation: navigation)
+    }
+
+    // MARK: Closing
+
+    /// Closes the card. Keyboard focus returns to the terminal only if the card had it and
+    /// the split is still in the key window.
+    func close() {
+        generation += 1
+        guard let p = presented else { return }
+        let refocus = ownsFirstResponder(p.webView)
+        presented = nil
+        Self.tearDown(p)
+        surfaceView?.artifactFocused = false
+        if refocus { restoreSurfaceFocus() }
+    }
+
+    private static func tearDown(_ p: Presented) {
+        p.webView.onFocusChange = nil
+        p.webView.onEscape = nil
+        p.webView.stopLoading()
+        p.webView.navigationDelegate = nil
+        p.webView.uiDelegate = nil
+        p.webView.removeFromSuperview()
+    }
+
+    private func ownsFirstResponder(_ webView: NSView) -> Bool {
+        guard let responder = webView.window?.firstResponder as? NSView else { return false }
+        return responder === webView || responder.isDescendant(of: webView)
+    }
+
+    private func restoreSurfaceFocus() {
+        guard let view = surfaceView, let window = view.window, window.isKeyWindow else { return }
+        window.makeFirstResponder(view)
+    }
+
+    // MARK: Header actions
+
+    func copySource() {
+        guard let p = presented else { return }
+        let id = p.meta.id, store = p.store
+        ioQueue.async { [weak self] in
+            let source = store.source(id: id)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let view = self.surfaceView, view.window != nil else { return }
+                    guard let source else {
+                        CopyToast.show("Artifact expired", over: view)
+                        return
+                    }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(source, forType: .string)
+                    CopyToast.show("Copied", over: view)
+                }
+            }
+        }
+    }
+
+    /// A click on the card's chrome: move keyboard focus into the web view.
+    func focusCard() {
+        guard let p = presented, let window = p.webView.window else { return }
+        p.webView.allowFocus { window.makeFirstResponder(p.webView) }
+    }
+
+    private func webViewFocusChanged(_ focused: Bool) {
+        guard let view = surfaceView else { return }
+        view.artifactFocused = focused
+        if focused {
+            NotificationCenter.default.post(name: .ghosttyArtifactCardDidFocus, object: view)
+        }
+    }
+}
+
+/// The card's web view. Takes keyboard focus only from a click inside it (or the card's
+/// chrome), so page scripts can't pull focus from the terminal, and closes the card on Esc.
+final class ArtifactWebView: WKWebView {
+    var onFocusChange: ((Bool) -> Void)?
+    var onEscape: (() -> Void)?
+    private var focusAllowed = false
+
+    override var acceptsFirstResponder: Bool {
+        focusAllowed || isClickInside(NSApp.currentEvent) ? super.acceptsFirstResponder : false
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard focusAllowed || isClickInside(NSApp.currentEvent) else { return false }
+        let ok = super.becomeFirstResponder()
+        if ok { onFocusChange?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocusChange?(false) }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+            onEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+
+    func allowFocus(_ body: () -> Void) {
+        focusAllowed = true
+        defer { focusAllowed = false }
+        body()
+    }
+
+    private func isClickInside(_ event: NSEvent?) -> Bool {
+        guard let event, let window, event.window === window else { return false }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            return bounds.contains(convert(event.locationInWindow, from: nil))
+        default:
+            return false
+        }
+    }
+}

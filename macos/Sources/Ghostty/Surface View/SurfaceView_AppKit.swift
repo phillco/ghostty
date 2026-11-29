@@ -164,6 +164,14 @@ extension Ghostty {
             return Ghostty.Inspector(cInspector: cInspector)
         }
 
+        /// This split's docked artifact card (`ghostty-phil://artifact/<id>` links). Owned here
+        /// rather than by SwiftUI so split tree changes keep it.
+        private(set) lazy var artifactCard = ArtifactCardController(surfaceView: self)
+
+        /// True while the artifact card's web view has keyboard focus. The split counts as
+        /// focused then, so it isn't dimmed.
+        @Published var artifactFocused: Bool = false
+
         // True if the inspector should be visible
         @Published var inspectorVisible: Bool = false {
             didSet {
@@ -423,6 +431,8 @@ extension Ghostty {
             // Expose the view UUID, which window restoration preserves, so
             // programs can key state to this surface across app relaunches.
             surface_cfg.environmentVariables["GHOSTTY_SURFACE_UUID"] = self.id.uuidString
+            // Tells richblock producers (ag) that ghostty-phil://artifact links open cards.
+            surface_cfg.environmentVariables["GHOSTTY_PHIL_ARTIFACT"] = "1"
 
             let surface = surface_cfg.withCValue(view: self) { surface_cfg_c in
                 ghostty_surface_new(app, &surface_cfg_c)

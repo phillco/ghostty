@@ -854,6 +854,14 @@ extension Ghostty {
                 guard t.tag == GHOSTTY_TARGET_SURFACE, let surface = t.target.surface else { return nil }
                 return surfaceView(from: surface)
             }
+            // Rich block cards: only in-surface OSC 8 clicks open them; every other
+            // artifact link is claimed and dropped.
+            if MainActor.assumeIsolated({
+                ArtifactLinkRouter.handleClick(action.url, isOSC8: action.kind == .osc8, view: originView)
+            }) {
+                return true
+            }
+
             if MainActor.assumeIsolated({ MsgLink.handleClick(action.url, view: originView) }) {
                 return true
             }

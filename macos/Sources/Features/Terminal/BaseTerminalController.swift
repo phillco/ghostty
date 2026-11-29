@@ -436,6 +436,7 @@ class BaseTerminalController: NSWindowController,
     func surfaceTreeDidChange(from: SplitTree<Ghostty.SurfaceView>, to: SplitTree<Ghostty.SurfaceView>) {
         for surfaceView in from where !to.contains(surfaceView) {
             cancelPendingClipboardConfirmation(for: surfaceView)
+            surfaceView.artifactCard.close()
         }
 
         // If our surface tree becomes empty then we have no focused surface.

@@ -97,6 +97,13 @@ struct TerminalView<ViewModel: TerminalViewModel>: View {
                                 self.delegate?.focusedSurfaceDidChange(to: newValue)
                             }
                         }
+                        .onReceive(NotificationCenter.default.publisher(for: .ghosttyArtifactCardDidFocus)) { note in
+                            // An artifact card took keyboard focus: its split is the focused one.
+                            guard let view = note.object as? Ghostty.SurfaceView,
+                                  viewModel.surfaceTree.contains(view) else { return }
+                            lastFocusedSurface = .init(view)
+                            self.delegate?.focusedSurfaceDidChange(to: view)
+                        }
                         .onChange(of: pwdURL) { newValue in
                             self.delegate?.pwdDidChange(to: newValue)
                         }

@@ -519,6 +519,7 @@ class AppDelegate: NSObject,
         guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
         // Apple events are delivered on the main thread.
         MainActor.assumeIsolated {
+            if ArtifactLinkRouter.handleExternal(url) { return }
             if MsgLink.handleExternal(url) { return }
             if FocusLink.handle(url) { return }
             _ = CyclePlaces.shared.handleURL(url)
