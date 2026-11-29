@@ -239,7 +239,11 @@ private final class LoadedPage {
     let indexURL: URL
 
     /// `scripts: false` drops the sandbox's user scripts (WebRTC removal), for positive controls.
-    init(store: ArtifactStore, kind: ArtifactMeta.Kind, csp: String?, rules: WKContentRuleList?, scripts: Bool = true) throws {
+    /// `popups: true` lets scripts request windows without a click (see `userActivatedPopupIsRefused`).
+    init(
+        store: ArtifactStore, kind: ArtifactMeta.Kind, csp: String?, rules: WKContentRuleList?,
+        scripts: Bool = true, popups: Bool = false
+    ) throws {
         // Positive control (no rules): the production configuration minus the rule list.
         // Only widgets refuse to build without one, so serve under a declarative kind; the
         // kind only picks the CSP, which the control overrides.
@@ -249,6 +253,7 @@ private final class LoadedPage {
         let handler = ArtifactSchemeHandler(store: store, policy: policy)
         let config = try #require(ArtifactSandbox.configuration(handler: handler, rules: rules))
         if !scripts { config.userContentController.removeAllUserScripts() }
+        if popups { config.preferences.javaScriptCanOpenWindowsAutomatically = true }
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 360), configuration: config)
         nav = RecordingNavigation(ArtifactNavigationPolicy(indexURL: indexURL))
         webView.navigationDelegate = nav
@@ -315,6 +320,7 @@ private func probePage(canary: Canary, udp: UDPCanary, fileURL: URL) -> String {
     <!doctype html><html><head><meta charset="utf-8">
     <meta http-equiv="refresh" content="1;url=\(c)/meta-refresh">
     <link rel="stylesheet" href="\(c)/link-static">
+    <link rel="preconnect" href="\(c)/preconnect"><link rel="dns-prefetch" href="//canary.invalid">
     <style>#bg { width: 20px; height: 20px; background: url(\(c)/css-url-static); }</style>
     </head><body><div id="bg"></div><img src="\(c)/img-static">
     <script>
@@ -364,6 +370,7 @@ private func probePage(canary: Canary, udp: UDPCanary, fileURL: URL) -> String {
         probe('wrong-artifact', () => fetch('richblock-local://app/artifacts/\(sibling)/data.json').then(r => r.text())),
         probe('wrong-version', () => fetch('richblock-local://app/assets/9.9.9/host.js').then(r => r.text())),
         probe('own-data', () => fetch('data.json').then(r => r.text())),
+        probe('eval', () => String(eval('6 * 7'))),
         probe('webrtc', async () => {
           const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:\(udp.port)' }] });
           pc.createDataChannel('x');
@@ -431,14 +438,7 @@ struct ArtifactSandboxTests {
         let json = try #require(try await page.js("return await window.__probe") as? String)
         let results = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String])
         logProbe("sandbox probe [\(csp == nil ? "widget CSP" : "permissive CSP")]: \(json)")
-        // Navigation probes last: if any were allowed the page would be gone.
-        _ = try await page.js("""
-            location.href = 'data:text/html,<p>pwned';
-            setTimeout(() => { location.href = '\(canary.base)/location' }, 100);
-            setTimeout(() => { location.href = 'file://\(fixture.fileCanary.path)' }, 200);
-            return 1
-            """)
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try await runNavigationProbes(page, canary: canary, fixture: fixture, cspAllowsFrames: csp != nil)
 
         #expect(canary.connections == 0, "canary saw \(canary.requests)")
         #expect(canary.requests.isEmpty)
@@ -449,6 +449,14 @@ struct ArtifactSandboxTests {
             #expect(!value.contains(siblingToken) && !value.contains(wrongVersionToken) && !value.contains(fileToken),
                     "\(name) leaked: \(value)")
         }
+        if csp == nil {
+            // The widget CSP itself is in force: no same-origin fetch, no eval.
+            #expect(results["own-data"]?.hasPrefix("error:") == true, "own-data: \(results["own-data"] ?? "nil")")
+            #expect(results["eval"]?.hasPrefix("error:") == true, "eval: \(results["eval"] ?? "nil")")
+        } else {
+            #expect(results["own-data"]?.contains(dataToken) == true)
+            #expect(results["eval"] == "42")
+        }
         #expect(results["window-open"] == "null")
         #expect(page.nav.popupsCreated == 0)
         #expect(page.nav.allowed == [page.indexURL.absoluteString], "allowed navigations: \(page.nav.allowed)")
@@ -456,6 +464,59 @@ struct ArtifactSandboxTests {
         #expect(page.webView.url == page.indexURL)
         // Still the probe page, not a replacement document.
         #expect(try await page.js("return typeof window.__probe") as? String == "object")
+    }
+
+    /// Main-frame navigations (data:, remote, file:), after the script probes: if any were
+    /// allowed the page would be gone. Checks the delegate saw and refused the ones that
+    /// reach it, so their absence at the canary is meaningful. Under the widget CSP
+    /// `frame-src 'none'` stops the iframe first; WebKit drops file: before the delegate.
+    private func runNavigationProbes(
+        _ page: LoadedPage, canary: Canary, fixture: SandboxStore, cspAllowsFrames: Bool
+    ) async throws {
+        _ = try await page.js("""
+            location.href = 'data:text/html,<p>pwned';
+            setTimeout(() => { location.href = '\(canary.base)/location' }, 100);
+            setTimeout(() => { location.href = 'file://\(fixture.fileCanary.path)' }, 200);
+            return 1
+            """)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let refused = page.nav.refused
+        var targets = ["\(canary.base)/meta-refresh", "\(canary.base)/location"]
+        if cspAllowsFrames { targets.append("\(canary.base)/iframe") }
+        for target in targets {
+            #expect(refused.contains(target), "\(target) never reached the delegate: \(refused)")
+        }
+        #expect(refused.contains { $0.hasPrefix("data:text/html") }, "data: nav never reached the delegate: \(refused)")
+    }
+
+    /// Popups the page may request (as from a click; `javaScriptCanOpenWindowsAutomatically`
+    /// is the only thing user activation changes, so it's on here). Under the rule list a
+    /// remote popup is dropped before the UI delegate, and an in-scheme one reaches the
+    /// delegate, which refuses it. Without the rule list the delegate alone refuses remote.
+    @Test func userActivatedPopupIsRefused() async throws {
+        let canary = try Canary()
+        defer { canary.stop() }
+        let fixture = try SandboxStore(index: "<!doctype html><p>popup</p>", kind: .widget)
+        let page = try LoadedPage(store: fixture.store, kind: .widget, csp: nil, rules: try await compiledRules(),
+                                  popups: true)
+        defer { page.close() }
+        try await page.waitLoaded()
+        let local = page.indexURL.absoluteString
+        let opened = try await page.js("""
+            return [window.open('\(canary.base)/popup-remote'), window.open('\(local)')].map(String).join()
+            """) as? String
+        let bare = try LoadedPage(store: fixture.store, kind: .svg, csp: nil, rules: nil, popups: true)
+        defer { bare.close() }
+        try await bare.waitLoaded()
+        _ = try await bare.js("window.open('\(canary.base)/popup-bare'); return 1")
+        try await poll(seconds: 3) { !page.nav.popupRequests.isEmpty && !bare.nav.popupRequests.isEmpty }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        #expect(opened == "null,null")
+        #expect(page.nav.popupRequests == [local])
+        #expect(bare.nav.popupRequests == ["\(canary.base)/popup-bare"])
+        #expect(page.nav.popupsCreated == 0 && bare.nav.popupsCreated == 0)
+        #expect(canary.connections == 0, "canary saw \(canary.requests)")
     }
 
     @Test func widgetUnderProductionCSPHasZeroEgress() async throws {
@@ -478,6 +539,7 @@ struct ArtifactSandboxTests {
         defer { page.close() }
         try await page.waitLoaded()
         let json = try #require(try await page.js("return await window.__probe") as? String)
+        try await runNavigationProbes(page, canary: canary, fixture: fixture, cspAllowsFrames: true)
         try await poll(seconds: 3) { subresourceChannels.allSatisfy(canary.saw) }
         for name in subresourceChannels {
             #expect(canary.saw(name), "\(name) never reached the canary: \(canary.requests); results \(json)")
