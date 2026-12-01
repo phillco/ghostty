@@ -593,8 +593,13 @@ extension Ghostty {
             lastAccessibilityValueFingerprint = valueFingerprint
         }
 
-        private func focusFollowsMouseIfNeeded() {
+        /// Our tracking area fires even where another view covers us (the artifact card, the
+        /// search bar), so only take focus when the pointer is actually over the terminal:
+        /// otherwise moving over a focused card would steal focus and drop its selection.
+        private func focusFollowsMouseIfNeeded(_ event: NSEvent) {
             guard let window,
+                  let contentView = window.contentView,
+                  contentView.hitTest(contentView.convert(event.locationInWindow, from: nil)) === self,
                   let controller = window.windowController as? BaseTerminalController,
                   controller.focusFollowsMouse,
                   window.isKeyWindow,
@@ -1114,7 +1119,7 @@ extension Ghostty {
                 mods: .init(nsFlags: event.modifierFlags)
             )
             surfaceModel.sendMousePos(mouseEvent)
-            focusFollowsMouseIfNeeded()
+            focusFollowsMouseIfNeeded(event)
         }
 
         override func mouseExited(with event: NSEvent) {
@@ -1151,7 +1156,7 @@ extension Ghostty {
                 mods: .init(nsFlags: event.modifierFlags)
             )
             surfaceModel.sendMousePos(mouseEvent)
-            focusFollowsMouseIfNeeded()
+            focusFollowsMouseIfNeeded(event)
         }
 
         override func mouseDragged(with event: NSEvent) {
