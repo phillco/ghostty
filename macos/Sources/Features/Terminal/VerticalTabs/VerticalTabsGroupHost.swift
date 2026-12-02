@@ -638,19 +638,30 @@ final class VerticalTabsGroupHost {
     /// rejoin when unpinned: their cards aren't drawn, so the user never
     /// chose to leave them.
     private var parkedGroups: [ObjectIdentifier: UUID] = [:]
+    /// Their records, in case pinning the last member dissolved one.
+    private var parkedRecords: [UUID: VerticalTabs.Group] = [:]
 
     private func parkingGroups(
         from old: VerticalTabs.Arrangement, to new: VerticalTabs.Arrangement
     ) -> VerticalTabs.Arrangement {
         var result = new
+        let settings = manager.settings
         for id in new.pinned where old.unpinned.contains(id) && new.groupOf[id] == nil {
-            if let group = old.groupOf[id] { parkedGroups[id] = group }
+            guard let group = old.groupOf[id] else { continue }
+            parkedGroups[id] = group
+            if let record = settings.groups.first(where: { $0.id == group }) { parkedRecords[group] = record }
         }
         for id in new.unpinned where old.isPinned(id) && new.groupOf[id] == nil {
-            guard let group = parkedGroups.removeValue(forKey: id),
-                  new.unpinned.contains(where: { new.groupOf[$0] == group }) else { continue }
+            guard let group = parkedGroups.removeValue(forKey: id) else { continue }
+            // Its group may have no tabs left in Open: bring the record back.
+            if !settings.groups.contains(where: { $0.id == group }), var record = parkedRecords[group] {
+                record.members = []
+                settings.groups.append(record)
+            }
             result.groupOf[id] = group
         }
+        let live = Set(parkedGroups.values)
+        parkedRecords = parkedRecords.filter { live.contains($0.key) }
         return result
     }
 
@@ -734,7 +745,11 @@ final class VerticalTabsGroupHost {
     func setProjectCollapsed(_ project: String, _ collapsed: Bool) {
         refresh()
         let settings = manager.settings
-        guard settings.collapsedProjects.contains(project) != collapsed else { return }
+        // What this window shows: it keeps its selection's project open even
+        // when another window collapsed it.
+        let shown = projection.sections.first { $0.id == project }?.isCollapsed
+            ?? settings.collapsedProjects.contains(project)
+        guard shown != collapsed else { return }
         if collapsed, let selected = tabs.first(where: \.isSelected), projectIDs[selected.id] == project,
            let section = projection.sections.first(where: { $0.id == project }) {
             let hidden = sections.hidden.union(section.tabs.map(\.id))
@@ -758,7 +773,7 @@ final class VerticalTabsGroupHost {
                 new.pinned.removeAll { $0 == id }
                 if let index = new.pinned.firstIndex(of: target) {
                     new.pinned.insert(id, at: after ? index + 1 : index)
-                    commit(new.normalized(gatherUnpinned: false))
+                    commit(new.normalized(previous: arrangement, gatherUnpinned: false))
                 }
             }
             return true

@@ -82,17 +82,16 @@ extension VerticalTabs {
     /// so later tab moves can't reshuffle headers (unlisted projects follow
     /// tab order). Saved projects not shown here keep their slots.
     static func explicitProjectOrder(_ order: [String], visible: [String]) -> [String] {
-        var result = order
+        // Listed projects already show in `order`'s order; the unlisted ones
+        // follow them, so they go after the last listed one shown, and every
+        // saved entry keeps its slot (other windows' order survives).
+        let listed = Set(order)
+        let unlisted = visible.filter { !listed.contains($0) }
+        guard !unlisted.isEmpty else { return order }
         let visibleSet = Set(visible)
-        let slots = result.indices.filter { visibleSet.contains(result[$0]) }
-        if slots.count == visible.count {
-            for (slot, id) in zip(slots, visible) { result[slot] = id }
-        } else {
-            result.removeAll { visibleSet.contains($0) }
-            let insertAt = slots.first.map { slot in order[..<slot].filter { !visibleSet.contains($0) }.count }
-                ?? result.count
-            result.insert(contentsOf: visible, at: insertAt)
-        }
+        var result = order
+        let insertAt = (order.lastIndex(where: visibleSet.contains) ?? order.count - 1) + 1
+        result.insert(contentsOf: unlisted, at: insertAt)
         return result
     }
 

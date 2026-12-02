@@ -195,7 +195,7 @@ struct VerticalTabsProjectGroupingTests {
         let order = ["/x", "/a", "/y", "/b"]
         // Visible a, b, c (c never placed): drag c before a.
         let moved = VerticalTabs.movingProject("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])
-        #expect(moved == ["/x", "/c", "/a", "/b", "/y"])
+        #expect(moved == ["/x", "/c", "/a", "/y", "/b"])
         #expect(VerticalTabs.movingProject("/a", to: "/b", after: true, order: [], visible: ["/a", "/b"]) == ["/b", "/a"])
         #expect(VerticalTabs.movingProject("/a", to: "/b", after: false, order: [], visible: ["/a", "/b"]) == nil)
         #expect(VerticalTabs.movingProject("/a", to: "/a", after: true, order: [], visible: ["/a"]) == nil)
@@ -211,6 +211,8 @@ struct VerticalTabsProjectGroupingTests {
         #expect(VerticalTabs.explicitProjectOrder([], visible: ["/a", "/b"]) == ["/a", "/b"])
         #expect(VerticalTabs.explicitProjectOrder(["/x", "/b"], visible: ["/b", "/a"]) == ["/x", "/b", "/a"])
         #expect(VerticalTabs.explicitProjectOrder(["/b", "/x", "/a"], visible: ["/b", "/a"]) == ["/b", "/x", "/a"])
+        // Another window's saved order keeps its slots.
+        #expect(VerticalTabs.explicitProjectOrder(["/a", "/b", "/c"], visible: ["/a", "/c", "/d"]) == ["/a", "/b", "/c", "/d"])
     }
 
     // MARK: Move tab
