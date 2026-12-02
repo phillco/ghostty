@@ -212,6 +212,8 @@ final class VerticalTabsGroupHost {
     /// The selection a collapsed group last expanded for: a newly selected
     /// tab (Cmd+N, AppleScript) inside a collapsed group expands it.
     private var expandedForSelection: ObjectIdentifier?
+    /// That selection's project then: a `cd` into a collapsed project expands it too.
+    private var expandedForProject: String?
     /// Catches a quick repeat click on a group's `+` (see `newTab(inGroup:)`).
     private var repeatClickMonitor: Any?
     /// Group by Project's sections as of the last refresh; empty while off.
@@ -563,8 +565,11 @@ final class VerticalTabsGroupHost {
     private func expandForNewSelection(_ selected: ObjectIdentifier?) {
         // A reorder moves windows through the group, briefly making them
         // main; those aren't selections.
-        guard !isReordering, let selected, selected != expandedForSelection else { return }
+        // Also when the selected tab's shell moved it into a collapsed project.
+        guard !isReordering, let selected,
+              selected != expandedForSelection || projectIDs[selected] != expandedForProject else { return }
         expandedForSelection = selected
+        expandedForProject = projectIDs[selected]
         if expandProject(of: selected) { return }
         guard let group = shownGroup(of: selected) else { return }
         updateGroup(group, refresh: false) { $0.isCollapsed = false }

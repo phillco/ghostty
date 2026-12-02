@@ -33,14 +33,12 @@ struct VerticalTabsAppIconSetsTests {
 
     /// An `AppIcon`-style set at `set` with `images` (filename, size, scale,
     /// idiom, appearance); `files` get written.
-    private func makeSet(
-        _ set: String, images: [(String?, String, String, String, String?)], files: [(String, Int)]
-    ) throws {
+    private func makeSet(_ set: String, images: [[String?]], files: [(String, Int)]) throws {
         try fm.createDirectory(atPath: set, withIntermediateDirectories: true)
-        let entries: [[String: Any]] = images.map { name, size, scale, idiom, appearance in
-            var entry: [String: Any] = ["size": size, "scale": scale, "idiom": idiom]
-            if let name { entry["filename"] = name }
-            if let appearance { entry["appearances"] = [["appearance": "luminosity", "value": appearance]] }
+        let entries: [[String: Any]] = images.map { image in
+            var entry: [String: Any] = ["size": image[1]!, "scale": image[2]!, "idiom": image[3]!]
+            if let name = image[0] { entry["filename"] = name }
+            if let appearance = image[4] { entry["appearances"] = [["appearance": "luminosity", "value": appearance]] }
             return entry
         }
         let json = try JSONSerialization.data(withJSONObject: ["images": entries, "info": ["version": 1]])
@@ -52,7 +50,7 @@ struct VerticalTabsAppIconSetsTests {
         let root = try tempDir("GrooveCast-episode-number-badges")
         defer { try? fm.removeItem(atPath: (root as NSString).deletingLastPathComponent) }
         try fm.createDirectory(atPath: "\(root)/.git", withIntermediateDirectories: true)
-        let one = [("icon.png", "1024x1024", "1x", "universal", String?.none)]
+        let one: [[String?]] = [["icon.png", "1024x1024", "1x", "universal", nil]]
         try makeSet("\(root)/GrooveCastWatch/Assets.xcassets/AppIcon.appiconset", images: one, files: [("icon.png", 32)])
         try makeSet("\(root)/GrooveCast/Assets.xcassets/AppIcon.appiconset", images: one, files: [("icon.png", 32)])
         try makeSet("\(root)/GrooveCast/Assets.xcassets/AppIcon-Beta.appiconset", images: one, files: [("icon.png", 32)])
@@ -67,13 +65,13 @@ struct VerticalTabsAppIconSetsTests {
         try fm.createDirectory(atPath: "\(root)/App.xcodeproj", withIntermediateDirectories: true)
         // A template set with no images on disk.
         try makeSet("\(root)/App/Assets.xcassets/AppIcon.appiconset",
-                    images: [(nil, "1024x1024", "1x", "universal", nil), ("missing.png", "60x60", "3x", "iphone", nil)],
+                    images: [[nil, "1024x1024", "1x", "universal", nil], ["missing.png", "60x60", "3x", "iphone", nil]],
                     files: [])
         try makeSet("\(root)/a/b/c/d/e/AppIcon.appiconset",
-                    images: [("x.png", "60x60", "2x", "iphone", nil)], files: [("x.png", 16)])
+                    images: [["x.png", "60x60", "2x", "iphone", nil]], files: [("x.png", 16)])
         #expect(Sets.icon(inProject: root) == nil)
         try makeSet("\(root)/Other/Assets.xcassets/Alt.appiconset",
-                    images: [("alt.png", "60x60", "2x", "iphone", nil)], files: [("alt.png", 16)])
+                    images: [["alt.png", "60x60", "2x", "iphone", nil]], files: [("alt.png", 16)])
         #expect(Sets.icon(inProject: root) == "\(root)/Other/Assets.xcassets/Alt.appiconset/alt.png")
     }
 
@@ -81,11 +79,11 @@ struct VerticalTabsAppIconSetsTests {
         let set = try tempDir("AppIcon.appiconset")
         defer { try? fm.removeItem(atPath: (set as NSString).deletingLastPathComponent) }
         try makeSet(set, images: [
-            ("small.png", "60x60", "2x", "iphone", nil),
-            ("big.png", "1024x1024", "1x", "ios-marketing", nil),
-            ("universal.png", "1024x1024", "1x", "universal", nil),
-            ("dark.png", "1024x1024", "1x", "universal", "dark"),
-            ("mac.png", "512x512", "2x", "mac", nil),
+            ["small.png", "60x60", "2x", "iphone", nil],
+            ["big.png", "1024x1024", "1x", "ios-marketing", nil],
+            ["universal.png", "1024x1024", "1x", "universal", nil],
+            ["dark.png", "1024x1024", "1x", "universal", "dark"],
+            ["mac.png", "512x512", "2x", "mac", nil],
         ], files: [("small.png", 8), ("big.png", 8), ("universal.png", 8), ("dark.png", 8), ("mac.png", 8)])
         #expect(Sets.bestImage(inSet: set) == "\(set)/universal.png")
     }
@@ -122,7 +120,7 @@ struct VerticalTabsAppIconSetsTests {
         let root = try tempDir("projects")
         defer { try? fm.removeItem(atPath: (root as NSString).deletingLastPathComponent) }
         try makeSet("\(root)/GrooveCast/GrooveCast/Assets.xcassets/AppIcon.appiconset",
-                    images: [("icon.png", "1024x1024", "1x", "universal", nil)], files: [("icon.png", 16)])
+                    images: [["icon.png", "1024x1024", "1x", "universal", nil]], files: [("icon.png", 16)])
         #expect(Sets.icon(inProject: root) == nil)
         try fm.createDirectory(atPath: "\(root)/GrooveCast/.git", withIntermediateDirectories: true)
         #expect(Sets.icon(inProject: "\(root)/GrooveCast") != nil)

@@ -181,4 +181,29 @@ struct VerticalTabsConfigWriterTests {
         try "k = v\n".write(toFile: path, atomically: false, encoding: .utf8)
         #expect(try !VerticalTabsConfigWriter.write("k", value: "v", toFileAt: path))
     }
+
+    @Test func anEmptyFileIsntActive() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let empty = (dir as NSString).appendingPathComponent("config.ghostty")
+        FileManager.default.createFile(atPath: empty, contents: Data())
+        #expect(!VerticalTabsConfigWriter.isActive(empty))
+        try "a = 1\n".write(toFile: empty, atomically: false, encoding: .utf8)
+        #expect(VerticalTabsConfigWriter.isActive(empty))
+        let dangling = (dir as NSString).appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(atPath: dangling, withDestinationPath: "/nonexistent/x")
+        #expect(VerticalTabsConfigWriter.isActive(dangling))
+        #expect(!VerticalTabsConfigWriter.isActive((dir as NSString).appendingPathComponent("missing")))
+    }
+
+    @Test func newFileWrites() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = (dir as NSString).appendingPathComponent("sub/config.ghostty")
+        #expect(try VerticalTabsConfigWriter.write("k", value: "v", toFileAt: path))
+        #expect(read(path) == "k = v\n")
+        #expect(try VerticalTabsConfigWriter.write("k", value: "w", toFileAt: path))
+        #expect(read(path) == "k = w\n")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: (path as NSString).deletingLastPathComponent) == ["config.ghostty"])
+    }
 }

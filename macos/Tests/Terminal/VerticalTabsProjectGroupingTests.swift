@@ -110,6 +110,15 @@ struct VerticalTabsProjectGroupingTests {
         #expect(a == b)
     }
 
+    @Test func symlinkedSpellingsMeetForAppProjectsToo() {
+        let links = ["/Users/p/work/PopLab": "/Users/p/src/PopLab"]
+        let apps = ["PopLab": "/Applications/PopLab.app"]
+        let a = identity("/Users/p/work/PopLab/App", config: .init(), apps: apps, links: links)
+        let b = identity("/Users/p/src/PopLab", config: .init(), apps: apps)
+        #expect(a.id == b.id)
+        #expect(a.id == "/Users/p/src/PopLab")
+    }
+
     @Test func fallsBackToTheFolder() {
         let project = identity("/tmp/scratch", config: .init())
         #expect(project.id == "/tmp/scratch")

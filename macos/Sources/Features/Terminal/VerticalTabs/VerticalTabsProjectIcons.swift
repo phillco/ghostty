@@ -203,7 +203,8 @@ extension VerticalTabs {
             if let entry = entries.first(where: { !broad($0) }) {
                 return .init(id: entry.path, label: label(entry.path), icon: entry.icon)
             }
-            if let (icon, folder) = appIcon(forNormalized: spellings[0], home: homePath, appNamed: appNamed) {
+            // The real spelling, so a symlinked path names the same project.
+            if let (icon, folder) = appIcon(forNormalized: spellings.last ?? path, home: homePath, appNamed: appNamed) {
                 return .init(id: folder, label: icon.project, icon: icon)
             }
             if let root = gitRoot(real).flatMap({ normalize($0, home: home) }) {

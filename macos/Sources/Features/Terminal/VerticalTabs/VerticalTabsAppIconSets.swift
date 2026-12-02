@@ -66,7 +66,7 @@ extension VerticalTabs.ProjectIcons {
         /// the exact `AppIcon` set, then targets named like the project, then shallower.
         static func rank(_ sets: [String], root: String) -> [String] {
             let rootName = normalizedName((root as NSString).lastPathComponent)
-            func key(_ set: String) -> (Int, Int, Int, Int, String) {
+            func key(_ set: String) -> [Int] {
                 let relative = set.hasPrefix(root + "/") ? String(set.dropFirst(root.count + 1)) : set
                 let parts = relative.split(separator: "/").map(String.init)
                 let folders = parts.dropLast().filter { !$0.hasSuffix(".xcassets") }
@@ -78,9 +78,12 @@ extension VerticalTabs.ProjectIcons {
                 let target = normalizedName(folders.last ?? "")
                 let named = !target.isEmpty && !rootName.isEmpty
                     && (rootName.hasPrefix(target) || target.hasPrefix(rootName))
-                return (secondary ? 1 : 0, exact ? 0 : 1, named ? 0 : 1, parts.count, set)
+                return [secondary ? 1 : 0, exact ? 0 : 1, named ? 0 : 1, parts.count]
             }
-            return sets.sorted { key($0) < key($1) }
+            return sets.sorted { a, b in
+                let (ka, kb) = (key(a), key(b))
+                return ka == kb ? a < b : ka.lexicographicallyPrecedes(kb)
+            }
         }
 
         private static func normalizedName(_ name: String) -> String {

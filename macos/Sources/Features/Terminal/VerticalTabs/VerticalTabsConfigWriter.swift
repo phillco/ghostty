@@ -111,6 +111,15 @@ enum VerticalTabsConfigWriter {
         return lstat(path, &info) == 0
     }
 
+    /// Whether core loads `path`: it skips a missing or empty file. A
+    /// dangling symlink counts (writing creates its target).
+    static func isActive(_ path: String) -> Bool {
+        guard lexists(path) else { return false }
+        var info = stat()
+        guard stat(path, &info) == 0 else { return true }
+        return info.st_size > 0
+    }
+
     // MARK: Writing
 
     /// Follows `path`'s symlinks, a bounded number of hops, to the file to
@@ -172,10 +181,28 @@ enum VerticalTabsConfigWriter {
             unlink(temp)
             throw Failure.changedUnderneath(target)
         }
-        guard rename(temp, target) == 0 else {
-            let message = String(cString: strerror(errno))
+        if exists {
+            // Swap atomically, then check what was swapped out: a save that
+            // landed since the check goes back, so it's never lost.
+            guard renamex_np(temp, target, UInt32(RENAME_SWAP)) == 0 else {
+                let message = String(cString: strerror(errno))
+                unlink(temp)
+                throw Failure.io("can't replace \(target): \(message)")
+            }
+            if (try? Data(contentsOf: URL(fileURLWithPath: temp))) != original {
+                _ = renamex_np(temp, target, UInt32(RENAME_SWAP))
+                unlink(temp)
+                throw Failure.changedUnderneath(target)
+            }
             unlink(temp)
-            throw Failure.io("can't replace \(target): \(message)")
+            return true
+        }
+        // New file: never replace one created meanwhile.
+        guard renamex_np(temp, target, UInt32(RENAME_EXCL)) == 0 else {
+            let failed = errno
+            unlink(temp)
+            if failed == EEXIST { throw Failure.changedUnderneath(target) }
+            throw Failure.io("can't create \(target): \(String(cString: strerror(failed)))")
         }
         return true
     }
@@ -193,7 +220,7 @@ enum VerticalTabsConfigWriter {
         do {
             let path = try target(
                 configPath: ghostty.configPath, appSupportPath: appSupport,
-                xdgPaths: xdgPaths(), exists: lexists).get()
+                xdgPaths: xdgPaths(), exists: isActive).get()
             try write(key, value: value, toFileAt: path)
         } catch {
             Ghostty.logger.warning("vertical tabs: can't set \(key, privacy: .public): \(String(describing: error), privacy: .public)")
