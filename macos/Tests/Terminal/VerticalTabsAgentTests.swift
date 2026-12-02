@@ -433,6 +433,25 @@ struct VerticalTabsAgentTests {
         #expect(VerticalTabsAgentBadges.ErrorMark.symbol == "exclamationmark.triangle.fill")
     }
 
+    @Test func errorLineKeepsASiblingsRequestWithItsProgress() throws {
+        let request = Agent.Note(state: "needs-you", text: "Choose input folder", progress: "3/4")
+        let failed = session("e", .error, note: .init(state: "active", text: "Retrying", progress: "1/2"),
+                             errorDetail: "API 529")
+        let summary = try #require(Agent.summary(of: [failed, session("s", .idle, unread: true, note: request)]))
+        #expect(summary.display == .error)
+        let line = VerticalTabsAgentBadges.errorLine(errorDetail: summary.errorDetail, badge: summary.badge)
+        #expect(line.detail == "Choose input folder")
+        #expect(line.progress == "3/4")
+        // Without a request: the failure, with the errored split's own chip.
+        let alone = try #require(Agent.summary(of: [failed, session("s", .idle, note: .init(state: "done", progress: "4/4"))]))
+        let plain = VerticalTabsAgentBadges.errorLine(errorDetail: alone.errorDetail, badge: alone.badge)
+        #expect(plain.detail == "API 529")
+        #expect(plain.progress == "1/2")
+        // No failure text: the errored split's note.
+        let bare = VerticalTabsAgentBadges.errorLine(errorDetail: "", badge: alone.badge)
+        #expect(bare.detail == "Retrying")
+    }
+
     @Test(arguments: [
         (Agent.Display?.none, false, VerticalTabsAgentBadges.CompactGlyph.platform),
         (.idle, false, .platform), (.unread, false, .platform), (.working, true, .platform),

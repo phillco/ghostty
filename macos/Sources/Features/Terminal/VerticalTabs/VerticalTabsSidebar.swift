@@ -849,8 +849,8 @@ private struct VerticalTabRowView: View {
     private func primaryText(_ status: VerticalTabs.Agent.Display) -> Text? {
         if status == .error {
             let lead = Text("Error").fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.error)
-            let detail = row.errorDetail.isEmpty ? row.badge.primaryNoteText : row.errorDetail
-            guard let detail else { return lead }
+            guard let detail = VerticalTabsAgentBadges.errorLine(errorDetail: row.errorDetail, badge: row.badge).detail
+            else { return lead }
             return lead + Text(" · ").foregroundColor(Color.secondary) + Text(detail).foregroundColor(noteColor)
         }
         let detail = status == .awaiting
@@ -864,9 +864,13 @@ private struct VerticalTabRowView: View {
         return detail.map { Text($0).foregroundColor(noteColor) }
     }
 
-    /// An awaiting row's chip belongs to its request, like its detail.
+    /// An awaiting or error row's chip belongs to the detail it shows.
     private func progress(_ status: VerticalTabs.Agent.Display) -> String? {
-        status == .awaiting ? row.badge.primaryProgress : row.badge.progress
+        switch status {
+        case .awaiting: return row.badge.primaryProgress
+        case .error: return VerticalTabsAgentBadges.errorLine(errorDetail: row.errorDetail, badge: row.badge).progress
+        case .working, .unread, .idle: return row.badge.progress
+        }
     }
 
     private var noteColor: Color {

@@ -178,6 +178,16 @@ enum VerticalTabsAgentBadges {
         }
     }
 
+    /// An error row's line-2 detail and chip after its red `Error`: a request
+    /// for you (`needs-you`/`blocked`, maybe a sibling split's) stays visible
+    /// with its own progress; else the failure, else the errored split's note.
+    static func errorLine(errorDetail: String, badge: VerticalTabs.Agent.Badge) -> (detail: String?, progress: String?) {
+        if LineStatusMark.attentionSymbol(badge.noteState) != nil, let request = badge.noteText {
+            return (request, badge.progress)
+        }
+        return (errorDetail.isEmpty ? badge.primaryNoteText : errorDetail, badge.primaryProgress)
+    }
+
     /// Line 2's status mark, in the leading rail or just after a project
     /// icon: awaiting, error, working, the note's state, else a quiet idle dot.
     struct LineStatusMark: View {
