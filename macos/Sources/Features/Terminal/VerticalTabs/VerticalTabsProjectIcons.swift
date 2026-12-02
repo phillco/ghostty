@@ -9,6 +9,9 @@ import SwiftUI
 ///     # With no entry, a folder named like an app in /Applications or ~/Applications gets its icon.
 ///     [projects."~/src/ports/ghostty"]
 ///     app = "~/Applications/Ghostty Phil.app"   # the app's icon
+///     [projects."~/src/swiftprojects/GrooveCast"]
+///     image = "~/art/groovecast.png"             # any image file
+///     # Otherwise an Xcode project's own AppIcon.appiconset (iOS apps) is found.
 ///     [projects."~/bin"]
 ///     emoji = "🧰"                               # optional: tint = true, color = "#RRGGBB"
 ///     [projects."~/src/agentic"]
@@ -22,17 +25,31 @@ import SwiftUI
 /// The parsing and matching here are pure; `VerticalTabsProjectIconStore`
 /// reads the file, watches it and caches app icons.
 extension VerticalTabs {
-    struct ProjectIcon: Equatable {
-        enum Source: Equatable {
+    /// The project a tab groups under; see `ProjectIcons.identity`.
+    struct ProjectIdentity: Equatable, Hashable {
+        /// The normalized project folder; empty for `other`.
+        var id: String
+        var label: String
+        var icon: ProjectIcon?
+
+        /// Tabs with no working directory (before the shell reports one, ssh).
+        static let other = ProjectIdentity(id: "", label: "Other", icon: nil)
+    }
+
+    struct ProjectIcon: Equatable, Hashable {
+        enum Source: Equatable, Hashable {
             /// A file (usually an `.app`) whose Finder icon is the project's.
             case app(path: String)
+            /// An image file drawn as is: `image = "…"`, or an Xcode
+            /// project's own `AppIcon.appiconset` (iOS apps).
+            case image(path: String)
             case emoji(String)
             case sfSymbol(String)
             /// A Nerd Font glyph.
             case glyph(String)
         }
 
-        enum Tint: Equatable {
+        enum Tint: Equatable, Hashable {
             /// Natural colors.
             case none
             /// A hue derived from `project`, like the folder labels.
@@ -67,8 +84,9 @@ extension VerticalTabs {
 
         /// An absolute, `/`-separated path with `~` and `file://` expanded,
         /// `.`/`..` and repeated or trailing slashes resolved, and every
-        /// `<repo>.worktrees/<name>` folded into `<repo>` (unless `foldWorktrees`
-        /// is false: an app path names a real file). Symlinks are kept.
+        /// `<repo>.worktrees/<name>` and `<repo>/.claude/worktrees/<name>`
+        /// folded into `<repo>` (unless `foldWorktrees` is false: an app path
+        /// names a real file). Symlinks are kept.
         /// nil for an empty or relative path.
         static func normalize(_ raw: String, home: String, foldWorktrees: Bool = true) -> String? {
             var path = raw.trimmingCharacters(in: .whitespaces)
@@ -95,6 +113,8 @@ extension VerticalTabs {
                 if foldWorktrees, part.count > suffix.count, part.hasSuffix(suffix), index + 1 < parts.count {
                     folded.append(String(part.dropLast(suffix.count)))
                     index += 2
+                } else if foldWorktrees, part == ".claude", index + 2 < parts.count, parts[index + 1] == "worktrees" {
+                    index += 3
                 } else {
                     folded.append(part)
                     index += 1
@@ -118,28 +138,82 @@ extension VerticalTabs {
             forPath raw: String?, config: Config, home: String, appNamed: (String) -> String?
         ) -> ProjectIcon? {
             guard let raw, let path = normalize(raw, home: home) else { return nil }
-            let parts = components(path)
-            var best: (depth: Int, icon: ProjectIcon)?
+            if let entry = entry(matching: path, in: config) { return entry.icon }
+            return appIcon(forNormalized: path, home: home, appNamed: appNamed)?.icon
+        }
+
+        /// The deepest entry matching a normalized path.
+        static func entry(matching path: String, in config: Config) -> Entry? {
+            var best: (depth: Int, entry: Entry)?
             for entry in config.entries {
                 let matches = entry.exact
                     ? path == entry.path
                     : path == entry.path || entry.path == "/" || path.hasPrefix(entry.path + "/")
                 guard matches else { continue }
                 let depth = components(entry.path).count
-                if best == nil || depth > best!.depth { best = (depth, entry.icon) }
+                if best == nil || depth > best!.depth { best = (depth, entry) }
             }
+            return best?.entry
+        }
 
-            if let best { return best.icon }
-
+        /// An app named like one of the path's folders, shallowest first, and
+        /// that folder. Only folders inside `home` are tried (outside it, only
+        /// the last).
+        static func appIcon(
+            forNormalized path: String, home: String, appNamed: (String) -> String?
+        ) -> (icon: ProjectIcon, folder: String)? {
+            let parts = components(path)
             let homeParts = normalize(home, home: home).map(components) ?? []
             let insideHome = !homeParts.isEmpty && parts.starts(with: homeParts)
             let first = insideHome ? homeParts.count : max(0, parts.count - 1)
             for index in first..<max(first, parts.count) {
                 let name = String(parts[index])
                 guard !name.hasPrefix("."), let app = appNamed(name) else { continue }
-                return ProjectIcon(source: .app(path: app), project: name)
+                let folder = "/" + parts[...index].joined(separator: "/")
+                return (ProjectIcon(source: .app(path: app), project: name), folder)
             }
             return nil
+        }
+
+        // MARK: Projects
+
+        /// The project a working directory belongs to, for grouping rows:
+        /// 1. the deepest `project-icons.toml` entry, other than one for the
+        ///    home folder or `/` (those would swallow every project);
+        /// 2. a folder named like an app;
+        /// 3. its git checkout (`gitRoot`), so `cd src/` stays in the repo;
+        /// 4. a home or `/` entry;
+        /// 5. the folder itself.
+        /// Worktrees fold into their repo, and symlinked spellings into their
+        /// real folder (`resolve`). No path: `ProjectIdentity.other`.
+        static func identity(
+            forPath raw: String?, config: Config, home: String,
+            appNamed: (String) -> String?,
+            gitRoot: (String) -> String?,
+            resolve: (String) -> String = { $0 }
+        ) -> ProjectIdentity {
+            guard let raw, let path = normalize(raw, home: home, foldWorktrees: false) else { return .other }
+            let homePath = normalize(home, home: home) ?? home
+            let real = normalize(resolve(path), home: home, foldWorktrees: false) ?? path
+            let spellings = [path, real].compactMap { normalize($0, home: home) }
+            let label = { (id: String) in VerticalTabs.folderName(forPath: id, home: homePath) ?? id }
+
+            let entries = spellings.compactMap { entry(matching: $0, in: config) }
+            let broad = { (entry: Entry) in entry.path == homePath || entry.path == "/" }
+            if let entry = entries.first(where: { !broad($0) }) {
+                return .init(id: entry.path, label: label(entry.path), icon: entry.icon)
+            }
+            if let (icon, folder) = appIcon(forNormalized: spellings[0], home: homePath, appNamed: appNamed) {
+                return .init(id: folder, label: icon.project, icon: icon)
+            }
+            if let root = gitRoot(real).flatMap({ normalize($0, home: home) }) {
+                return .init(id: root, label: label(root), icon: nil)
+            }
+            if let entry = entries.first {
+                return .init(id: entry.path, label: label(entry.path), icon: entry.icon)
+            }
+            let folder = spellings.last ?? path
+            return .init(id: folder, label: label(folder), icon: nil)
         }
 
         // MARK: Parsing
@@ -230,6 +304,8 @@ extension VerticalTabs {
             let source: ProjectIcon.Source
             if let app = string("app") {
                 source = .app(path: normalize(app, home: home, foldWorktrees: false) ?? app)
+            } else if let image = string("image") {
+                source = .image(path: normalize(image, home: home, foldWorktrees: false) ?? image)
             } else if let emoji = string("emoji") {
                 source = .emoji(emoji)
             } else if let symbol = string("sf_symbol") {
@@ -237,7 +313,7 @@ extension VerticalTabs {
             } else if let glyph = string("glyph") {
                 source = .glyph(glyph)
             } else {
-                return .failure(Problem(message: "\(rawPath): no app, emoji, sf_symbol or glyph"))
+                return .failure(Problem(message: "\(rawPath): no app, image, emoji, sf_symbol or glyph"))
             }
 
             let color = string("color").map { $0.lowercased() == "auto" ? ProjectIcon.Tint.auto : parseColor($0) }
@@ -248,7 +324,7 @@ extension VerticalTabs {
             switch source {
             case .sfSymbol, .glyph:
                 tint = color.flatMap { $0 } ?? .auto
-            case .app, .emoji:
+            case .app, .image, .emoji:
                 tint = bool("tint") ? color.flatMap { $0 } ?? .auto : .none
             }
 
@@ -414,6 +490,15 @@ final class VerticalTabsProjectIconStore {
 
     /// Working directory → icon, including misses.
     private var resolved: [String: VerticalTabs.ProjectIcon?] = [:]
+    /// Working directory → project.
+    private var identities: [String: VerticalTabs.ProjectIdentity] = [:]
+    /// Folder → its git checkout, including misses.
+    private var gitRoots: [String: String?] = [:]
+    /// Project folder → its `AppIcon.appiconset` image, including misses.
+    private var appIconSets: [String: String?] = [:]
+    /// Image paths drawn as full-bleed squares (iOS app icons): views clip
+    /// them to the app icon squircle.
+    private var opaqueSquares: Set<String> = []
     /// Folder name → its app, including misses.
     private var appsByName: [String: String?] = [:]
     /// App path → its icon, drawn once at the size rows use.
@@ -449,21 +534,92 @@ final class VerticalTabsProjectIconStore {
         if let cached = resolved[path] { return cached }
         var icon = VerticalTabs.ProjectIcons.icon(
             forPath: path, config: config, home: home, appNamed: app(named:))
+        // Else the project's own app icon (an Xcode project).
+            ?? identity(forPath: path).icon
         icon?.generation = generation
-        if case .app(let app)? = icon?.source, images[app] == nil {
-            images[app] = Self.render(NSWorkspace.shared.icon(forFile: app))
-        }
+        if let icon { cacheImage(for: icon) }
         resolved[path] = icon
         return icon
     }
 
-    /// An app's icon, if a resolved row uses it. Memory only.
+    /// Draws an app's or image file's icon once, at the size rows use.
+    private func cacheImage(for icon: VerticalTabs.ProjectIcon) {
+        switch icon.source {
+        case .app(let app) where images[app] == nil:
+            images[app] = Self.render(NSWorkspace.shared.icon(forFile: app))
+        case .image(let path) where images[path] == nil:
+            guard let image = NSImage(contentsOfFile: path) else { return }
+            let rendered = Self.render(image)
+            images[path] = rendered
+            if Self.hasOpaqueCorners(rendered) { opaqueSquares.insert(path) }
+        default:
+            break
+        }
+    }
+
+    /// Whether an image path is a full-bleed square to clip.
+    func isOpaqueSquare(_ path: String) -> Bool { opaqueSquares.contains(path) }
+
+    /// An image whose corner pixels are opaque, like an iOS app icon (which
+    /// the system masks); macOS icons already have transparent corners.
+    static func hasOpaqueCorners(_ image: NSImage) -> Bool {
+        guard let rep = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
+              rep.pixelsWide > 2, rep.pixelsHigh > 2 else { return false }
+        let corners = [(0, 0), (rep.pixelsWide - 1, 0), (0, rep.pixelsHigh - 1), (rep.pixelsWide - 1, rep.pixelsHigh - 1)]
+        return corners.allSatisfy { (rep.colorAt(x: $0.0, y: $0.1)?.alphaComponent ?? 0) > 0.95 }
+    }
+
+    /// An Xcode project's app icon under `root`, searched once per folder.
+    private func appIconSetImage(inProject root: String) -> String? {
+        if let known = appIconSets[root] { return known }
+        let found = VerticalTabs.ProjectIcons.AppIconSets.icon(inProject: root, fileManager: fileManager)
+        appIconSets[root] = found
+        return found
+    }
+
+    /// The project a tab's working directory belongs to; see
+    /// `ProjectIcons.identity`. Memoized per directory until the file reloads.
+    func identity(forPath path: String?) -> VerticalTabs.ProjectIdentity {
+        start()
+        guard let path, !path.isEmpty else { return .other }
+        if let cached = identities[path] { return cached }
+        var identity = VerticalTabs.ProjectIcons.identity(
+            forPath: path, config: config, home: home, appNamed: app(named:),
+            gitRoot: gitRoot(of:),
+            resolve: { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
+        // No configured or same-named app icon: an Xcode project's own.
+        if identity.icon == nil, !identity.id.isEmpty, identity.id != home, identity.id != "/",
+           let image = appIconSetImage(inProject: identity.id) {
+            identity.icon = .init(source: .image(path: image), project: identity.label)
+        }
+        if var icon = identity.icon {
+            icon.generation = generation
+            cacheImage(for: icon)
+            identity.icon = icon
+        }
+        identities[path] = identity
+        return identity
+    }
+
+    private func gitRoot(of path: String) -> String? {
+        if let known = gitRoots[path] { return known }
+        let home = URL(fileURLWithPath: self.home).resolvingSymlinksInPath().path
+        let root = VerticalTabs.gitRoot(of: path, home: home, hasGitEntry: VerticalTabs.containsGitEntry)
+        gitRoots[path] = root
+        return root
+    }
+
+    /// An app's (or image file's) icon, if a resolved row uses it. Memory only.
     func image(forApp path: String) -> NSImage? { images[path] }
 
     // MARK: Loading
 
     private func load() {
         resolved = [:]
+        identities = [:]
+        gitRoots = [:]
+        appIconSets = [:]
+        opaqueSquares = []
         appsByName = [:]
         images = [:]
         generation += 1
@@ -488,9 +644,10 @@ final class VerticalTabsProjectIconStore {
         return found
     }
 
-    /// Big enough for a 16pt icon at 2x, so rows never decode the full icns.
+    /// Big enough for a 64pt icon at 2x (large row icons), so rows never
+    /// decode the full icns.
     private static func render(_ icon: NSImage) -> NSImage {
-        let points: CGFloat = 16
+        let points: CGFloat = 64
         let image = NSImage(size: NSSize(width: points, height: points))
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(points * 2), pixelsHigh: Int(points * 2),
@@ -595,40 +752,66 @@ final class VerticalTabsProjectIconStore {
 
 // MARK: - View
 
-/// A project icon sized for the row's leading rail. App icons come from the
-/// store's memory cache; emoji and app icons keep their colors unless the
-/// entry asks for a tint.
+/// A project icon in a `size`-point box: the row's leading rail, a project
+/// header, or a large two-line avatar. App icons come from the store's
+/// memory cache; emoji and app icons keep their colors unless the entry asks
+/// for a tint.
 struct VerticalTabsProjectIconView: View {
     let icon: VerticalTabs.ProjectIcon
-    let metrics: VerticalTabsMetrics
+    /// The icon's box.
+    let size: CGFloat
+    /// Emoji and glyph point size.
+    private let textSize: CGFloat
 
     /// The first installed Nerd Font symbols face, looked up once.
     private static let nerdFont: String? = ["Symbols Nerd Font Mono", "Symbols Nerd Font", "JetBrainsMono Nerd Font"]
         .first { NSFont(name: $0, size: 12) != nil }
 
+    init(icon: VerticalTabs.ProjectIcon, size: CGFloat) {
+        self.icon = icon
+        self.size = size
+        // Color emoji run ~1.2x their point size wide: fit the box.
+        textSize = icon.source.isEmoji ? (size / 1.2).rounded() : (size * 0.85).rounded()
+    }
+
+    /// Sized for the two-line rail.
+    init(icon: VerticalTabs.ProjectIcon, metrics: VerticalTabsMetrics) {
+        self.icon = icon
+        size = metrics.projectIconSize
+        // Color emoji run ~1.45x their point size wide: fit the rail.
+        textSize = icon.source.isEmoji ? (metrics.railWidth / 1.45 * 2).rounded() / 2 : metrics.secondarySize
+    }
+
     var body: some View {
-        let size = metrics.secondarySize
         Group {
             switch icon.source {
             case .app(let path):
                 if let image = VerticalTabsProjectIconStore.shared.image(forApp: path) {
                     tinted(Image(nsImage: image).resizable().interpolation(.high))
-                        .frame(width: metrics.projectIconSize, height: metrics.projectIconSize)
+                        .frame(width: size, height: size)
+                }
+            case .image(let path):
+                if let image = VerticalTabsProjectIconStore.shared.image(forApp: path) {
+                    let store = VerticalTabsProjectIconStore.shared
+                    tinted(Image(nsImage: image).resizable().interpolation(.high))
+                        .frame(width: size, height: size)
+                        // An iOS icon is a full-bleed square the system masks: mask it like one.
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: store.isOpaqueSquare(path) ? size * 0.2237 : 0, style: .continuous))
                 }
             case .emoji(let emoji):
-                // Color emoji run ~1.45x their point size wide: fit the rail.
-                tinted(Text(emoji).font(.system(size: (metrics.railWidth / 1.45 * 2).rounded() / 2)))
+                tinted(Text(emoji).font(.system(size: textSize)))
             case .sfSymbol(let name):
                 // Wide symbols (wrench.and.screwdriver) would overflow at a font size.
                 Image(systemName: name)
                     .resizable()
                     .fontWeight(.medium)
                     .scaledToFit()
-                    .frame(width: metrics.projectIconSize - 1, height: metrics.projectIconSize - 1)
+                    .frame(width: size - 1, height: size - 1)
                     .foregroundStyle(color ?? Color.secondary)
             case .glyph(let glyph):
                 Text(glyph)
-                    .font(Self.nerdFont.map { .custom($0, size: size) } ?? .system(size: size))
+                    .font(Self.nerdFont.map { .custom($0, size: textSize) } ?? .system(size: textSize))
                     .foregroundStyle(color ?? Color.secondary)
             }
         }
@@ -653,5 +836,12 @@ struct VerticalTabsProjectIconView: View {
         case .auto: return Color(hue: VerticalTabs.hue(for: icon.project), saturation: 0.55, brightness: 0.95)
         case let .rgb(red, green, blue): return Color(red: red, green: green, blue: blue)
         }
+    }
+}
+
+extension VerticalTabs.ProjectIcon.Source {
+    var isEmoji: Bool {
+        if case .emoji = self { return true }
+        return false
     }
 }
