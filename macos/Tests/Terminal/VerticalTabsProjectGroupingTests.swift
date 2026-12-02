@@ -201,6 +201,11 @@ struct VerticalTabsProjectGroupingTests {
         #expect(VerticalTabs.movingProject("/a", to: "/a", after: true, order: [], visible: ["/a"]) == nil)
     }
 
+    @Test func aDropThatChangesNothingHereSavesNothing() {
+        #expect(VerticalTabs.movingProject(
+            "/a", to: "/b", after: false, order: ["/a", "/x", "/b"], visible: ["/a", "/b", "/c"]) == nil)
+    }
+
     @Test func movingWithAFullOrderSwapsInPlace() {
         let order = ["/a", "/off", "/b", "/c"]
         let moved = VerticalTabs.movingProject("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])

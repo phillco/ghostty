@@ -870,6 +870,9 @@ final class VerticalTabsGroupHost {
     }
 
     func ungroup(_ group: UUID) {
+        // Its tabs pinned away under Group by Project don't rejoin it later.
+        parkedGroups = parkedGroups.filter { $0.value != group }
+        parkedRecords[group] = nil
         refresh()
         commit(arrangement.ungrouping(group))
     }

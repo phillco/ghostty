@@ -74,8 +74,10 @@ extension VerticalTabs {
         result.removeAll { $0 == dragged }
         guard let index = result.firstIndex(of: target) else { return nil }
         result.insert(dragged, at: after ? index + 1 : index)
-        // A drop where it already was changes nothing.
-        return result == explicit ? nil : result
+        // A drop that leaves this window's headers as they were changes
+        // nothing (and mustn't reshuffle another window's).
+        let visibleSet = Set(visible)
+        return result == explicit || result.filter(visibleSet.contains) == visible ? nil : result
     }
 
     /// `order` with every `visible` project listed, in the sidebar's order,
