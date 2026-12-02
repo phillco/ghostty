@@ -51,6 +51,7 @@ struct VerticalTabsAppIconSetsTests {
     @Test func picksTheMainTargetsAppIcon() throws {
         let root = try tempDir("GrooveCast-episode-number-badges")
         defer { try? fm.removeItem(atPath: (root as NSString).deletingLastPathComponent) }
+        try fm.createDirectory(atPath: "\(root)/.git", withIntermediateDirectories: true)
         let one = [("icon.png", "1024x1024", "1x", "universal", String?.none)]
         try makeSet("\(root)/GrooveCastWatch/Assets.xcassets/AppIcon.appiconset", images: one, files: [("icon.png", 32)])
         try makeSet("\(root)/GrooveCast/Assets.xcassets/AppIcon.appiconset", images: one, files: [("icon.png", 32)])
@@ -63,6 +64,7 @@ struct VerticalTabsAppIconSetsTests {
     @Test func skipsEmptySetsAndDeepFolders() throws {
         let root = try tempDir("App")
         defer { try? fm.removeItem(atPath: (root as NSString).deletingLastPathComponent) }
+        try fm.createDirectory(atPath: "\(root)/App.xcodeproj", withIntermediateDirectories: true)
         // A template set with no images on disk.
         try makeSet("\(root)/App/Assets.xcassets/AppIcon.appiconset",
                     images: [(nil, "1024x1024", "1x", "universal", nil), ("missing.png", "60x60", "3x", "iphone", nil)],
@@ -114,5 +116,15 @@ struct VerticalTabsAppIconSetsTests {
         image = "~/art/x.png"
         """, home: "/Users/p")
         #expect(config.entries.first?.icon.source == .image(path: "/Users/p/art/x.png"))
+    }
+
+    @Test func aFolderOfProjectsIsntOne() throws {
+        let root = try tempDir("projects")
+        defer { try? fm.removeItem(atPath: (root as NSString).deletingLastPathComponent) }
+        try makeSet("\(root)/GrooveCast/GrooveCast/Assets.xcassets/AppIcon.appiconset",
+                    images: [("icon.png", "1024x1024", "1x", "universal", nil)], files: [("icon.png", 16)])
+        #expect(Sets.icon(inProject: root) == nil)
+        try fm.createDirectory(atPath: "\(root)/GrooveCast/.git", withIntermediateDirectories: true)
+        #expect(Sets.icon(inProject: "\(root)/GrooveCast") != nil)
     }
 }

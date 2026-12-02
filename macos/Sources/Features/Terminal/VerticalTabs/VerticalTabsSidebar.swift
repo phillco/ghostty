@@ -1350,7 +1350,7 @@ struct VerticalTabsLargeProjectIcon: View {
         }
     }
 
-    private var badgeSize: CGFloat { max(11, (size * 0.42).rounded()) }
+    private var badgeSize: CGFloat { max(12, (size * 0.5).rounded()) }
 
     private var platformBadge: some View {
         Group {
