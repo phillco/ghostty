@@ -619,9 +619,9 @@ final class VerticalTabsGroupHost {
         if groupsByProject {
             keepProjectOrder()
             arrangement = parkingGroups(from: self.arrangement, to: arrangement)
-            // Hidden groups a pin parked from or returned to keep their name:
-            // their membership only moves for a while.
-            renaming.subtract(parkedGroups.values)
+            // Open's groups are hidden: a pin parking a tab from one (or
+            // returning it) only moves membership for a while, so they keep
+            // their name. Pinned's visible groups still rename.
             renaming.subtract(Set(self.arrangement.groupOf.values).union(arrangement.groupOf.values)
                 .filter { group in !arrangement.members(of: group).contains(where: arrangement.isPinned) })
         }
