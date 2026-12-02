@@ -192,7 +192,7 @@ struct VerticalTabsConfigWriterTests {
         #expect(VerticalTabsConfigWriter.isActive(empty))
         let dangling = (dir as NSString).appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(atPath: dangling, withDestinationPath: "/nonexistent/x")
-        #expect(VerticalTabsConfigWriter.isActive(dangling))
+        #expect(!VerticalTabsConfigWriter.isActive(dangling))
         #expect(!VerticalTabsConfigWriter.isActive((dir as NSString).appendingPathComponent("missing")))
     }
 

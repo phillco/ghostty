@@ -111,13 +111,11 @@ enum VerticalTabsConfigWriter {
         return lstat(path, &info) == 0
     }
 
-    /// Whether core loads `path`: it skips a missing or empty file. A
-    /// dangling symlink counts (writing creates its target).
+    /// Whether core loads `path`: it skips a missing or empty file, and a
+    /// dangling symlink.
     static func isActive(_ path: String) -> Bool {
-        guard lexists(path) else { return false }
         var info = stat()
-        guard stat(path, &info) == 0 else { return true }
-        return info.st_size > 0
+        return stat(path, &info) == 0 && info.st_size > 0
     }
 
     // MARK: Writing
@@ -185,9 +183,11 @@ enum VerticalTabsConfigWriter {
             // Swap atomically, then check what was swapped out: a save that
             // landed since the check goes back, so it's never lost.
             guard renamex_np(temp, target, UInt32(RENAME_SWAP)) == 0 else {
-                let message = String(cString: strerror(errno))
+                let failed = errno
+                // No swap on this volume (SMB): a plain replace, just checked.
+                if failed == ENOTSUP || failed == EINVAL, rename(temp, target) == 0 { return true }
                 unlink(temp)
-                throw Failure.io("can't replace \(target): \(message)")
+                throw Failure.io("can't replace \(target): \(String(cString: strerror(failed)))")
             }
             if (try? Data(contentsOf: URL(fileURLWithPath: temp))) != original {
                 _ = renamex_np(temp, target, UInt32(RENAME_SWAP))

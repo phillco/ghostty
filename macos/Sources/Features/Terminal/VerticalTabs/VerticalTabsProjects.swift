@@ -69,7 +69,19 @@ extension VerticalTabs {
         _ dragged: String, to target: String, after: Bool, order: [String], visible: [String]
     ) -> [String]? {
         guard dragged != target, visible.contains(dragged), visible.contains(target) else { return nil }
-        // Make the visible order explicit first, keeping offscreen entries in place.
+        let explicit = explicitProjectOrder(order, visible: visible)
+        var result = explicit
+        result.removeAll { $0 == dragged }
+        guard let index = result.firstIndex(of: target) else { return nil }
+        result.insert(dragged, at: after ? index + 1 : index)
+        // A drop where it already was changes nothing.
+        return result == explicit ? nil : result
+    }
+
+    /// `order` with every `visible` project listed, in the sidebar's order,
+    /// so later tab moves can't reshuffle headers (unlisted projects follow
+    /// tab order). Saved projects not shown here keep their slots.
+    static func explicitProjectOrder(_ order: [String], visible: [String]) -> [String] {
         var result = order
         let visibleSet = Set(visible)
         let slots = result.indices.filter { visibleSet.contains(result[$0]) }
@@ -81,12 +93,7 @@ extension VerticalTabs {
                 ?? result.count
             result.insert(contentsOf: visible, at: insertAt)
         }
-        let explicit = result
-        result.removeAll { $0 == dragged }
-        guard let index = result.firstIndex(of: target) else { return nil }
-        result.insert(dragged, at: after ? index + 1 : index)
-        // A drop where it already was changes nothing.
-        return result == explicit ? nil : result
+        return result
     }
 
     /// Where `move_tab` by `amount` takes `id` among `rows` (its own project's

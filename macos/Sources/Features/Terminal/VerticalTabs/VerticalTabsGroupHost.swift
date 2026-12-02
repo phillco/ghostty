@@ -393,9 +393,13 @@ final class VerticalTabsGroupHost {
         let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let collapsedGroupTabs = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
         if byProject {
+            // Never hide this window's own selection: another window may
+            // have collapsed its project.
+            var collapsed = settings.collapsedProjects
+            if let selectedID, let project = projectIDs[selectedID] { collapsed.remove(project) }
             projection = VerticalTabs.projectSections(
                 open: sections.open, identities: identities, order: settings.projectOrder,
-                collapsed: settings.collapsedProjects)
+                collapsed: collapsed)
             sections.open = projection.visualOpen
             // Open's manual groups aren't drawn, so they hide nothing.
             let pinnedIDs = Set(sections.pinned.map(\.id))
@@ -610,11 +614,44 @@ final class VerticalTabsGroupHost {
         _ arrangement: VerticalTabs.Arrangement?, renaming: Set<UUID> = [],
         prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
     ) {
-        guard let arrangement else { return }
+        guard var arrangement else { return }
+        if groupsByProject {
+            keepProjectOrder()
+            arrangement = parkingGroups(from: self.arrangement, to: arrangement)
+        }
         applyPins(arrangement)
         saveGroups(arrangement, renaming: renaming, prepare: prepare)
         reorderTabGroup(to: arrangement.native)
         refresh()
+    }
+
+    /// Pins the headers' current order before tabs move, so a move within
+    /// a project never reshuffles projects that follow tab order.
+    private func keepProjectOrder() {
+        let settings = manager.settings
+        let order = VerticalTabs.explicitProjectOrder(
+            settings.projectOrder, visible: projection.sections.map(\.id))
+        if order != settings.projectOrder { settings.projectOrder = order }
+    }
+
+    /// Open tabs' manual groups pinned away under Group by Project, to
+    /// rejoin when unpinned: their cards aren't drawn, so the user never
+    /// chose to leave them.
+    private var parkedGroups: [ObjectIdentifier: UUID] = [:]
+
+    private func parkingGroups(
+        from old: VerticalTabs.Arrangement, to new: VerticalTabs.Arrangement
+    ) -> VerticalTabs.Arrangement {
+        var result = new
+        for id in new.pinned where old.unpinned.contains(id) && new.groupOf[id] == nil {
+            if let group = old.groupOf[id] { parkedGroups[id] = group }
+        }
+        for id in new.unpinned where old.isPinned(id) && new.groupOf[id] == nil {
+            guard let group = parkedGroups.removeValue(forKey: id),
+                  new.unpinned.contains(where: { new.groupOf[$0] == group }) else { continue }
+            result.groupOf[id] = group
+        }
+        return result
     }
 
     private func applyPins(_ arrangement: VerticalTabs.Arrangement) {
@@ -709,12 +746,23 @@ final class VerticalTabsGroupHost {
         manager.refreshAll()
     }
 
-    /// `move_tab` under Group by Project: steps an Open tab within its own
-    /// project, stopping at its ends. Returns false to leave the move to
-    /// AppKit (off, or a pinned tab).
+    /// `move_tab` under Group by Project: steps a tab within its own
+    /// project, or within Pinned, stopping at its ends. Returns false to
+    /// leave the move to AppKit (off).
     func moveTab(_ id: ObjectIdentifier, by amount: Int) -> Bool {
         guard groupsByProject else { return false }
         refresh()
+        if arrangement.isPinned(id) {
+            if let (target, after) = VerticalTabs.moveTarget(id, by: amount, in: sections.pinned.map(\.id)) {
+                var new = arrangement
+                new.pinned.removeAll { $0 == id }
+                if let index = new.pinned.firstIndex(of: target) {
+                    new.pinned.insert(id, at: after ? index + 1 : index)
+                    commit(new.normalized(gatherUnpinned: false))
+                }
+            }
+            return true
+        }
         guard arrangement.unpinned.contains(id),
               let section = projection.sections.first(where: { $0.tabs.contains { $0.id == id } }) else { return false }
         if let (target, after) = VerticalTabs.moveTarget(id, by: amount, in: section.tabs.map(\.id)) {

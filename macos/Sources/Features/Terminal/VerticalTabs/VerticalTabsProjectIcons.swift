@@ -605,7 +605,11 @@ final class VerticalTabsProjectIconStore {
     private func gitRoot(of path: String) -> String? {
         if let known = gitRoots[path] { return known }
         let home = URL(fileURLWithPath: self.home).resolvingSymlinksInPath().path
+        // A checkout, else the nearest Xcode or SwiftPM project (no git).
         let root = VerticalTabs.gitRoot(of: path, home: home, hasGitEntry: VerticalTabs.containsGitEntry)
+            ?? VerticalTabs.gitRoot(of: path, home: home) {
+                VerticalTabs.ProjectIcons.AppIconSets.isProjectRoot($0, fileManager: self.fileManager)
+            }
         gitRoots[path] = root
         return root
     }

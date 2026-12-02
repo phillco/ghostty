@@ -207,6 +207,12 @@ struct VerticalTabsProjectGroupingTests {
         #expect(moved == ["/c", "/a", "/off", "/b"])
     }
 
+    @Test func explicitOrderFreezesTheVisibleHeaders() {
+        #expect(VerticalTabs.explicitProjectOrder([], visible: ["/a", "/b"]) == ["/a", "/b"])
+        #expect(VerticalTabs.explicitProjectOrder(["/x", "/b"], visible: ["/b", "/a"]) == ["/x", "/b", "/a"])
+        #expect(VerticalTabs.explicitProjectOrder(["/b", "/x", "/a"], visible: ["/b", "/a"]) == ["/b", "/x", "/a"])
+    }
+
     // MARK: Move tab
 
     @Test func moveTabStaysInsideItsProject() {
