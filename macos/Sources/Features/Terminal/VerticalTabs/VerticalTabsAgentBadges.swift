@@ -7,6 +7,7 @@ enum VerticalTabsAgentBadges {
     static let amber = Color(red: 1.0, green: 0.72, blue: 0.0)
     static let working = Color(red: 1.0, green: 0.55, blue: 0.2)
     static let done = Color(red: 0.3, green: 0.78, blue: 0.4)
+    static let error = Color(nsColor: .systemRed)
 
     /// How much of a badge a row has room for.
     enum Detail: Equatable {
@@ -23,7 +24,35 @@ enum VerticalTabsAgentBadges {
         case .awaiting?:
             return row.awaitingKind.isEmpty ? "Awaiting you" : "Awaiting \(row.awaitingKind)"
         case .working?: return "Working"
+        case .error?: return row.errorDetail.isEmpty ? "Error" : "Error: \(row.errorDetail)"
         case .unread?, .idle?, nil: return nil
+        }
+    }
+
+    /// Whether a row (or a collapsed group) gets the leading `StatusDot`:
+    /// working, a failed turn, or waiting on you.
+    static func showsStatusDot(_ status: VerticalTabs.Agent.Display?) -> Bool {
+        status.map { $0 >= .working } ?? false
+    }
+
+    /// A collapsed group's dot: its loudest hidden row's, if that one gets a dot.
+    static func rollupDotStatus(_ statuses: [VerticalTabs.Agent.Display?]) -> VerticalTabs.Agent.Display? {
+        let status = statuses.compactMap { $0 }.max()
+        return showsStatusDot(status) ? status : nil
+    }
+
+    /// What a compact row draws in its platform glyph's place.
+    enum CompactGlyph: Equatable {
+        case awaiting
+        case error
+        case platform
+
+        init(_ status: VerticalTabs.Agent.Display?) {
+            switch status {
+            case .awaiting?: self = .awaiting
+            case .error?: self = .error
+            default: self = .platform
+            }
         }
     }
 
@@ -73,7 +102,7 @@ enum VerticalTabsAgentBadges {
         }
     }
 
-    /// The leading-gutter dot: amber awaiting, orange working. Unread is the
+    /// The leading-gutter dot: amber awaiting, red error, orange working. Unread is the
     /// `EdgeBar`, so a tab can show both.
     struct StatusDot: View {
         let status: VerticalTabs.Agent.Display
@@ -84,7 +113,15 @@ enum VerticalTabsAgentBadges {
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
-                .accessibilityLabel(status == .awaiting ? "Awaiting" : "Working")
+                .accessibilityLabel(Self.label(status))
+        }
+
+        static func label(_ status: VerticalTabs.Agent.Display) -> String {
+            switch status {
+            case .awaiting: return "Awaiting"
+            case .error: return "Error"
+            case .working, .unread, .idle: return "Working"
+            }
         }
 
         /// In proportion to the secondary text, but never wider than the
@@ -94,9 +131,12 @@ enum VerticalTabsAgentBadges {
             return max(2, min(wanted, metrics.rowPadding - 2))
         }
 
-        private var color: Color {
+        private var color: Color { Self.color(status) }
+
+        static func color(_ status: VerticalTabs.Agent.Display) -> Color {
             switch status {
             case .awaiting: return amber
+            case .error: return error
             case .working: return working
             case .unread, .idle: return .clear
             }
@@ -114,6 +154,17 @@ enum VerticalTabsAgentBadges {
         }
     }
 
+    /// Takes the platform glyph's place while a session's last turn failed.
+    struct ErrorMark: View {
+        static let symbol = "exclamationmark.triangle.fill"
+
+        var body: some View {
+            Image(systemName: Self.symbol)
+                .fontWeight(.semibold)
+                .foregroundStyle(error)
+        }
+    }
+
     // MARK: Two-line rows
 
     /// The awaiting line's lead word, then a detail: the note, else the kind
@@ -128,7 +179,7 @@ enum VerticalTabsAgentBadges {
     }
 
     /// Line 2's status mark, in the leading rail or just after a project
-    /// icon: awaiting, working, the note's state, else a quiet idle dot.
+    /// icon: awaiting, error, working, the note's state, else a quiet idle dot.
     struct LineStatusMark: View {
         let status: VerticalTabs.Agent.Display
         let awaitingKind: String
@@ -141,6 +192,8 @@ enum VerticalTabsAgentBadges {
                 switch status {
                 case .awaiting:
                     AwaitingMark(awaitingKind: awaitingKind).font(.system(size: size - 1))
+                case .error:
+                    ErrorMark().font(.system(size: size - 1))
                 case .working:
                     // A request for you outranks the busy dot.
                     if let symbol = Self.attentionSymbol(badge.noteState) {

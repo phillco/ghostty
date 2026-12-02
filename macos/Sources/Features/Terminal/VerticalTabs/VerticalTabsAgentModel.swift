@@ -13,7 +13,7 @@ extension VerticalTabs {
 extension VerticalTabs.Agent {
     /// A session's status as `agentd` reports it. Unknown strings decode as `.unknown`.
     enum Status: String, Equatable {
-        case working, awaiting, idle, interrupted, unknown
+        case working, awaiting, idle, interrupted, error, unknown
     }
 
     /// A freeform status an agent sets on its session (`agentd` stage 2).
@@ -89,6 +89,8 @@ extension VerticalTabs.Agent {
         var title: String = ""
         var status: Status = .unknown
         var awaitingKind: String = ""
+        /// One-line failure summary while `status` is `error`, else "".
+        var errorDetail: String = ""
         var turnSinceMs: Int64?
         var lastPromptMs: Int64?
         var lastReplyMs: Int64?
@@ -116,7 +118,7 @@ extension VerticalTabs.Agent {
         var suggestedTitle: String = ""
 
         init(
-            key: String, status: Status = .unknown, awaitingKind: String = "",
+            key: String, status: Status = .unknown, awaitingKind: String = "", errorDetail: String = "",
             turnSinceMs: Int64? = nil, lastPromptMs: Int64? = nil, lastReplyMs: Int64? = nil,
             lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
             note: Note? = nil, childJobs: [ChildJob] = [],
@@ -127,6 +129,7 @@ extension VerticalTabs.Agent {
             self.key = key
             self.status = status
             self.awaitingKind = awaitingKind
+            self.errorDetail = errorDetail
             self.turnSinceMs = turnSinceMs
             self.lastPromptMs = lastPromptMs
             self.lastReplyMs = lastReplyMs
@@ -155,6 +158,7 @@ extension VerticalTabs.Agent {
             title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
             status = try (c.decodeIfPresent(String.self, forKey: .status)).flatMap(Status.init(rawValue:)) ?? .unknown
             awaitingKind = try c.decodeIfPresent(String.self, forKey: .awaitingKind) ?? ""
+            errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail) ?? ""
             turnSinceMs = try c.decodeIfPresent(Int64.self, forKey: .turnSinceMs)
             lastPromptMs = try c.decodeIfPresent(Int64.self, forKey: .lastPromptMs)
             lastReplyMs = try c.decodeIfPresent(Int64.self, forKey: .lastReplyMs)
@@ -172,7 +176,7 @@ extension VerticalTabs.Agent {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case key, provider, nativeId, peerName, title, status, awaitingKind, turnSinceMs, lastPromptMs
+            case key, provider, nativeId, peerName, title, status, awaitingKind, errorDetail, turnSinceMs, lastPromptMs
             case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs
             case manualTitle, autoTitle, autoTitleProvisional, autoTitleState, autoTitleCleared, suggestedTitle
         }
@@ -437,17 +441,23 @@ extension VerticalTabs.Agent {
 // MARK: - Tab summary
 
 extension VerticalTabs.Agent {
-    /// What a row shows, highest priority first.
+    /// What a row shows, lowest priority first. A failed turn outranks a
+    /// sibling split still working, but a prompt waiting on you outranks it.
     enum Display: Int, Comparable {
-        case idle = 0, unread, working, awaiting
+        case idle = 0, unread, working, error, awaiting
 
         static func < (a: Display, b: Display) -> Bool { a.rawValue < b.rawValue }
+
+        /// A turn is running or waiting on you: the age slot counts it. An
+        /// error is loud (`>= .working`) but its turn is over.
+        var isActive: Bool { self == .working || self == .awaiting }
 
         /// `nil` for `unknown`: it never overrides a known state.
         init?(_ session: Session) {
             switch session.status {
             case .awaiting: self = .awaiting
             case .working: self = .working
+            case .error: self = .error
             case .idle, .interrupted: self = session.unread ? .unread : .idle
             case .unknown: return nil
             }
@@ -531,6 +541,11 @@ extension VerticalTabs.Agent {
         var details: [String]
         /// The highest-priority split's session.
         var primaryKey: String
+        /// The primary split's failure summary while `display` is `.error`, else "".
+        var errorDetail: String = ""
+        /// Any split is working or awaiting, whatever `display` shows (an
+        /// error outranks a working sibling): Close Idle Tabs spares it.
+        var hasActiveSplit = false
     }
 
     /// `text` on one line (runs of whitespace and newlines become a space), nil if blank.
@@ -568,7 +583,7 @@ extension VerticalTabs.Agent {
     static let activeJobStatuses: Set<String> = ["running", "finishing", "blocked"]
 
     /// Aggregates `sessions` (matched splits, focused first; duplicates
-    /// allowed). `awaiting` > `working` > `unread` > `idle`, ties to the
+    /// allowed). `awaiting` > `error` > `working` > `unread` > `idle`, ties to the
     /// earlier split; `unknown` is ignored, and all-unknown is `nil`.
     static func summary(of sessions: [Session]) -> Summary? {
         var seen = Set<String>()
@@ -608,8 +623,8 @@ extension VerticalTabs.Agent {
         return Summary(
             display: display,
             awaitingKind: primary.awaitingKind,
-            turnSince: display >= .working ? date(ms: primary.turnSinceMs) : nil,
-            inactiveSince: display >= .working ? nil : date(ms: primary.lastActivityMs),
+            turnSince: display.isActive ? date(ms: primary.turnSinceMs) : nil,
+            inactiveSince: display.isActive ? nil : date(ms: primary.lastActivityMs),
             badge: Badge(
                 kind: note.flatMap { badgeKind(noteState: $0.state) },
                 icon: note?.icon,
@@ -621,7 +636,9 @@ extension VerticalTabs.Agent {
                 primaryNoteText: primaryNote.flatMap { oneLine($0.text) },
                 primaryProgress: primaryNote?.progress),
             details: details,
-            primaryKey: primary.key)
+            primaryKey: primary.key,
+            errorDetail: display == .error ? oneLine(primary.errorDetail) ?? "" : "",
+            hasActiveSplit: unique.contains { Display($0)?.isActive ?? false })
     }
 
     /// Elapsed time for an active turn: `28s`, `2m`, `1h`, `3d`.
@@ -645,12 +662,12 @@ extension VerticalTabs.Agent {
     }
 
     /// The age slot. Working/awaiting: elapsed since the turn began (none
-    /// without `turnSinceMs`). Idle: since the last prompt or reply, else
+    /// without `turnSinceMs`). Idle or error: since the last prompt or reply, else
     /// `fallback` (Ghostty's own `shownActive`). No summary: `fallback`.
     /// The selected tab shows its age too.
     static func ageText(summary: Summary?, fallback: Date?, now: Date) -> String? {
         guard let summary else { return VerticalTabs.ageText(since: fallback, now: now) }
-        if summary.display >= .working {
+        if summary.display.isActive {
             return summary.turnSince.map { elapsedText(since: $0, now: now) }
         }
         return VerticalTabs.ageText(since: summary.inactiveSince ?? fallback, now: now)

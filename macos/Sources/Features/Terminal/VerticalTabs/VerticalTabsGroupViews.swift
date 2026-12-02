@@ -334,14 +334,13 @@ struct VerticalTabsGroupCard: View {
         }
     }
 
-    /// The loudest state among the hidden tabs: awaiting, then working,
-    /// then an unread reply, then a bell.
+    /// The loudest state among the hidden tabs: awaiting, then error, then
+    /// working, then an unread reply, then a bell.
     @ViewBuilder
     private var rollup: some View {
-        let status = rows.compactMap(\.status).max()
-        if let status, status >= .working {
+        if let status = VerticalTabsAgentBadges.rollupDotStatus(rows.map(\.status)) {
             VerticalTabsAgentBadges.StatusDot(status: status, metrics: metrics)
-        } else if rows.contains(where: { $0.edge == .unread }) || status == .unread {
+        } else if rows.contains(where: { $0.edge == .unread || $0.status == .unread }) {
             Circle().fill(Color(nsColor: .systemBlue)).frame(width: 6, height: 6)
                 .accessibilityLabel("Unread")
         } else if rows.contains(where: \.bell) {

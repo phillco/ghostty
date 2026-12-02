@@ -844,9 +844,15 @@ private struct VerticalTabRowView: View {
         }
     }
 
-    /// The awaiting request, else the note, else nil (line 2 then says
-    /// `Working` or `Idle`).
+    /// The awaiting request or the failure, else the note, else nil (line 2
+    /// then says `Working` or `Idle`).
     private func primaryText(_ status: VerticalTabs.Agent.Display) -> Text? {
+        if status == .error {
+            let lead = Text("Error").fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.error)
+            let detail = row.errorDetail.isEmpty ? row.badge.primaryNoteText : row.errorDetail
+            guard let detail else { return lead }
+            return lead + Text(" · ").foregroundColor(Color.secondary) + Text(detail).foregroundColor(noteColor)
+        }
         let detail = status == .awaiting
             ? VerticalTabsAgentBadges.awaitingDetail(kind: row.awaitingKind, noteText: row.badge.primaryNoteText)
             : row.badge.noteText
@@ -889,7 +895,7 @@ private struct VerticalTabRowView: View {
                         .frame(minWidth: 0, idealWidth: measured, alignment: .leading)
                         .layoutPriority(2)
                 } else if parts.word {
-                    Text(status >= .working ? "Working" : "Idle")
+                    Text(status.isActive ? "Working" : "Idle")
                         .foregroundStyle(.secondary)
                         .fixedSize()
                 }
@@ -928,7 +934,7 @@ private struct VerticalTabRowView: View {
         switch slot {
         case .shortcut: shortcut
         case .age:
-            if let age { lineAge(age, active: row.status.map { $0 >= .working } ?? false) }
+            if let age { lineAge(age, active: row.status?.isActive ?? false) }
         case .none: EmptyView()
         }
     }
@@ -1002,10 +1008,13 @@ private struct VerticalTabRowView: View {
 
     private var glyph: some View {
         Group {
-            if row.status == .awaiting {
+            switch VerticalTabsAgentBadges.CompactGlyph(row.status) {
+            case .awaiting:
                 // Needs you: the amber mark outranks the platform (the tooltip keeps it).
                 VerticalTabsAgentBadges.AwaitingMark(awaitingKind: row.awaitingKind)
-            } else {
+            case .error:
+                VerticalTabsAgentBadges.ErrorMark()
+            case .platform:
                 platformGlyph
             }
         }
@@ -1040,7 +1049,7 @@ private struct VerticalTabRowView: View {
 
     @ViewBuilder
     private var statusDot: some View {
-        if let status = row.status, status == .working || status == .awaiting {
+        if let status = row.status, VerticalTabsAgentBadges.showsStatusDot(status) {
             VerticalTabsAgentBadges.StatusDot(status: status, metrics: style.metrics)
                 .frame(width: style.metrics.rowPadding)
                 .allowsHitTesting(false)

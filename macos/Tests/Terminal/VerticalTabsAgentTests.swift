@@ -65,6 +65,19 @@ struct VerticalTabsAgentTests {
         #expect(state.sessions["c"]?.hasNewActivity == false)
     }
 
+    @Test func decodesErrorStatusAndDetail() throws {
+        var state = Agent.Snapshot()
+        state.apply(try frame(#"""
+        {"type":"snapshot","sessions":[{"key":"a","status":"error","errorDetail":"API 529: overloaded"},\#
+        {"key":"b","status":"error"},{"key":"c","status":"idle","errorDetail":null}]}
+        """#))
+        #expect(state.sessions["a"]?.status == .error)
+        #expect(state.sessions["a"]?.errorDetail == "API 529: overloaded")
+        #expect(state.sessions["b"]?.status == .error)
+        #expect(state.sessions["b"]?.errorDetail == "")
+        #expect(state.sessions["c"]?.errorDetail == "")
+    }
+
     @Test func unknownStatusAndMissingFieldsDecodeLeniently() throws {
         var state = Agent.Snapshot()
         state.apply(try frame(#"{"type":"snapshot","sessions":[{"key":"k","status":"napping"}]}"#))
@@ -360,9 +373,11 @@ struct VerticalTabsAgentTests {
 
     private func session(
         _ key: String, _ status: Agent.Status, unread: Bool = false, turn: Int64? = nil,
-        prompt: Int64? = nil, reply: Int64? = nil, note: Agent.Note? = nil, jobs: [Agent.ChildJob] = []
+        prompt: Int64? = nil, reply: Int64? = nil, note: Agent.Note? = nil, jobs: [Agent.ChildJob] = [],
+        errorDetail: String = ""
     ) -> Agent.Session {
-        .init(key: key, status: status, turnSinceMs: turn, lastPromptMs: prompt, lastReplyMs: reply,
+        .init(key: key, status: status, errorDetail: errorDetail, turnSinceMs: turn, lastPromptMs: prompt,
+              lastReplyMs: reply,
               lastReplyId: reply.map { "r\($0)" } ?? "", unread: unread, note: note, childJobs: jobs)
     }
 
@@ -371,10 +386,70 @@ struct VerticalTabsAgentTests {
         ([.idle, .working], .working),
         ([.working, .unknown], .working),
         ([.interrupted, .idle], .idle),
+        ([.working, .error], .error),
+        ([.error, .idle, .working], .error),
+        ([.error, .awaiting], .awaiting),
     ])
     func aggregatesByPriority(statuses: [Agent.Status], expected: Agent.Display) throws {
         let sessions = statuses.enumerated().map { session("s\($0.offset)", $0.element) }
         #expect(try #require(Agent.summary(of: sessions)).display == expected)
+    }
+
+    @Test func errorRanksBetweenWorkingAndAwaiting() {
+        #expect(Agent.Display.working < .error)
+        #expect(Agent.Display.error < .awaiting)
+        #expect(Agent.Display.unread < .error)
+        #expect(Agent.Display.working.isActive && Agent.Display.awaiting.isActive)
+        #expect(!Agent.Display.error.isActive && !Agent.Display.idle.isActive && !Agent.Display.unread.isActive)
+    }
+
+    @Test func errorDetailComesFromTheErroredPrimarySplit() throws {
+        let failed = session("e", .error, errorDetail: "API 529:\n  overloaded")
+        let summary = try #require(Agent.summary(of: [session("w", .working), failed]))
+        #expect(summary.display == .error)
+        #expect(summary.primaryKey == "e")
+        #expect(summary.errorDetail == "API 529: overloaded")
+        #expect(summary.hasActiveSplit)
+        // An awaiting sibling outranks it: no error detail on that row.
+        let awaiting = try #require(Agent.summary(of: [failed, session("a", .awaiting)]))
+        #expect(awaiting.display == .awaiting)
+        #expect(awaiting.errorDetail == "")
+        // A lone error has no active split.
+        #expect(try #require(Agent.summary(of: [failed])).hasActiveSplit == false)
+        #expect(try #require(Agent.summary(of: [session("i", .idle)])).hasActiveSplit == false)
+    }
+
+    @Test func errorTooltipAndMarks() {
+        var row = VerticalTabRow(
+            id: ObjectIdentifier(NSObject()), title: "", platform: .claude, folder: nil, bell: false, age: nil,
+            shortcut: nil, isSelected: false, isPinned: false, status: .error)
+        #expect(VerticalTabsAgentBadges.statusText(row) == "Error")
+        row.errorDetail = "API 529"
+        #expect(VerticalTabsAgentBadges.statusText(row) == "Error: API 529")
+        #expect(VerticalTabsAgentBadges.StatusDot.label(.error) == "Error")
+        #expect(VerticalTabsAgentBadges.StatusDot.label(.awaiting) == "Awaiting")
+        #expect(VerticalTabsAgentBadges.StatusDot.label(.working) == "Working")
+        #expect(VerticalTabsAgentBadges.StatusDot.color(.error) == VerticalTabsAgentBadges.error)
+        #expect(VerticalTabsAgentBadges.ErrorMark.symbol == "exclamationmark.triangle.fill")
+    }
+
+    @Test(arguments: [
+        (Agent.Display?.none, false, VerticalTabsAgentBadges.CompactGlyph.platform),
+        (.idle, false, .platform), (.unread, false, .platform), (.working, true, .platform),
+        (.error, true, .error), (.awaiting, true, .awaiting),
+    ])
+    func compactDotAndGlyph(status: Agent.Display?, dot: Bool, glyph: VerticalTabsAgentBadges.CompactGlyph) {
+        #expect(VerticalTabsAgentBadges.showsStatusDot(status) == dot)
+        #expect(VerticalTabsAgentBadges.CompactGlyph(status) == glyph)
+    }
+
+    @Test func collapsedGroupRollsUpTheLoudestDot() {
+        let rollup = VerticalTabsAgentBadges.rollupDotStatus
+        #expect(rollup([.idle, .working, .error, nil]) == .error)
+        #expect(rollup([.error, .awaiting]) == .awaiting)
+        #expect(rollup([.working, .unread]) == .working)
+        #expect(rollup([.unread, .idle, nil]) == nil)
+        #expect(rollup([]) == nil)
     }
 
     @Test func unreadOutranksIdleButNotWorking() throws {
@@ -591,6 +666,20 @@ struct VerticalTabsAgentTests {
         let fallback = now.addingTimeInterval(-7200)
         // The selected tab shows it too.
         #expect(Agent.ageText(summary: summary, fallback: fallback, now: now) == "3m")
+    }
+
+    @Test func errorShowsTheLastActivityNotATurnTimer() throws {
+        // A failed turn is over: no ticking elapsed time from `turnSinceMs`.
+        let summary = try #require(Agent.summary(of: [
+            session("k", .error, turn: ms(28), prompt: ms(900), reply: ms(300), errorDetail: "boom"),
+        ]))
+        #expect(summary.display == .error)
+        #expect(summary.turnSince == nil)
+        #expect(Agent.ageText(summary: summary, fallback: now.addingTimeInterval(-7200), now: now) == "5m")
+        // Beside a working split the error still leads, and its age stays idle-style.
+        let mixed = Agent.summary(of: [session("w", .working, turn: ms(28)), session("e", .error, reply: ms(300))])
+        #expect(mixed?.display == .error)
+        #expect(Agent.ageText(summary: mixed, fallback: nil, now: now) == "5m")
     }
 
     @Test func idleWithoutTimesAndPlainShellsUseGhosttysAge() {

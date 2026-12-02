@@ -232,7 +232,7 @@ enum VerticalTabs {
             let cutoff = now.addingTimeInterval(-interval)
             return open.compactMap { tab in
                 guard !tab.isSelected, tab.id != selectedID,
-                      tab.agent?.display != .working, tab.agent?.display != .awaiting,
+                      tab.agent?.hasActiveSplit != true, tab.agent?.display != .error,
                       let idleSince = tab.idleSince, idleSince <= cutoff else { return nil }
                 return tab.id
             }

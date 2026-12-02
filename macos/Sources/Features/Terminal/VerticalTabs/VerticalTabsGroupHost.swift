@@ -24,6 +24,10 @@ struct VerticalTabRow: Identifiable, Equatable {
     /// `agentd` status; nil for plain shells or without the daemon.
     var status: VerticalTabs.Agent.Display?
     var awaitingKind: String = ""
+    /// The failed turn's one-line summary while `status` is `.error`.
+    var errorDetail: String = ""
+    /// Any split is working or awaiting, even under an `.error` status.
+    var hasActiveSplit = false
     /// The unread/activity bar, independent of `status`.
     var edge: VerticalTabs.Agent.EdgeMark?
     var badge = VerticalTabs.Agent.Badge()
@@ -365,6 +369,8 @@ final class VerticalTabsGroupHost {
                     isPinned: pinned,
                     status: tab.agent?.display,
                     awaitingKind: tab.agent?.awaitingKind ?? "",
+                    errorDetail: tab.agent?.errorDetail ?? "",
+                    hasActiveSplit: tab.agent?.hasActiveSplit ?? false,
                     edge: tab.agentEdge,
                     badge: tab.agent?.badge ?? .init(),
                     details: tab.agent?.details ?? [],

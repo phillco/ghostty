@@ -1137,4 +1137,19 @@ struct VerticalTabsModelTests {
         #expect(sections.idleTabIDs(olderThan: 3_600, now: now, selectedID: id(9)) == [id(5), id(7), id(8)])
         #expect(sections.idleTabIDs(olderThan: 5_001, now: now, selectedID: id(9)).isEmpty)
     }
+
+    @Test func closeIdleTabsProtectsErroredTabs() {
+        let now = Date(timeIntervalSince1970: 100_000)
+        var tabs = (0..<5).map { tab($0) }
+        for index in tabs.indices { tabs[index].idleSince = now.addingTimeInterval(-5_000) }
+        tabs[1].agent = VerticalTabs.Agent.summary(of: [.init(key: "e", status: .error, errorDetail: "boom")])
+        // The error outranks its working sibling, which must still keep the tab.
+        tabs[2].agent = VerticalTabs.Agent.summary(of: [
+            .init(key: "w", status: .working), .init(key: "e2", status: .error),
+        ])
+        tabs[3].agent = VerticalTabs.Agent.summary(of: [.init(key: "i", status: .idle)])
+        #expect(tabs[2].agent?.display == .error)
+        let sections = VerticalTabs.sections(tabs: tabs, pins: [])
+        #expect(sections.idleTabIDs(olderThan: 3_600, now: now, selectedID: nil) == [id(0), id(3), id(4)])
+    }
 }
