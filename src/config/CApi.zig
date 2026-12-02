@@ -7,6 +7,7 @@ const String = @import("../main_c.zig").String;
 const Config = @import("Config.zig");
 const c_get = @import("c_get.zig");
 const edit = @import("edit.zig");
+const file_load = @import("file_load.zig");
 const Key = @import("key.zig").Key;
 
 const log = std.log.scoped(.config);
@@ -135,6 +136,20 @@ export fn ghostty_config_get_diagnostic(self: *Config, idx: u32) Diagnostic {
 export fn ghostty_config_open_path() String {
     const path = edit.openPath(global.alloc()) catch |err| {
         log.err("error opening config in editor err={}", .{err});
+        return .empty;
+    };
+
+    return .fromSlice(path);
+}
+
+/// The macOS Application Support config file `loadDefaultFiles` reads
+/// (`config.ghostty`, or the legacy `config` when only that exists), under
+/// this build's bundle ID. It doesn't create the file or fall back to the
+/// XDG path. Empty on other platforms.
+export fn ghostty_config_app_support_path() String {
+    if (comptime builtin.target.os.tag != .macos) return .empty;
+    const path = file_load.preferredAppSupportPath(global.alloc()) catch |err| {
+        log.err("error finding the app support config path err={}", .{err});
         return .empty;
     };
 
@@ -277,4 +292,17 @@ test "ghostty_config_trigger: default keybind" {
         try testing.expectEqual(.physical, trigger.tag);
         try testing.expectEqual(.unidentified, trigger.key.physical);
     }
+}
+
+test "ghostty_config_app_support_path" {
+    if (comptime builtin.target.os.tag != .macos) return error.SkipZigTest;
+    const testing = std.testing;
+    const build_config = @import("../build_config.zig");
+
+    const str = ghostty_config_app_support_path();
+    const path = (str.ptr orelse return error.TestUnexpectedResult)[0..str.len];
+    defer str.deinit();
+    try testing.expect(std.mem.indexOf(u8, path, build_config.bundle_id) != null);
+    const name = std.fs.path.basename(path);
+    try testing.expect(std.mem.eql(u8, name, "config.ghostty") or std.mem.eql(u8, name, "config"));
 }

@@ -3584,6 +3584,17 @@ keybind: Keybinds = .{},
 /// Changes apply on config reload.
 @"vertical-tabs-show-history": bool = true,
 
+/// macOS only. Group the vertical tabs sidebar's unpinned tabs under
+/// collapsible project headers. Pinned tabs stay at the top, and the
+/// manual order and tab groups come back when this is turned off.
+/// Changes apply on config reload.
+@"vertical-tabs-group-by-project": bool = false,
+
+/// macOS only. Draw a large project icon spanning both lines of two-line
+/// vertical tab rows. Narrow sidebars keep the normal rail.
+/// Changes apply on config reload.
+@"vertical-tabs-large-project-icons": bool = false,
+
 /// macOS only. Close Idle Tabs presets in the vertical tabs sidebar.
 /// Use comma-separated positive whole numbers with `m` (minutes),
 /// `h` (hours), or `d` (days), for example `30m,4h,2d`. Invalid
@@ -11695,6 +11706,11 @@ test "vertical tabs row slots and visibility" {
         "vertical-tabs-show-history",
     };
     inline for (toggles) |key| try testing.expect(@field(cfg, key));
+    const opt_ins = .{
+        "vertical-tabs-group-by-project",
+        "vertical-tabs-large-project-icons",
+    };
+    inline for (opt_ins) |key| try testing.expect(!@field(cfg, key));
 
     var it: TestIterator = .{ .data = &.{
         "--vertical-tabs-leading-top=status",
@@ -11706,6 +11722,8 @@ test "vertical tabs row slots and visibility" {
         "--vertical-tabs-show-idle-time=false",
         "--vertical-tabs-show-shortcuts=false",
         "--vertical-tabs-show-history=false",
+        "--vertical-tabs-group-by-project",
+        "--vertical-tabs-large-project-icons=true",
     } };
     try cfg.loadIter(testing.allocator, &it);
     try testing.expectEqual(VerticalTabsLeadingSlot.status, cfg.@"vertical-tabs-leading-top");
@@ -11713,6 +11731,7 @@ test "vertical tabs row slots and visibility" {
     try testing.expectEqual(VerticalTabsTrailingSlot.age, cfg.@"vertical-tabs-trailing-top");
     try testing.expectEqual(VerticalTabsTrailingSlot.shortcut, cfg.@"vertical-tabs-trailing-bottom");
     inline for (toggles) |key| try testing.expect(!@field(cfg, key));
+    inline for (opt_ins) |key| try testing.expect(@field(cfg, key));
 }
 
 test "vertical tabs close idle presets" {
