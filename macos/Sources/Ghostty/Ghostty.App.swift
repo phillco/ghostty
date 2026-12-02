@@ -27,8 +27,8 @@ extension Ghostty {
         /// configuration (i.e. font size) from the previously focused window. This would override this.
         @Published private(set) var config: Config
 
-        /// Preferred config file than the default ones
-        private var configPath: String?
+        /// Preferred config file than the default ones (`GHOSTTY_CONFIG_PATH`).
+        private(set) var configPath: String?
         /// The ghostty app instance. We only have one of these for the entire app, although I guess
         /// in theory you can have multiple... I don't know why you would...
         @Published var app: ghostty_app_t? {
@@ -2081,6 +2081,8 @@ extension Ghostty {
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 guard let pwd = String(cString: v.pwd!, encoding: .utf8) else { return }
                 surfaceView.pwd = pwd
+                // Rows, project groups and icons follow now, not on the next tick.
+                VerticalTabsManager.shared.pwdDidChange(surfaceView)
 
             default:
                 assertionFailure()

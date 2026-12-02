@@ -1751,6 +1751,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         guard tabbedWindows.count > 0 else { return }
         guard let selectedIndex = tabbedWindows.firstIndex(where: { $0 == selectedWindow }) else { return }
 
+        // Vertical tabs grouped by project move a tab within its project.
+        if VerticalTabsManager.shared.moveTab(selectedWindow, by: action.amount) { return }
+
         // Determine the final index we want to insert our tab
         let finalIndex: Int
         if action.amount < 0 {

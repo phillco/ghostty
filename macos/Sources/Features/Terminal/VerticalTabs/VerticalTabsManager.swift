@@ -174,8 +174,16 @@ final class VerticalTabsManager: NSObject {
 
     private func applyConfig(_ config: Ghostty.Config) {
         let previousWidth = settings.width
+        let previous = settings.config
         settings.applyConfig(.init(config))
-        if isEnabled, settings.width != previousWidth { applyWidth() }
+        guard isEnabled else { return }
+        if settings.width != previousWidth {
+            applyWidth()
+        } else if previous.groupByProject != settings.config.groupByProject
+                    || previous.largeProjectIcons != settings.config.largeProjectIcons {
+            // Rows, sections and the native order all follow these.
+            refreshAll()
+        }
     }
 
     /// Posted (distributed) by tools that write our `VerticalTabs*` defaults.
@@ -276,6 +284,13 @@ final class VerticalTabsManager: NSObject {
         return true
     }
 
+    /// `move_tab` under Group by Project: the tab steps within its project.
+    /// Returns false when the native move applies.
+    func moveTab(_ window: NSWindow, by amount: Int) -> Bool {
+        guard isEnabled, let tabGroup = window.tabGroup else { return false }
+        return host(for: tabGroup).moveTab(ObjectIdentifier(window), by: amount)
+    }
+
     /// Shows a tab picked outright from elsewhere (AppleScript `select tab`):
     /// a collapsed group holding it expands, even if it was already selected.
     func reveal(_ window: NSWindow) {
@@ -289,6 +304,18 @@ final class VerticalTabsManager: NSObject {
     /// reply acks without the dwell, even if a walk landed on it before.
     func markExplicitSelection(_ window: TerminalWindow) {
         tracker(for: window).enteredDirectionally = false
+    }
+
+    /// A split's working directory changed (OSC 7): its row's folder, icon
+    /// and project group follow now, not on the age timer.
+    func pwdDidChange(_ surface: Ghostty.SurfaceView) {
+        guard isEnabled else { return }
+        if let group = surface.window?.tabGroup, let host = hosts[ObjectIdentifier(group)] {
+            host.scheduleRefresh()
+        } else {
+            // A split hidden by zoom has no window: any sidebar may show it.
+            hosts.values.forEach { $0.scheduleRefresh() }
+        }
     }
 
     // MARK: Windows
@@ -408,8 +435,11 @@ final class VerticalTabsManager: NSObject {
         history.pruneClosedTabs()
         // Titles and groups as the sidebars show them, across every window.
         var shown: [ObjectIdentifier: VerticalTabs.Tab] = [:]
+        // Group by Project draws only Pinned's groups, so only they tint entries.
+        var ungroupedOpen = Set<ObjectIdentifier>()
         for host in hosts.values {
             for tab in host.tabs { shown[tab.id] = tab }
+            if settings.config.groupByProject { ungroupedOpen.formUnion(host.sections.open.map(\.id)) }
         }
         let colors = Dictionary(settings.groups.map { ($0.id, $0.color) }, uniquingKeysWith: { a, _ in a })
         let windows: [TerminalWindow?] = history.tabs.map {
@@ -424,7 +454,7 @@ final class VerticalTabsManager: NSObject {
                 return VerticalTabs.HistoryEntry(
                     id: id,
                     title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
-                    groupColor: tab?.groupID.flatMap { colors[$0] },
+                    groupColor: ungroupedOpen.contains(id) ? nil : tab?.groupID.flatMap { colors[$0] },
                     inOtherWindow: window.tabGroup !== host.tabGroup)
             }
             let state = VerticalTabs.HistoryState(
@@ -772,6 +802,11 @@ final class WindowTracker {
     var claimedGroupID: UUID?
     /// The agent platform seen last, kept across ambiguous spinner frames.
     var lastPlatform: VerticalTabs.Platform?
+    /// The last working directory a refresh saw (or the one a project's `+`
+    /// opened the tab in), for while no split reports one (a new shell
+    /// before OSC 7, ssh): the row keeps its project instead of flickering
+    /// into Other.
+    var lastPwd: String?
     /// Watches split focus for acknowledging agent replies.
     var focusObservation: NSKeyValueObservation?
 

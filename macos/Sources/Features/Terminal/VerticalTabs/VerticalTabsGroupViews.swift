@@ -440,6 +440,7 @@ struct VerticalTabsGroupCard: View {
     private func dragGroup() -> NSItemProvider {
         store.draggingGroupID = info.id
         store.draggingID = nil
+        store.draggingProjectID = nil
         store.beginDrag()
         return NSItemProvider(object: store.newDragPayload() as NSString)
     }

@@ -1,0 +1,199 @@
+import AppKit
+import SwiftUI
+
+/// A Group by Project section: a divider header, then its rows unless collapsed.
+struct VerticalTabsProjectSection: View {
+    let info: VerticalTabProjectInfo
+    @ObservedObject var store: VerticalTabsStore
+    let metrics: VerticalTabsMetrics
+    let secondarySize: CGFloat
+    /// Builds a member row.
+    let row: (VerticalTabRow) -> AnyView
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VerticalTabsProjectHeader(info: info, store: store, metrics: metrics, secondarySize: secondarySize)
+            if !info.isCollapsed {
+                ForEach(info.rows) { member in row(member) }
+            }
+        }
+        .overlay(alignment: .top) { edgeLine(after: false) }
+        .overlay(alignment: .bottom) { edgeLine(after: true) }
+    }
+
+    /// Where a dragged project header would land.
+    @ViewBuilder
+    private func edgeLine(after: Bool) -> some View {
+        if store.drop?.mark == .projectEdge(info.id, after: after) {
+            Capsule()
+                .fill(Color.accentColor)
+                .frame(height: 2)
+                .offset(y: after ? 1 : -1)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// A project's divider: chevron, icon, name and count over a hairline rule,
+/// with a `+` on hover. Clicking it collapses or expands the project;
+/// dragging it reorders projects.
+struct VerticalTabsProjectHeader: View {
+    let info: VerticalTabProjectInfo
+    @ObservedObject var store: VerticalTabsStore
+    let metrics: VerticalTabsMetrics
+    let secondarySize: CGFloat
+
+    @State private var hovering = false
+
+    static let iconSize: CGFloat = 15
+
+    /// Other has no folder to open a tab in.
+    private var canAddTab: Bool { !info.id.isEmpty }
+    private var isDropTarget: Bool { store.drop?.mark == .project(info.id) }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            label
+                .contentShape(Rectangle())
+                // Not a Button: a button's press would swallow the drag.
+                .onTapGesture { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
+                .onDrag {
+                    store.draggingProjectID = info.id
+                    store.draggingID = nil
+                    store.draggingGroupID = nil
+                    store.beginDrag()
+                    return NSItemProvider(object: store.newDragPayload() as NSString)
+                }
+                .help(info.path.map { "\(info.label) — \($0)" } ?? info.label)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Project \(info.label), \(info.rows.count) tabs, \(info.isCollapsed ? "collapsed" : "expanded")")
+                .accessibilityAction { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
+            if canAddTab {
+                // Always laid out, so the count doesn't shift when it shows.
+                VerticalTabsProjectNewTabButton(size: max(9, secondarySize - 1), help: newTabHelp) {
+                    store.host?.newTab(inProject: info.id, repeatClicks: true)
+                }
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+                .accessibilityHidden(!hovering)
+            }
+        }
+        .padding(.leading, max(2, metrics.rowPadding - 3))
+        .padding(.trailing, max(2, metrics.rowPadding - 4))
+        .padding(.top, max(4, (metrics.fontSize * 0.6).rounded()))
+        .padding(.bottom, 3)
+        .background {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color.accentColor.opacity(isDropTarget ? 0.16 : 0))
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 0.5).allowsHitTesting(false)
+        }
+        .padding(.bottom, max(2, metrics.rowGap))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if canAddTab {
+                Button("New Tab in Project") { store.host?.newTab(inProject: info.id) }
+                Divider()
+            }
+            Button(info.isCollapsed ? "Expand Project" : "Collapse Project") {
+                store.host?.setProjectCollapsed(info.id, !info.isCollapsed)
+            }
+        }
+        .modifier(VerticalTabsDropTarget(target: .project(info.id), store: store))
+    }
+
+    private var label: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: max(8, secondarySize - 3), weight: .bold))
+                .rotationEffect(.degrees(info.isCollapsed ? 0 : 90))
+                .foregroundStyle(.secondary)
+                .frame(width: 10)
+            icon
+            Text(info.label)
+                .font(.system(size: secondarySize + 0.5, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text("\(info.rows.count)")
+                .font(.system(size: max(9, secondarySize - 1), weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 4)
+            if info.isCollapsed { rollup }
+        }
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if let icon = info.icon {
+            VerticalTabsProjectIconView(icon: icon, size: Self.iconSize)
+                .frame(width: Self.iconSize, height: Self.iconSize)
+        } else if info.id.isEmpty {
+            Image(systemName: "questionmark.folder")
+                .font(.system(size: secondarySize))
+                .foregroundStyle(.tertiary)
+                .frame(width: Self.iconSize, height: Self.iconSize)
+        } else {
+            Image(systemName: "folder.fill")
+                .font(.system(size: secondarySize))
+                .foregroundStyle(Color(hue: VerticalTabs.hue(for: info.label), saturation: 0.45, brightness: 0.85))
+                .frame(width: Self.iconSize, height: Self.iconSize)
+        }
+    }
+
+    /// The loudest state among the hidden tabs: awaiting, then error, then
+    /// working, then an unread reply, then a bell.
+    @ViewBuilder
+    private var rollup: some View {
+        let rows = info.rows
+        if let status = VerticalTabsAgentBadges.rollupDotStatus(rows.map(\.status)) {
+            VerticalTabsAgentBadges.StatusDot(status: status, metrics: metrics)
+        } else if rows.contains(where: { $0.edge == .unread || $0.status == .unread }) {
+            Circle().fill(Color(nsColor: .systemBlue)).frame(width: 6, height: 6)
+                .accessibilityLabel("Unread")
+        } else if rows.contains(where: \.bell) {
+            Image(systemName: "bell.fill")
+                .font(.system(size: secondarySize - 1))
+                .foregroundStyle(.orange)
+        }
+    }
+
+    /// Names the folder the new tab opens in. Only looked up on hover: it
+    /// reads the file system.
+    private var newTabHelp: String {
+        guard hovering, let directory = store.host?.newTabDirectory(inProject: info.id),
+              let path = VerticalTabs.abbreviatedPath(directory) else { return "New Tab in \(info.label)" }
+        return "New Tab in \(info.label) (\(path))"
+    }
+}
+
+/// A project header's `+`.
+private struct VerticalTabsProjectNewTabButton: View {
+    let size: CGFloat
+    let help: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.system(size: size, weight: .bold))
+                .foregroundStyle(hovered ? Color.primary : Color.secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.12 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}

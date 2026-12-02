@@ -31,7 +31,8 @@ struct VerticalTabsSidebar: View {
     private var header: some View {
         HStack(spacing: 6) {
             Spacer(minLength: 0)
-            if store.isDragging, store.pinned.isEmpty {
+            // Only a tab or group can pin; a project header can't.
+            if store.isDragging, store.pinned.isEmpty, store.draggingProjectID == nil {
                 pinDropChip
             }
 
@@ -41,7 +42,7 @@ struct VerticalTabsSidebar: View {
             .buttonStyle(.borderless)
             .help("New Tab")
 
-            VerticalTabsSidebarActions(store: store, presets: settings.config.closeIdlePresets)
+            VerticalTabsSidebarActions(store: store, settings: settings)
                 .frame(width: 20, height: 20)
         }
         .padding(.horizontal, 8)
@@ -75,7 +76,17 @@ struct VerticalTabsSidebar: View {
                     dropHeader(pinned: false) { Text("Tabs") }
                 }
 
-                section(store.open)
+                if store.groupsByProject {
+                    ForEach(store.projects) { project in
+                        VerticalTabsProjectSection(
+                            info: project, store: store, metrics: metrics, secondarySize: settings.secondaryFontSize
+                        ) { row in
+                            AnyView(draggableRow(row, first: false, last: false))
+                        }
+                    }
+                } else {
+                    section(store.open)
+                }
             }
             .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
             .padding(.bottom, 6)
@@ -146,7 +157,9 @@ struct VerticalTabsSidebar: View {
             showJobs: settings.config.showJobs,
             activityIndicator: settings.config.activityIndicator,
             unreadStyle: settings.config.unreadStyle,
-            readTitleOpacity: settings.config.readTitleOpacity)
+            readTitleOpacity: settings.config.readTitleOpacity,
+            largeProjectIcons: settings.config.largeProjectIcons
+                && settings.width >= VerticalTabsMetrics.largeProjectIconMinWidth)
     }
 
     /// A draggable section: loose rows and group cards, in order.
@@ -173,6 +186,7 @@ struct VerticalTabsSidebar: View {
             .onDrag {
                 store.draggingID = row.id
                 store.draggingGroupID = nil
+                store.draggingProjectID = nil
                 store.beginDrag()
                 return NSItemProvider(object: store.newDragPayload() as NSString)
             }
@@ -205,6 +219,16 @@ struct VerticalTabsSidebar: View {
 
     @ViewBuilder
     private func groupItems(for row: VerticalTabRow) -> some View {
+        // Group by Project draws Open's tabs by project, not by group.
+        if store.groupsByProject, !row.isPinned {
+            EmptyView()
+        } else {
+            manualGroupItems(for: row)
+        }
+    }
+
+    @ViewBuilder
+    private func manualGroupItems(for row: VerticalTabRow) -> some View {
         if row.groupID == nil {
             Button("New Group") { store.host?.newGroup(with: row.id) }
         }
@@ -271,10 +295,12 @@ struct VerticalTabsSidebar: View {
     }
 }
 
-/// Build the native menu at click time so idle counts stay current between sidebar refreshes.
+/// The sidebar's `⋯` menu, built at click time from the effective config
+/// (and current idle counts). View options write Ghostty's config file; see
+/// `VerticalTabsConfigWriter`.
 private struct VerticalTabsSidebarActions: NSViewRepresentable {
     let store: VerticalTabsStore
-    let presets: [VerticalTabsSettings.IdlePreset]
+    let settings: VerticalTabsSettings
 
     func makeNSView(context: Context) -> MenuButton {
         let button = MenuButton(frame: .zero)
@@ -290,7 +316,7 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
 
     func updateNSView(_ button: MenuButton, context: Context) {
         button.store = store
-        button.presets = presets
+        button.settings = settings
     }
 
     final class MenuButton: NSButton {
@@ -299,19 +325,46 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
             let ids: Set<ObjectIdentifier>
         }
 
+        /// One config line a menu item writes, and how to tell it took.
+        private struct Change {
+            let key: String
+            let value: String
+            let took: (VerticalTabsSettings.ConfigValues) -> Bool
+        }
+
         weak var store: VerticalTabsStore?
-        var presets: [VerticalTabsSettings.IdlePreset] = []
+        weak var settings: VerticalTabsSettings?
+
+        /// Text sizes offered; `Default` writes 0.
+        static let textSizes: [CGFloat] = [12, 13, 14, 15, 16, 18]
 
         @objc func showActions() {
+            guard let settings else { return }
+            let config = settings.config
             let menu = NSMenu()
             menu.autoenablesItems = false
+
+            addToggle("Group by Project", to: menu, key: "vertical-tabs-group-by-project",
+                      on: config.groupByProject, \.groupByProject)
+            let large = addToggle("Large Project Icons", to: menu, key: "vertical-tabs-large-project-icons",
+                                  on: config.largeProjectIcons, \.largeProjectIcons)
+            if config.rowStyle == .compact {
+                large.isEnabled = false
+                large.toolTip = "Two-line rows only"
+                if #available(macOS 14.4, *) { large.subtitle = "Two-line rows only" }
+            }
+            menu.addItem(.separator())
+
+            let view = menu.addItem(withTitle: "View Options", action: nil, keyEquivalent: "")
+            view.submenu = viewOptions(config, settings: settings)
+            menu.addItem(.separator())
+
             let close = menu.addItem(withTitle: "Close Idle Tabs", action: nil, keyEquivalent: "")
             let idleMenu = NSMenu()
             idleMenu.autoenablesItems = false
             close.submenu = idleMenu
-
             let now = Date()
-            for preset in presets {
+            for preset in config.closeIdlePresets {
                 let ids = store?.host?.idleTabIDs(olderThan: preset.interval, now: now) ?? []
                 let item = idleMenu.addItem(
                     withTitle: "\(preset.label) (\(ids.count))",
@@ -320,7 +373,99 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
                 item.representedObject = IdleSelection(interval: preset.interval, ids: Set(ids))
                 item.isEnabled = !ids.isEmpty
             }
+
+            let open = menu.addItem(withTitle: "Open Config…", action: #selector(openConfig), keyEquivalent: "")
+            open.target = self
+
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.maxY : bounds.minY), in: self)
+        }
+
+        private func viewOptions(_ config: VerticalTabsSettings.ConfigValues, settings: VerticalTabsSettings) -> NSMenu {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            header("Row Style", in: menu)
+            for style in VerticalTabsSettings.RowStyle.allCases {
+                addChoice(style == .twoLine ? "Two-Line" : "Compact", to: menu,
+                          change: .init(key: "vertical-tabs-row-style", value: style.rawValue) { $0.rowStyle == style },
+                          on: config.rowStyle == style)
+            }
+
+            menu.addItem(.separator())
+            header("Text Size", in: menu)
+            addChoice("Default", to: menu,
+                      change: .init(key: "vertical-tabs-font-size", value: "0") { $0.fontSize == nil },
+                      on: config.fontSize == nil)
+            var sizes = Self.textSizes
+            if let custom = config.fontSize, !sizes.contains(custom) { sizes = (sizes + [custom]).sorted() }
+            for size in sizes {
+                let points = Self.points(size)
+                addChoice("\(points) pt", to: menu,
+                          change: .init(key: "vertical-tabs-font-size", value: points) { $0.fontSize == size },
+                          on: config.fontSize == size)
+            }
+
+            menu.addItem(.separator())
+            addToggle("Project Labels", to: menu, key: "vertical-tabs-show-folders", on: config.showFolders, \.showFolders)
+            addToggle("Idle Time", to: menu, key: "vertical-tabs-show-idle-time", on: config.showIdleTime, \.showIdleTime)
+            addToggle("Shortcuts", to: menu, key: "vertical-tabs-show-shortcuts", on: config.showShortcuts, \.showShortcuts)
+            addToggle("Jobs", to: menu, key: "vertical-tabs-show-jobs", on: config.showJobs, \.showJobs)
+            let history = addToggle(
+                "History Drawer", to: menu, key: "vertical-tabs-show-history", on: config.showHistory, \.showHistory)
+            if config.historyLimit == 0 {
+                history.isEnabled = false
+                history.toolTip = "vertical-tabs-history-limit is 0"
+            }
+            return menu
+        }
+
+        /// `13`, or `13.5` for a fractional size.
+        static func points(_ size: CGFloat) -> String {
+            size.rounded() == size ? String(Int(size)) : String(format: "%g", Double(size))
+        }
+
+        private func header(_ title: String, in menu: NSMenu) {
+            if #available(macOS 14, *) {
+                menu.addItem(.sectionHeader(title: title))
+            } else {
+                let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+                item.isEnabled = false
+            }
+        }
+
+        @discardableResult
+        private func addToggle(
+            _ title: String, to menu: NSMenu, key: String, on: Bool,
+            _ path: KeyPath<VerticalTabsSettings.ConfigValues, Bool>
+        ) -> NSMenuItem {
+            let value = !on
+            return addChoice(title, to: menu, change: .init(key: key, value: value ? "true" : "false") {
+                $0[keyPath: path] == value
+            }, on: on)
+        }
+
+        @discardableResult
+        private func addChoice(_ title: String, to menu: NSMenu, change: Change, on: Bool) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: #selector(applyChange(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            item.representedObject = change
+            return item
+        }
+
+        @objc private func applyChange(_ item: NSMenuItem) {
+            guard let change = item.representedObject as? Change else { return }
+            // After menu tracking ends: the reload redraws every sidebar.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    VerticalTabsConfigWriter.apply(change.key, change.value, took: change.took)
+                }
+            }
+        }
+
+        @objc private func openConfig() {
+            DispatchQueue.main.async {
+                (NSApp.delegate as? AppDelegate)?.ghostty.openConfig()
+            }
         }
 
         @objc private func closeIdleTabs(_ item: NSMenuItem) {
@@ -371,6 +516,10 @@ struct VerticalTabsMetrics: Equatable {
     /// `2/3`, `⚙2`, `⌘1`.
     var chipSize: CGFloat { max(9, secondarySize - 1) }
     var projectIconSize: CGFloat { min(railWidth, (secondarySize + 2).rounded()) }
+    /// A large project icon spans both lines without making the row taller.
+    var largeProjectIconSize: CGFloat { min(30, (fontSize + secondarySize).rounded()) }
+    /// Narrower sidebars keep the rail, so titles stay readable.
+    static let largeProjectIconMinWidth: CGFloat = 185
     /// Below this the title gives up the top trailing slot (about seven characters).
     var titleFloor: CGFloat { (fontSize * 7).rounded() }
     /// Line 2's note keeps this much before the folder and progress make room.
@@ -411,8 +560,9 @@ struct VerticalTabsLeadingLayout {
     let top: Mark
     let bottom: Mark
     let showsInlineStatus: Bool
+    /// A project icon (rail or avatar) names the project, so the folder goes quiet.
+    let showsProject: Bool
 
-    var showsProject: Bool { top == .project || bottom == .project }
     var showsBell: Bool { top == .bell || bottom == .bell }
 
     static func showsCompactGlyph(
@@ -421,10 +571,20 @@ struct VerticalTabsLeadingLayout {
         top == .platform || bottom == .platform || top == .status || bottom == .status
     }
 
+    /// - Parameter largeProjectIcon: a two-line avatar takes the rail's
+    ///   place; status and bell move inline so they never vanish.
     init(
         top: VerticalTabsSettings.LeadingSlot, bottom: VerticalTabsSettings.LeadingSlot,
-        hasProject: Bool, hasStatus: Bool, hasBell: Bool
+        hasProject: Bool, hasStatus: Bool, hasBell: Bool, largeProjectIcon: Bool = false
     ) {
+        if largeProjectIcon {
+            showsRail = false
+            self.top = .none
+            self.bottom = .none
+            showsInlineStatus = hasStatus
+            showsProject = hasProject
+            return
+        }
         showsRail = top != .none || bottom != .none
         let status: Mark = hasStatus ? .status : (hasBell ? .bell : .none)
 
@@ -445,6 +605,7 @@ struct VerticalTabsLeadingLayout {
         self.top = topMark
         self.bottom = bottomMark
         showsInlineStatus = hasStatus && topMark != .status && bottomMark != .status
+        showsProject = topMark == .project || bottomMark == .project
     }
 }
 
@@ -469,6 +630,8 @@ private struct VerticalTabRowStyle: Equatable {
     let activityIndicator: Bool
     let unreadStyle: VerticalTabsSettings.UnreadStyle
     let readTitleOpacity: Double
+    /// `vertical-tabs-large-project-icons`, and the sidebar is wide enough.
+    let largeProjectIcons: Bool
 }
 
 private struct VerticalTabRowView: View {
@@ -483,7 +646,13 @@ private struct VerticalTabRowView: View {
     @State private var renameText = ""
     @FocusState private var renameFocused: Bool
 
-    private var folder: String? { style.showFolders ? row.folder : nil }
+    /// Under a project header named the same, the folder would repeat it.
+    private var folder: String? { style.showFolders && row.folder != row.projectLabel ? row.folder : nil }
+    /// A two-line avatar instead of the rail; never under a project header.
+    private var usesLargeProjectIcon: Bool {
+        style.largeProjectIcons && style.rowStyle == .twoLine && !row.inProjectGroup
+            && (style.leadingTop == .project || style.leadingBottom == .project)
+    }
     private var age: String? { style.showIdleTime ? row.age : nil }
     private var shortcutNumber: Int? { style.showShortcuts ? row.shortcut : nil }
     private var showsCompactGlyph: Bool {
@@ -492,7 +661,8 @@ private struct VerticalTabRowView: View {
     }
     private var leadingLayout: VerticalTabsLeadingLayout {
         .init(top: style.leadingTop, bottom: style.leadingBottom,
-              hasProject: row.projectIcon != nil, hasStatus: row.status != nil, hasBell: row.bell)
+              hasProject: row.projectIcon != nil, hasStatus: row.status != nil, hasBell: row.bell,
+              largeProjectIcon: usesLargeProjectIcon)
     }
     private var trailingTop: VerticalTabsSettings.TrailingSlot {
         style.trailingTop.visible(hasShortcut: shortcutNumber != nil, hasAge: age != nil)
@@ -667,11 +837,18 @@ private struct VerticalTabRowView: View {
 
     // MARK: Two-line
 
-    /// Both lines share a rail so the title and line 2's text align.
+    /// Both lines share a rail (or a large avatar) so the title and line 2's text align.
     private var twoLine: some View {
-        VStack(alignment: .leading, spacing: style.metrics.lineSpacing) {
-            lineOne
-            lineTwo
+        HStack(alignment: .center, spacing: style.metrics.railSpacing) {
+            if usesLargeProjectIcon {
+                VerticalTabsLargeProjectIcon(
+                    row: row, size: style.metrics.largeProjectIconSize,
+                    showsPlatform: style.leadingTop == .platform || style.leadingBottom == .platform)
+            }
+            VStack(alignment: .leading, spacing: style.metrics.lineSpacing) {
+                lineOne
+                lineTwo
+            }
         }
         .padding(.vertical, style.metrics.twoLineVerticalPadding)
     }
@@ -1107,6 +1284,97 @@ private struct VerticalTabRowView: View {
     }
 }
 
+/// A two-line row's leading avatar: the project icon, else a tinted
+/// monogram of the folder, else a terminal box; the platform rides its
+/// corner.
+struct VerticalTabsLargeProjectIcon: View {
+    let row: VerticalTabRow
+    let size: CGFloat
+    /// `vertical-tabs-leading-*` asks for the platform.
+    let showsPlatform: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// One or two letters: word initials (`Clarc-observer` → `CO`,
+    /// `PopLab` → `PL`), else the first letter; `~` stays.
+    static func monogram(_ folder: String) -> String {
+        if folder == "~" || folder == "/" { return folder }
+        var initials: [Character] = []
+        var previous: Character?
+        for char in folder {
+            defer { previous = char }
+            guard char.isLetter || char.isNumber else { continue }
+            let startsWord = previous == nil || !(previous!.isLetter || previous!.isNumber)
+                || (previous!.isLowercase && char.isUppercase)
+            if startsWord { initials.append(char) }
+            if initials.count == 2 { break }
+        }
+        return String(initials).uppercased()
+    }
+
+    private var isTerminalBox: Bool { row.projectIcon == nil && row.folder == nil }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            avatar.frame(width: size, height: size)
+            // A `>_` box already says terminal.
+            if showsPlatform, !(isTerminalBox && row.platform == .terminal) {
+                platformBadge.offset(x: 3, y: 3)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        let shape = RoundedRectangle(cornerRadius: (size * 0.24).rounded(), style: .continuous)
+        if let icon = row.projectIcon {
+            VerticalTabsProjectIconView(icon: icon, size: size)
+        } else if let folder = row.folder {
+            let hue = VerticalTabs.hue(for: folder)
+            shape.fill(Color(hue: hue, saturation: 0.5, brightness: colorScheme == .dark ? 0.55 : 0.7))
+                .overlay(
+                    Text(Self.monogram(folder))
+                        .font(.system(size: (size * 0.42).rounded(), weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6))
+        } else {
+            shape.fill(Color.primary.opacity(0.08))
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                .overlay(
+                    Text(">_")
+                        .font(.system(size: (size * 0.36).rounded(), weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.secondary))
+        }
+    }
+
+    private var badgeSize: CGFloat { max(11, (size * 0.42).rounded()) }
+
+    private var platformBadge: some View {
+        Group {
+            switch row.platform {
+            case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
+            case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
+            case .codex:
+                Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.85))
+            case .terminal:
+                Text(">_")
+                    .font(.system(size: badgeSize * 0.42, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color.secondary)
+            }
+        }
+        .font(.system(size: badgeSize * 0.62, weight: .semibold))
+        .lineLimit(1)
+        .fixedSize()
+        .frame(width: badgeSize, height: badgeSize)
+        // A ring of the sidebar's own surface separates it from the avatar.
+        .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+    }
+}
+
 /// A short folder name on a subtle, deterministic tint.
 private struct FolderPill: View {
     let folder: String
@@ -1220,6 +1488,8 @@ struct VerticalTabsDrop: DropDelegate {
         case edge(UUID, after: Bool)
         /// A section header.
         case section(pinned: Bool)
+        /// A Group by Project header.
+        case project(String)
     }
 
     let target: Target
@@ -1231,7 +1501,41 @@ struct VerticalTabsDrop: DropDelegate {
     func resolve(y: CGFloat) -> Resolved? {
         if let id = store.draggingID { return tabDrop(id, y: y) }
         if let group = store.draggingGroupID { return groupDrop(group, y: y) }
+        if let project = store.draggingProjectID { return projectDrop(project, y: y) }
         return nil
+    }
+
+    private func isPinnedRow(_ id: ObjectIdentifier) -> Bool { store.pinned.contains { $0.id == id } }
+
+    /// Group by Project: a tab lands next to an Open row of its own project
+    /// (or comes in from Pinned); never into another project.
+    private func projectTabDrop(_ id: ObjectIdentifier, onto row: ObjectIdentifier, project: String, y: CGFloat)
+        -> Resolved? {
+        guard isPinnedRow(id) || store.projectOf[id] == project else { return nil }
+        let after = fraction(y) >= 0.5
+        return (.reorder(id, onto: row, after: after), .init(mark: .line(row, after: after)))
+    }
+
+    /// A dragged project header: before or after another project, by its
+    /// header or rows. Pinned and the section headers don't take it.
+    private func projectDrop(_ dragged: String, y: CGFloat) -> Resolved? {
+        let lowerHalf = fraction(y) > 0.5
+        switch target {
+        case let .row(row, _, _, _):
+            guard let project = store.projectOf[row], project != dragged,
+                  let info = store.projects.first(where: { $0.id == project }) else { return nil }
+            // A project's first row's top half still means "before it".
+            let after = !(info.rows.first?.id == row && !lowerHalf)
+            return (.project(dragged, onto: project, after: after), .init(mark: .projectEdge(project, after: after)))
+        case .project(let project):
+            guard project != dragged else { return nil }
+            let info = store.projects.first { $0.id == project }
+            // An expanded project's header only goes before it: after is below its rows.
+            let after = lowerHalf && (info?.isCollapsed ?? true)
+            return (.project(dragged, onto: project, after: after), .init(mark: .projectEdge(project, after: after)))
+        default:
+            return nil
+        }
     }
 
     private var fraction: (CGFloat) -> CGFloat {
@@ -1242,6 +1546,9 @@ struct VerticalTabsDrop: DropDelegate {
         switch target {
         case let .row(row, group, first, last):
             guard row != id else { return nil }
+            if store.groupsByProject, let project = store.projectOf[row] {
+                return projectTabDrop(id, onto: row, project: project, y: y)
+            }
             let zone = VerticalTabs.dropZone(
                 y: y, height: height, grouped: group != nil, firstInGroup: first, lastInGroup: last)
             let mark: VerticalTabsStore.DropIndicator.Mark
@@ -1289,7 +1596,15 @@ struct VerticalTabsDrop: DropDelegate {
                     .init(mark: .groupEdge(group, after: after)))
 
         case .section(let pinned):
+            // Under Group by Project, an Open tab is already where Open puts it.
+            if store.groupsByProject, !pinned, !isPinnedRow(id) { return nil }
             return (.tabToSection(id, pinned: pinned), .init(mark: .section(pinned: pinned)))
+
+        case .project(let project):
+            // To the top of its own project; a pinned tab unpins into its own.
+            guard let first = store.projects.first(where: { $0.id == project })?.rows.first?.id,
+                  first != id, isPinnedRow(id) || store.projectOf[id] == project else { return nil }
+            return (.reorder(id, onto: first, after: false), .init(mark: .project(project)))
         }
     }
 
@@ -1316,11 +1631,14 @@ struct VerticalTabsDrop: DropDelegate {
 
         case .section(let pinned):
             return (.groupToSection(dragged, pinned: pinned), .init(mark: .section(pinned: pinned)))
+
+        case .project:
+            return nil
         }
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        store.draggingID != nil || store.draggingGroupID != nil
+        store.draggingID != nil || store.draggingGroupID != nil || store.draggingProjectID != nil
     }
 
     func dropEntered(info: DropInfo) { show(info) }
@@ -1351,6 +1669,7 @@ struct VerticalTabsDrop: DropDelegate {
         store.dropOwner = nil
         store.draggingID = nil
         store.draggingGroupID = nil
+        store.draggingProjectID = nil
         store.dragPayload = nil
         guard let resolved, let expected,
               let provider = info.itemProviders(for: [.text]).first else { return false }

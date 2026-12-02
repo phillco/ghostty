@@ -110,6 +110,10 @@ final class VerticalTabsSettings: ObservableObject {
         var showIdleTime = true
         var showShortcuts = true
         var showHistory = true
+        /// Unpinned tabs sit under collapsible project headers.
+        var groupByProject = false
+        /// Two-line rows draw a project icon spanning both lines.
+        var largeProjectIcons = false
         var closeIdlePresets = IdlePreset.defaults
         var historyFontSize: CGFloat?
         var historyMaxHeight: CGFloat = 0.35
@@ -143,6 +147,9 @@ final class VerticalTabsSettings: ObservableObject {
         static let pinsSeen = "VerticalTabsPinsSeen"
         /// JSON `[VerticalTabs.Group]`.
         static let groups = "VerticalTabsGroups"
+        /// Group by Project's header order: `ProjectIdentity.id`s.
+        static let projectOrder = "VerticalTabsProjectOrder"
+        static let collapsedProjects = "VerticalTabsCollapsedProjects"
     }
 
     private let defaults: UserDefaults
@@ -255,6 +262,23 @@ final class VerticalTabsSettings: ObservableObject {
         }
     }
 
+    /// Group by Project's header order, shared by every window. Projects
+    /// never dragged follow in tab order.
+    @Published var projectOrder: [String] {
+        didSet {
+            guard !isLoading, projectOrder != oldValue else { return }
+            defaults.set(projectOrder, forKey: Key.projectOrder)
+        }
+    }
+
+    /// Projects whose header is collapsed, in every window.
+    @Published var collapsedProjects: Set<String> {
+        didSet {
+            guard !isLoading, collapsedProjects != oldValue else { return }
+            defaults.set(collapsedProjects.sorted(), forKey: Key.collapsedProjects)
+        }
+    }
+
     private static func store(_ groups: [VerticalTabs.Group], in defaults: UserDefaults) {
         if groups.isEmpty {
             defaults.removeObject(forKey: Key.groups)
@@ -274,6 +298,8 @@ final class VerticalTabsSettings: ObservableObject {
         pins = stored.pins
         pinsSeen = stored.pinsSeen
         groups = stored.groups
+        projectOrder = stored.projectOrder
+        collapsedProjects = stored.collapsedProjects
         stored.pruneExpiredPins(in: defaults)
         defaults.removeObject(forKey: Key.density)
     }
@@ -292,6 +318,8 @@ final class VerticalTabsSettings: ObservableObject {
         if historyHeight != height { historyHeight = height }
         if pins != stored.pins { pins = stored.pins }
         if groups != stored.groups { groups = stored.groups }
+        if projectOrder != stored.projectOrder { projectOrder = stored.projectOrder }
+        if collapsedProjects != stored.collapsedProjects { collapsedProjects = stored.collapsedProjects }
         pinsSeen = stored.pinsSeen
         stored.pruneExpiredPins(in: defaults)
     }
@@ -304,6 +332,8 @@ final class VerticalTabsSettings: ObservableObject {
         let pins: VerticalTabs.Pins
         let pinsSeen: [String: Double]
         let groups: [VerticalTabs.Group]
+        let projectOrder: [String]
+        let collapsedProjects: Set<String>
         /// Stored pin keys, before expiry.
         private let storedPins: [String]
         private let storedGroupCount: Int
@@ -314,6 +344,8 @@ final class VerticalTabsSettings: ObservableObject {
                 ?? !defaults.bool(forKey: Key.historyCollapsed)
             let height = defaults.double(forKey: Key.historyHeight)
             historyHeight = height.isFinite && height > 0 ? CGFloat(height) : nil
+            projectOrder = defaults.stringArray(forKey: Key.projectOrder) ?? []
+            collapsedProjects = Set(defaults.stringArray(forKey: Key.collapsedProjects) ?? [])
             let seen = defaults.dictionary(forKey: Key.pinsSeen) as? [String: Double] ?? [:]
 
             // Drop pins whose tab has been gone for a long time (closed tabs never come back).
@@ -367,6 +399,8 @@ extension VerticalTabsSettings.ConfigValues {
             showIdleTime: config.verticalTabsShowIdleTime,
             showShortcuts: config.verticalTabsShowShortcuts,
             showHistory: config.verticalTabsShowHistory,
+            groupByProject: config.verticalTabsGroupByProject,
+            largeProjectIcons: config.verticalTabsLargeProjectIcons,
             closeIdlePresets: config.verticalTabsCloseIdlePresets,
             historyFontSize: config.verticalTabsHistoryFontSize,
             historyMaxHeight: config.verticalTabsHistoryMaxHeight,

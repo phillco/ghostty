@@ -1,0 +1,120 @@
+import Foundation
+
+/// Group by Project (`vertical-tabs-group-by-project`): the Open rows drawn
+/// under collapsible project headers. It's a projection only: the native tab
+/// order and manual tab groups stay as they were, so turning it off brings
+/// them back.
+extension VerticalTabs {
+    /// One project's header and rows.
+    struct ProjectSection: Equatable, Identifiable {
+        /// `ProjectIdentity.id`; empty for Other.
+        let id: String
+        /// Unique in the window: colliding names show their `~` path.
+        var label: String
+        var icon: ProjectIcon?
+        var isCollapsed: Bool
+        /// In the manual (native) relative order.
+        var tabs: [Tab]
+    }
+
+    struct ProjectProjection: Equatable {
+        var sections: [ProjectSection] = []
+        /// Every Open tab in sidebar order, collapsed projects' included.
+        var visualOpen: [Tab] = []
+        /// Tabs in collapsed projects.
+        var hidden: Set<ObjectIdentifier> = []
+    }
+
+    /// Buckets Open tabs by project, keeping their relative order. Projects
+    /// listed in `order` come first, in that order; the rest follow in
+    /// first-appearance order, Other last.
+    static func projectSections(
+        open: [Tab], identities: [ObjectIdentifier: ProjectIdentity], order: [String],
+        collapsed: Set<String>, home: String = NSHomeDirectory()
+    ) -> ProjectProjection {
+        var buckets: [String: ProjectSection] = [:]
+        var appearance: [String] = []
+        for tab in open {
+            let identity = identities[tab.id] ?? .other
+            if buckets[identity.id] == nil {
+                appearance.append(identity.id)
+                buckets[identity.id] = ProjectSection(
+                    id: identity.id, label: identity.label, icon: identity.icon,
+                    isCollapsed: collapsed.contains(identity.id), tabs: [])
+            }
+            buckets[identity.id]?.tabs.append(tab)
+        }
+        let listed = order.filter { buckets[$0] != nil }
+        let listedSet = Set(listed)
+        let unlisted = appearance.filter { !listedSet.contains($0) && !$0.isEmpty }
+        let other = appearance.contains("") && !listedSet.contains("") ? [""] : []
+        var sections = (listed + unlisted + other).compactMap { buckets[$0] }
+
+        // Two projects with one name (two `src` checkouts) show their paths.
+        let counts = Dictionary(sections.map { ($0.label, 1) }, uniquingKeysWith: +)
+        for index in sections.indices where counts[sections[index].label, default: 0] > 1 && !sections[index].id.isEmpty {
+            sections[index].label = abbreviatedPath(sections[index].id, home: home) ?? sections[index].id
+        }
+
+        var result = ProjectProjection(sections: sections)
+        result.visualOpen = sections.flatMap(\.tabs)
+        result.hidden = Set(sections.filter(\.isCollapsed).flatMap { $0.tabs.map(\.id) })
+        return result
+    }
+
+    /// `order` with `dragged` moved before or after `target`. Projects not in
+    /// `order` yet take their place from `visible` (the sidebar's order), and
+    /// saved projects not shown in this window keep their slots.
+    static func movingProject(
+        _ dragged: String, to target: String, after: Bool, order: [String], visible: [String]
+    ) -> [String]? {
+        guard dragged != target, visible.contains(dragged), visible.contains(target) else { return nil }
+        // Make the visible order explicit first, keeping offscreen entries in place.
+        var result = order
+        let visibleSet = Set(visible)
+        let slots = result.indices.filter { visibleSet.contains(result[$0]) }
+        if slots.count == visible.count {
+            for (slot, id) in zip(slots, visible) { result[slot] = id }
+        } else {
+            result.removeAll { visibleSet.contains($0) }
+            let insertAt = slots.first.map { slot in order[..<slot].filter { !visibleSet.contains($0) }.count }
+                ?? result.count
+            result.insert(contentsOf: visible, at: insertAt)
+        }
+        let explicit = result
+        result.removeAll { $0 == dragged }
+        guard let index = result.firstIndex(of: target) else { return nil }
+        result.insert(dragged, at: after ? index + 1 : index)
+        // A drop where it already was changes nothing.
+        return result == explicit ? nil : result
+    }
+
+    /// Where `move_tab` by `amount` takes `id` among `rows` (its own project's
+    /// or Pinned's), clamped to that list; nil when it can't move.
+    static func moveTarget(_ id: ObjectIdentifier, by amount: Int, in rows: [ObjectIdentifier])
+        -> (target: ObjectIdentifier, after: Bool)? {
+        guard amount != 0, let index = rows.firstIndex(of: id) else { return nil }
+        let destination = min(max(index + amount, 0), rows.count - 1)
+        guard destination != index else { return nil }
+        return (rows[destination], amount > 0)
+    }
+}
+
+extension VerticalTabs.Arrangement {
+    /// Moves `id` next to `target`, an Open tab, in tab order without
+    /// touching any Open tab's group (Group by Project doesn't draw them). A
+    /// pinned `id` unpins, leaving its pinned group.
+    func reordering(_ id: ID, to target: ID, after: Bool) -> Self? {
+        guard id != target, contains(id), unpinned.contains(target) else { return nil }
+        var result = self
+        if isPinned(id) {
+            result.groupOf[id] = nil
+            result.pinned.removeAll { $0 == id }
+        } else {
+            result.unpinned.removeAll { $0 == id }
+        }
+        guard let index = result.unpinned.firstIndex(of: target) else { return nil }
+        result.unpinned.insert(id, at: after ? index + 1 : index)
+        return result == self ? nil : result
+    }
+}

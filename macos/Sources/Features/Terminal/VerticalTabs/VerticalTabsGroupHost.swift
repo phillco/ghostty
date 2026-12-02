@@ -35,6 +35,23 @@ struct VerticalTabRow: Identifiable, Equatable {
     var details: [String] = []
     /// The tab group (card) this row is in.
     var groupID: UUID?
+    /// Under a Group by Project header: that project's name, so line 2
+    /// doesn't repeat it, and the row draws no project icon of its own.
+    var projectLabel: String?
+
+    var inProjectGroup: Bool { projectLabel != nil }
+}
+
+/// A Group by Project header and its rows.
+struct VerticalTabProjectInfo: Identifiable, Equatable {
+    /// `ProjectIdentity.id`; empty for Other.
+    let id: String
+    var label: String
+    var icon: VerticalTabs.ProjectIcon?
+    /// The project folder, `~`-abbreviated, for the tooltip.
+    var path: String?
+    var isCollapsed: Bool
+    var rows: [VerticalTabRow]
 }
 
 /// A tab group as the sidebar draws it.
@@ -59,10 +76,17 @@ final class VerticalTabsStore: ObservableObject {
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
     @Published var renamingGroupID: UUID?
+    /// Group by Project's headers, in order; empty while it's off.
+    @Published var projects: [VerticalTabProjectInfo] = []
+    @Published var groupsByProject = false
+    /// Each Open row's project, while grouping by project.
+    var projectOf: [ObjectIdentifier: String] = [:]
     /// The row (or group) being dragged, and where it would land. A
     /// cancelled drag leaves them set; `dragPayload` proves a drop is that drag.
     var draggingID: ObjectIdentifier?
     var draggingGroupID: UUID?
+    /// A project header being dragged to reorder projects.
+    var draggingProjectID: String?
     var dragPayload: String?
     @Published var drop: DropIndicator?
     /// A drag is under way: with Pinned empty, the toolbar offers a Pin drop chip.
@@ -118,6 +142,10 @@ final class VerticalTabsStore: ObservableObject {
             case none
             /// A section header: the drop lands at its end of Pinned or start of Open.
             case section(pinned: Bool)
+            /// A line before or after a project's header and rows.
+            case projectEdge(String, after: Bool)
+            /// A project header lights: the tab goes to the top of its project.
+            case project(String)
         }
 
         var mark: Mark
@@ -186,6 +214,12 @@ final class VerticalTabsGroupHost {
     private var expandedForSelection: ObjectIdentifier?
     /// Catches a quick repeat click on a group's `+` (see `newTab(inGroup:)`).
     private var repeatClickMonitor: Any?
+    /// Group by Project's sections as of the last refresh; empty while off.
+    private(set) var projection = VerticalTabs.ProjectProjection()
+    /// Each Open tab's project as of the last refresh.
+    private var projectIDs: [ObjectIdentifier: String] = [:]
+
+    private var groupsByProject: Bool { manager.settings.config.groupByProject }
 
     init(tabGroup: NSWindowTabGroup, manager: VerticalTabsManager) {
         self.tabGroup = tabGroup
@@ -281,7 +315,14 @@ final class VerticalTabsGroupHost {
             let platform = VerticalTabs.resolvePlatform(parsed.platform, last: tracker.lastPlatform)
             tracker.lastPlatform = platform.last
             let surfaces = controller.map { Array($0.surfaceTree) } ?? []
-            let pwd = controller?.focusedSurface?.pwd ?? surfaces.first?.pwd
+            // Before the shell reports one (or under ssh), the directory the
+            // tab was opened in, then the last one seen: the row keeps its project.
+            let focused = controller?.focusedSurface
+            let reported = (focused?.pwd ?? surfaces.first(where: { $0.pwd != nil })?.pwd)
+                .flatMap { $0.isEmpty ? nil : $0 }
+            if let reported { tracker.lastPwd = reported }
+            let pwd = reported ?? tracker.lastPwd
+                ?? focused?.initialWorkingDirectory ?? surfaces.first?.initialWorkingDirectory
             var agent: VerticalTabs.Agent.Summary?
             var agentEdge: VerticalTabs.Agent.EdgeMark?
             var agentLastActive: Date?
@@ -338,16 +379,34 @@ final class VerticalTabsGroupHost {
             refresh(enforceOrder: false)
             return
         }
-        expandForNewSelection(selectedID)
         let settings = manager.settings
-        sections = VerticalTabs.sections(tabs: tabs, pins: pins)
-        let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        sections.hidden = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
-        let now = Date()
+        let byProject = groupsByProject
         let icons = VerticalTabsProjectIconStore.shared
+        sections = VerticalTabs.sections(tabs: tabs, pins: pins)
+        let identities = byProject
+            ? Dictionary(sections.open.map { ($0.id, icons.identity(forPath: $0.path)) }, uniquingKeysWith: { a, _ in a })
+            : [:]
+        projectIDs = identities.mapValues(\.id)
+        expandForNewSelection(selectedID)
+        let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let collapsedGroupTabs = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
+        if byProject {
+            projection = VerticalTabs.projectSections(
+                open: sections.open, identities: identities, order: settings.projectOrder,
+                collapsed: settings.collapsedProjects)
+            sections.open = projection.visualOpen
+            // Open's manual groups aren't drawn, so they hide nothing.
+            let pinnedIDs = Set(sections.pinned.map(\.id))
+            sections.hidden = collapsedGroupTabs.filter(pinnedIDs.contains).union(projection.hidden)
+        } else {
+            projection = .init()
+            sections.hidden = collapsedGroupTabs
+        }
+        let now = Date()
         var nextTick: TimeInterval?
         func rows(_ list: [VerticalTabs.Tab], pinned: Bool) -> [VerticalTabRow] {
-            list.map { tab in
+            let inProject = byProject && !pinned
+            return list.map { tab in
                 if let since = tab.agent?.turnSince {
                     let tick = VerticalTabs.Agent.nextElapsedTick(since: since, now: now)
                     nextTick = min(nextTick ?? tick, tick)
@@ -360,7 +419,7 @@ final class VerticalTabsGroupHost {
                     platform: tab.platform,
                     folder: tab.folder,
                     path: VerticalTabs.abbreviatedPath(tab.path),
-                    projectIcon: icons.icon(forPath: tab.path),
+                    projectIcon: inProject ? nil : icons.icon(forPath: tab.path),
                     bell: tab.bell,
                     age: VerticalTabs.Agent.ageText(
                         summary: tab.agent, fallback: tab.lastActive, now: now),
@@ -374,7 +433,9 @@ final class VerticalTabsGroupHost {
                     edge: tab.agentEdge,
                     badge: tab.agent?.badge ?? .init(),
                     details: tab.agent?.details ?? [],
-                    groupID: arrangement.groupOf[tab.id]
+                    // Under a project header: no group card, no project icon.
+                    groupID: inProject ? nil : arrangement.groupOf[tab.id],
+                    projectLabel: inProject ? identities[tab.id]?.label : nil
                 )
             }
         }
@@ -382,10 +443,22 @@ final class VerticalTabsGroupHost {
         let openRows = rows(sections.open, pinned: false)
         if store.pinned != pinnedRows { store.pinned = pinnedRows }
         if store.open != openRows { store.open = openRows }
+        let rowsByID = Dictionary(openRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let projects = projection.sections.map { section in
+            VerticalTabProjectInfo(
+                id: section.id, label: section.label, icon: section.icon,
+                path: VerticalTabs.abbreviatedPath(section.id.isEmpty ? nil : section.id),
+                isCollapsed: section.isCollapsed, rows: section.tabs.compactMap { rowsByID[$0.id] })
+        }
+        if store.groupsByProject != byProject { store.groupsByProject = byProject }
+        if store.projects != projects { store.projects = projects }
+        store.projectOf = projectIDs
         var infos: [UUID: VerticalTabGroupInfo] = [:]
         for id in arrangement.groupIDs {
             guard let record = groupRecords[id] else { continue }
             let members = arrangement.members(of: id)
+            // Group by Project draws only Pinned's groups.
+            if byProject, !(members.first.map(arrangement.isPinned) ?? false) { continue }
             infos[id] = .init(
                 id: id, name: record.name, color: record.color, isCollapsed: record.isCollapsed,
                 isPinned: members.first.map(arrangement.isPinned) ?? false, count: members.count)
@@ -447,7 +520,7 @@ final class VerticalTabsGroupHost {
         let pinnedSet = Set(pinned)
         var result = VerticalTabs.Arrangement(
             pinned: pinned, unpinned: tabs.map(\.id).filter { !pinnedSet.contains($0) }, groupOf: groupOf
-        ).normalized(previous: arrangement)
+        ).normalized(previous: arrangement, gatherUnpinned: !groupsByProject)
         result.groupOf = saveGroups(result, context: context).groupOf
         return result
     }
@@ -492,8 +565,30 @@ final class VerticalTabsGroupHost {
         // main; those aren't selections.
         guard !isReordering, let selected, selected != expandedForSelection else { return }
         expandedForSelection = selected
-        guard let group = arrangement.groupOf[selected] else { return }
+        if expandProject(of: selected) { return }
+        guard let group = shownGroup(of: selected) else { return }
         updateGroup(group, refresh: false) { $0.isCollapsed = false }
+    }
+
+    /// The group drawn around `id`: Group by Project draws only Pinned's.
+    private func shownGroup(of id: ObjectIdentifier) -> UUID? {
+        guard let group = arrangement.groupOf[id] else { return nil }
+        return groupsByProject && !arrangement.isPinned(id) ? nil : group
+    }
+
+    /// Expands the collapsed project holding Open tab `id`, for every window
+    /// (they share the state). Returns whether `id` is under a project.
+    @discardableResult
+    private func expandProject(of id: ObjectIdentifier) -> Bool {
+        guard groupsByProject, let project = projectIDs[id] else { return false }
+        let settings = manager.settings
+        if settings.collapsedProjects.contains(project) {
+            settings.collapsedProjects.remove(project)
+            // Other windows show the same projects.
+            let manager = manager
+            DispatchQueue.main.async { manager.refreshAll() }
+        }
+        return true
     }
 
     private func updateGroup(_ id: UUID, refresh again: Bool = true, _ change: (inout VerticalTabs.Group) -> Void) {
@@ -538,26 +633,146 @@ final class VerticalTabsGroupHost {
         /// Onto a section header: the end of Pinned or the start of Open.
         case tabToSection(ObjectIdentifier, pinned: Bool)
         case groupToSection(UUID, pinned: Bool)
+        /// Group by Project: next to an Open tab of its own project (a pinned
+        /// tab unpins into its project), keeping every group membership.
+        case reorder(ObjectIdentifier, onto: ObjectIdentifier, after: Bool)
+        /// A project header before or after another project.
+        case project(String, onto: String, after: Bool)
     }
 
     func perform(_ drop: Drop) {
         refresh()
+        if case let .project(dragged, target, after) = drop {
+            moveProject(dragged, to: target, after: after)
+            return
+        }
         let old = arrangement
         let new: VerticalTabs.Arrangement?
         switch drop {
-        case let .tab(id, target, zone): new = old.movingTab(id, to: target, zone: zone)
+        case let .tab(id, target, zone):
+            if groupsByProject, old.unpinned.contains(target) {
+                new = canReorder(id, nextTo: target) ? old.reordering(id, to: target, after: zone == .after) : nil
+            } else {
+                new = old.movingTab(id, to: target, zone: zone)
+            }
+        case let .reorder(id, target, after):
+            new = canReorder(id, nextTo: target) ? old.reordering(id, to: target, after: after) : nil
         case let .group(group, target, after): new = old.movingGroup(group, to: target, after: after)
-        case let .tabToSection(id, pinned): new = old.movingTab(id, intoSection: pinned)
+        case let .tabToSection(id, pinned):
+            // Open's top under Group by Project is just its project's: an Open tab stays.
+            new = groupsByProject && !pinned && !old.isPinned(id) ? nil : old.movingTab(id, intoSection: pinned)
         case let .groupToSection(group, pinned): new = old.settingGroup(group, pinned: pinned)
+        case .project: new = nil
         }
         commit(new, renaming: changedGroups(old, new))
+    }
+
+    /// Under Group by Project a tab only moves within its own project, or
+    /// in from Pinned (filed under its project).
+    private func canReorder(_ id: ObjectIdentifier, nextTo target: ObjectIdentifier) -> Bool {
+        guard arrangement.unpinned.contains(target) else { return false }
+        return arrangement.isPinned(id) || (projectIDs[id] != nil && projectIDs[id] == projectIDs[target])
+    }
+
+    // MARK: Projects
+
+    func projectOf(_ id: ObjectIdentifier) -> String? { projectIDs[id] }
+
+    private func moveProject(_ dragged: String, to target: String, after: Bool) {
+        let settings = manager.settings
+        guard let order = VerticalTabs.movingProject(
+            dragged, to: target, after: after, order: settings.projectOrder,
+            visible: projection.sections.map(\.id)) else { return }
+        settings.projectOrder = order
+        manager.refreshAll()
+    }
+
+    /// Collapsing the project holding the selected tab first selects the
+    /// nearest tab still visible, if any.
+    func setProjectCollapsed(_ project: String, _ collapsed: Bool) {
+        refresh()
+        let settings = manager.settings
+        guard settings.collapsedProjects.contains(project) != collapsed else { return }
+        if collapsed, let selected = tabs.first(where: \.isSelected), projectIDs[selected.id] == project,
+           let section = projection.sections.first(where: { $0.id == project }) {
+            let hidden = sections.hidden.union(section.tabs.map(\.id))
+            if let nearest = VerticalTabs.nearestVisible(to: selected.id, in: sections.visual, hidden: hidden) {
+                select(nearest.id)
+            }
+        }
+        if collapsed { settings.collapsedProjects.insert(project) } else { settings.collapsedProjects.remove(project) }
+        manager.refreshAll()
+    }
+
+    /// `move_tab` under Group by Project: steps an Open tab within its own
+    /// project, stopping at its ends. Returns false to leave the move to
+    /// AppKit (off, or a pinned tab).
+    func moveTab(_ id: ObjectIdentifier, by amount: Int) -> Bool {
+        guard groupsByProject else { return false }
+        refresh()
+        guard arrangement.unpinned.contains(id),
+              let section = projection.sections.first(where: { $0.tabs.contains { $0.id == id } }) else { return false }
+        if let (target, after) = VerticalTabs.moveTarget(id, by: amount, in: section.tabs.map(\.id)) {
+            commit(arrangement.reordering(id, to: target, after: after))
+        }
+        return true
+    }
+
+    /// Where a project's `+` opens: the directory its tabs share (see
+    /// `VerticalTabs.groupWorkingDirectory`), else the project folder.
+    func newTabDirectory(inProject project: String) -> String? {
+        guard !project.isEmpty else { return nil }
+        let members = projection.sections.first { $0.id == project }?.tabs ?? []
+        let selected = tabGroup?.selectedWindow.map(ObjectIdentifier.init)
+        return VerticalTabs.groupWorkingDirectory(
+            pwds: members.map(\.path), selected: selected.flatMap { id in members.firstIndex { $0.id == id } })
+            ?? (VerticalTabs.isDirectory(project) ? project : nil)
+    }
+
+    /// A project header's `+`: a selected tab after the project's last, in
+    /// its directory. See `newTab(inGroup:)` for the timing and repeat clicks.
+    func newTab(inProject project: String, repeatClicks: Bool = false) {
+        DispatchQueue.main.async { [weak self] in self?.makeTab(inProject: project) }
+        if repeatClicks, let event = NSApp.currentEvent, let spot = Self.screenLocation(of: event) {
+            catchRepeatClicks(at: spot) { [weak self] in self?.makeTab(inProject: project) }
+        }
+    }
+
+    private func makeTab(inProject project: String) {
+        refresh()
+        let anchorID = projection.sections.first { $0.id == project }?.tabs.last?.id
+            ?? tabGroup?.selectedWindow.map(ObjectIdentifier.init)
+        guard let anchorID, let anchor = windowsByID[anchorID], let parent = anchor.terminalController else { return }
+        var config = parent.focusedSurface?.surface.map {
+            Ghostty.SurfaceConfiguration(from: ghostty_surface_inherited_config($0, GHOSTTY_SURFACE_CONTEXT_TAB))
+        } ?? Ghostty.SurfaceConfiguration()
+        config.context = GHOSTTY_SURFACE_CONTEXT_TAB
+        let directory = newTabDirectory(inProject: project)
+        if let directory { config.workingDirectory = directory }
+        // Filed under the project from its first frame: its directory stands
+        // in until the shell reports one, and a collapsed project opens.
+        guard let controller = TerminalController.newTab(
+            parent.ghostty, from: anchor, withBaseConfig: config, registerUndo: false, ordered: .above,
+            requireTab: true, onTabCreated: { [weak self] controller in
+                guard let self, let window = controller.window as? TerminalWindow else { return }
+                if let directory { manager.tracker(for: window).lastPwd = directory }
+                manager.settings.collapsedProjects.remove(project)
+            }) else { return }
+        registerNewTabUndo(controller, undoManager: parent.undoManager, name: "New Tab in Project") { [weak self] in
+            self?.makeTab(inProject: project)
+        }
+        manager.refreshAll()
     }
 
     func groupID(of id: ObjectIdentifier) -> UUID? { arrangement.groupOf[id] }
 
     /// A tab picked outright (Cmd+N, even the one already selected) is shown.
     func expandGroup(of id: ObjectIdentifier) {
-        guard let group = arrangement.groupOf[id] else { return }
+        if expandProject(of: id) {
+            refresh()
+            return
+        }
+        guard let group = shownGroup(of: id) else { return }
         updateGroup(group) { $0.isCollapsed = false }
     }
 
@@ -690,12 +905,18 @@ final class VerticalTabsGroupHost {
 
     func select(_ id: ObjectIdentifier) {
         guard let window = windowsByID[id] else { return }
+        // An explicit pick expands its project or group, even when the tab
+        // was already selected; first, so its row is drawn when the
+        // selection scrolls to it.
+        if expandProject(of: id) {
+            refresh()
+        } else if let group = shownGroup(of: id) {
+            updateGroup(group, refresh: false) { $0.isCollapsed = false }
+        }
         // Highlight now; switch after the current SwiftUI event so the sidebar
         // isn't reparented mid-event, then hand keyboard focus to the terminal.
         store.markSelected(id)
         pendingSelection = id
-        // An explicit pick expands its group, even when the tab was already selected.
-        if let group = arrangement.groupOf[id] { updateGroup(group, refresh: false) { $0.isCollapsed = false } }
         // A click reads the tab: its reply acks at once, with no dwell.
         if let terminal = window as? TerminalWindow { manager.markExplicitSelection(terminal) }
         DispatchQueue.main.async { [weak self] in
@@ -716,7 +937,7 @@ final class VerticalTabsGroupHost {
     func togglePin(_ id: ObjectIdentifier) {
         refresh()
         let old = arrangement
-        let new = old.togglingPin(id)
+        let new = old.togglingPin(id, gatherUnpinned: !groupsByProject)
         commit(new, renaming: changedGroups(old, new))
     }
 
@@ -801,7 +1022,7 @@ final class VerticalTabsGroupHost {
     func newTab(inGroup group: UUID, repeatClicks: Bool = false) {
         DispatchQueue.main.async { [weak self] in self?.makeTab(inGroup: group) }
         if repeatClicks, let event = NSApp.currentEvent, let spot = Self.screenLocation(of: event) {
-            catchRepeatClicks(inGroup: group, at: spot)
+            catchRepeatClicks(at: spot) { [weak self] in self?.makeTab(inGroup: group) }
         }
     }
 
@@ -813,15 +1034,15 @@ final class VerticalTabsGroupHost {
         return window.convertPoint(toScreen: event.locationInWindow)
     }
 
-    private func catchRepeatClicks(inGroup group: UUID, at spot: NSPoint) {
+    private func catchRepeatClicks(at spot: NSPoint, make: @escaping () -> Void) {
         endRepeatClicks()
         repeatClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self, event.clickCount >= 2, let here = Self.screenLocation(of: event),
                   abs(here.x - spot.x) <= 4, abs(here.y - spot.y) <= 4 else { return event }
             // Now, inside this click's own event, so each tab is its own
             // undo step; SwiftUI never sees the consumed click.
-            makeTab(inGroup: group)
-            catchRepeatClicks(inGroup: group, at: spot)
+            make()
+            catchRepeatClicks(at: spot, make: make)
             return nil
         }
         let monitor = repeatClickMonitor
@@ -861,7 +1082,9 @@ final class VerticalTabsGroupHost {
                 updateGroup(group, refresh: false) { $0.isCollapsed = false }
             }),
             let window = controller.window as? TerminalWindow else { return }
-        registerNewTabUndo(controller, group: group, undoManager: parent.undoManager)
+        registerNewTabUndo(controller, undoManager: parent.undoManager, name: "New Tab in Group") { [weak self] in
+            self?.makeTab(inGroup: group)
+        }
         refresh()
         // Normalizing could still have placed it elsewhere: put it last.
         let id = ObjectIdentifier(window)
@@ -870,10 +1093,14 @@ final class VerticalTabsGroupHost {
         }
     }
 
-    /// Undo closes the tab, as Cmd+T's does; redo makes a new one in the group.
-    private func registerNewTabUndo(_ controller: TerminalController, group: UUID, undoManager: ExpiringUndoManager?) {
+    /// Undo closes the tab, as Cmd+T's does; redo makes a new one where it
+    /// was (`remake`: in the group or project).
+    private func registerNewTabUndo(
+        _ controller: TerminalController, undoManager: ExpiringUndoManager?, name: String,
+        remake: @escaping () -> Void
+    ) {
         guard let undoManager else { return }
-        undoManager.registerUndo(withTarget: controller, expiresAfter: controller.undoExpiration) { [weak self] target in
+        undoManager.registerUndo(withTarget: controller, expiresAfter: controller.undoExpiration) { target in
             // Deferred, like the stock undo (https://github.com/ghostty-org/ghostty/pull/9512).
             DispatchQueue.main.async {
                 undoManager.disableUndoRegistration { target.closeTab(nil) }
@@ -882,10 +1109,10 @@ final class VerticalTabsGroupHost {
             // registers the next undo the same way.
             undoManager.registerUndo(withTarget: target.ghostty, expiresAfter: target.undoExpiration) { _ in
                 // Now, so its undo registers as this redo's inverse.
-                self?.makeTab(inGroup: group)
+                remake()
             }
         }
-        undoManager.setActionName("New Tab in Group")
+        undoManager.setActionName(name)
     }
 
     func resolveTitle(_ suggestion: VerticalTabs.Agent.TitleSuggestion, action: VerticalTabs.Agent.TitleAction) {

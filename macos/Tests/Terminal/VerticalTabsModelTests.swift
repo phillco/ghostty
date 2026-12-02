@@ -626,6 +626,64 @@ struct VerticalTabsModelTests {
         #expect(shellFallback.bottom == .bell)
     }
 
+    @Test func largeProjectIconKeepsStatusAndBell() {
+        for (top, bottom) in [(VerticalTabsSettings.LeadingSlot.platform, VerticalTabsSettings.LeadingSlot.project),
+                              (.project, .status), (.status, .project)] {
+            for hasProject in [true, false] {
+                let agent = VerticalTabsLeadingLayout(
+                    top: top, bottom: bottom, hasProject: hasProject, hasStatus: true, hasBell: true,
+                    largeProjectIcon: true)
+                #expect(!agent.showsRail)
+                #expect(agent.top == .none && agent.bottom == .none)
+                // Status moves inline; the bell (never in the rail) shows on line 2.
+                #expect(agent.showsInlineStatus)
+                #expect(!agent.showsBell)
+                #expect(agent.showsProject == hasProject)
+
+                let shell = VerticalTabsLeadingLayout(
+                    top: top, bottom: bottom, hasProject: hasProject, hasStatus: false, hasBell: true,
+                    largeProjectIcon: true)
+                #expect(!shell.showsInlineStatus)
+                #expect(!shell.showsBell)
+            }
+        }
+    }
+
+    @Test func largeProjectIconMonograms() {
+        #expect(VerticalTabsLargeProjectIcon.monogram("ghostty") == "G")
+        #expect(VerticalTabsLargeProjectIcon.monogram("Clarc-observer") == "CO")
+        #expect(VerticalTabsLargeProjectIcon.monogram("PopLab") == "PL")
+        #expect(VerticalTabsLargeProjectIcon.monogram("~") == "~")
+        #expect(VerticalTabsLargeProjectIcon.monogram(".config") == "C")
+    }
+
+    @Test func largeProjectIconFitsTheTwoLineRow() {
+        for (font, secondary) in [(CGFloat(12), CGFloat(10)), (13, 11), (16, 14), (20, 18)] {
+            let metrics = VerticalTabsMetrics(fontSize: font, secondarySize: secondary)
+            #expect(metrics.largeProjectIconSize <= 30)
+            #expect(metrics.largeProjectIconSize <= font + secondary + 1)
+        }
+    }
+
+    @Test func settingsReloadProjectState() {
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            #expect(settings.projectOrder.isEmpty && settings.collapsedProjects.isEmpty)
+            settings.projectOrder = ["/a", "/b"]
+            settings.collapsedProjects = ["/b"]
+            #expect(defaults.stringArray(forKey: "VerticalTabsProjectOrder") == ["/a", "/b"])
+            #expect(defaults.stringArray(forKey: "VerticalTabsCollapsedProjects") == ["/b"])
+
+            // Another process (ghostty-test-mirror, another window's save) writes them.
+            defaults.set(["/c"], forKey: "VerticalTabsProjectOrder")
+            defaults.set(["/a", "/c"], forKey: "VerticalTabsCollapsedProjects")
+            settings.reloadFromDefaults()
+            #expect(settings.projectOrder == ["/c"])
+            #expect(settings.collapsedProjects == ["/a", "/c"])
+            #expect(VerticalTabsSettings(defaults: defaults).projectOrder == ["/c"])
+        }
+    }
+
     @Test func leadingRailCollapsesOnlyWhenDisabled() {
         let noSlots = VerticalTabsLeadingLayout(
             top: .none, bottom: .none, hasProject: true, hasStatus: true, hasBell: false)

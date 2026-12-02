@@ -1,0 +1,211 @@
+import AppKit
+import Foundation
+import GhosttyKit
+
+/// Writes the sidebar `⋯` menu's choices into Ghostty's config file, then
+/// reloads it, so a menu toggle and a hand edit are the same setting.
+///
+/// Edits are surgical: only the last active line for the key changes (or one
+/// line is appended); comments, blank lines, other keys, a UTF-8 BOM and LF
+/// or CRLF endings stay byte for byte. A symlinked config (dotfiles) is
+/// edited at its target, never replaced by a plain file.
+enum VerticalTabsConfigWriter {
+    enum Failure: Error, Equatable, CustomStringConvertible {
+        /// Only the XDG config exists: an App Support file would shadow it.
+        case onlyXDG(String)
+        case symlinkLoop(String)
+        case notRegularFile(String)
+        /// The file changed while we edited it; nothing was written.
+        case changedUnderneath(String)
+        case io(String)
+
+        var description: String {
+            switch self {
+            case .onlyXDG(let path):
+                return "the config lives at \(path); add vertical-tabs-* keys there by hand"
+            case .symlinkLoop(let path): return "symlink loop at \(path)"
+            case .notRegularFile(let path): return "\(path) is not a regular file"
+            case .changedUnderneath(let path): return "\(path) changed while saving"
+            case .io(let message): return message
+            }
+        }
+    }
+
+    // MARK: Editing
+
+    /// `text` with `key` set to `value`: the last active `key = …`, `key =`
+    /// or bare `key` line is rewritten in place (keeping its indent), else
+    /// `key = value` is appended. Commented lines never count.
+    static func setting(_ key: String, to value: String, in text: Data) -> Data {
+        var bytes = [UInt8](text)
+        let bom: [UInt8] = [0xEF, 0xBB, 0xBF]
+        let start = bytes.starts(with: bom) ? bom.count : 0
+        let space: Set<UInt8> = [0x20, 0x09]
+        let keyBytes = Array(key.utf8)
+
+        var match: (indentEnd: Int, end: Int)?
+        var usesCRLF: Bool?
+        var lineStart = start
+        while lineStart < bytes.count {
+            let newline = bytes[lineStart...].firstIndex(of: 0x0A)
+            var end = newline ?? bytes.count
+            if end > lineStart, bytes[end - 1] == 0x0D {
+                end -= 1
+                if newline != nil, usesCRLF == nil { usesCRLF = true }
+            } else if newline != nil, usesCRLF == nil {
+                usesCRLF = false
+            }
+            var first = lineStart
+            while first < end, space.contains(bytes[first]) { first += 1 }
+            if first < end, bytes[first] != 0x23 { // `#`
+                let equals = bytes[first..<end].firstIndex(of: 0x3D) ?? end
+                var keyEnd = equals
+                while keyEnd > first, space.contains(bytes[keyEnd - 1]) { keyEnd -= 1 }
+                if Array(bytes[first..<keyEnd]) == keyBytes { match = (first, end) }
+            }
+            guard let newline else { break }
+            lineStart = newline + 1
+        }
+
+        let line = Array("\(key) = \(value)".utf8)
+        if let match {
+            bytes.replaceSubrange(match.indentEnd..<match.end, with: line)
+        } else {
+            let eol: [UInt8] = usesCRLF == true ? [0x0D, 0x0A] : [0x0A]
+            if bytes.count > start, bytes.last != 0x0A { bytes += eol }
+            bytes += line + eol
+        }
+        return Data(bytes)
+    }
+
+    // MARK: Target
+
+    /// The file the menu edits: `GHOSTTY_CONFIG_PATH` when set, else the App
+    /// Support config core loads (`ghostty_config_app_support_path`). Never
+    /// stock Ghostty's XDG config: when only that exists, a new App Support
+    /// file would shadow it and take over Open Config, so this refuses.
+    ///
+    /// - Parameter exists: true for anything at the path, a dangling symlink included.
+    static func target(
+        configPath: String?, appSupportPath: String?, xdgPaths: [String], exists: (String) -> Bool
+    ) -> Result<String, Failure> {
+        if let configPath, !configPath.isEmpty { return .success(configPath) }
+        guard let appSupportPath, !appSupportPath.isEmpty else {
+            return .failure(.io("no App Support config path"))
+        }
+        if !exists(appSupportPath), let xdg = xdgPaths.first(where: exists) { return .failure(.onlyXDG(xdg)) }
+        return .success(appSupportPath)
+    }
+
+    static func xdgPaths(environment: [String: String] = ProcessInfo.processInfo.environment,
+                         home: String = NSHomeDirectory()) -> [String] {
+        let base = environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (home as NSString).appendingPathComponent(".config")
+        let dir = (base as NSString).appendingPathComponent("ghostty")
+        return ["config.ghostty", "config"].map { (dir as NSString).appendingPathComponent($0) }
+    }
+
+    /// Whether anything is at `path`, without following a final symlink.
+    static func lexists(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0
+    }
+
+    // MARK: Writing
+
+    /// Follows `path`'s symlinks, a bounded number of hops, to the file to
+    /// edit; a dangling link's target is returned as is (it gets created).
+    static func resolvedTarget(_ path: String, fileManager: FileManager = .default) throws -> String {
+        var current = path
+        for _ in 0..<40 {
+            guard let destination = try? fileManager.destinationOfSymbolicLink(atPath: current) else {
+                return current
+            }
+            let absolute = destination.hasPrefix("/")
+                ? destination
+                : ((current as NSString).deletingLastPathComponent as NSString).appendingPathComponent(destination)
+            current = (absolute as NSString).standardizingPath
+        }
+        throw Failure.symlinkLoop(path)
+    }
+
+    /// Sets `key` in the file at `path` (through symlinks). Stages a sibling
+    /// temp file with the original's permissions and renames it over the
+    /// target, but only if the target still holds what was read.
+    /// - Returns: whether the file changed.
+    @discardableResult
+    static func write(_ key: String, value: String, toFileAt path: String,
+                      fileManager: FileManager = .default) throws -> Bool {
+        let target = try resolvedTarget(path, fileManager: fileManager)
+        var info = stat()
+        let exists = lstat(target, &info) == 0
+        if exists, info.st_mode & S_IFMT != S_IFREG { throw Failure.notRegularFile(target) }
+        let original: Data
+        do {
+            original = exists ? try Data(contentsOf: URL(fileURLWithPath: target)) : Data()
+        } catch {
+            throw Failure.io("can't read \(target): \(error.localizedDescription)")
+        }
+        let updated = setting(key, to: value, in: original)
+        guard updated != original else { return false }
+
+        let dir = (target as NSString).deletingLastPathComponent
+        let mode = exists ? mode_t(info.st_mode & 0o7777) : 0o644
+        let temp = (dir as NSString).appendingPathComponent(
+            ".\((target as NSString).lastPathComponent).vtabs-\(UUID().uuidString.prefix(8))")
+        do {
+            try fileManager.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            guard fileManager.createFile(atPath: temp, contents: updated, attributes: [.posixPermissions: mode])
+            else { throw Failure.io("can't write \(temp)") }
+            // `createFile` applies the umask: set the mode outright.
+            chmod(temp, mode)
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Failure.io("can't write next to \(target): \(error.localizedDescription)")
+        }
+        // Another writer (an editor, a second menu) got there first: leave theirs.
+        let unchanged = exists
+            ? (try? Data(contentsOf: URL(fileURLWithPath: target))) == original
+            : !lexists(target)
+        if !unchanged {
+            unlink(temp)
+            throw Failure.changedUnderneath(target)
+        }
+        guard rename(temp, target) == 0 else {
+            let message = String(cString: strerror(errno))
+            unlink(temp)
+            throw Failure.io("can't replace \(target): \(message)")
+        }
+        return true
+    }
+
+    // MARK: Applying
+
+    /// Writes `key = value`, reloads the config, and checks the setting took:
+    /// a later `config-file` include or a CLI flag can override it, which
+    /// beeps and logs. Call after the menu closes.
+    @MainActor
+    static func apply(_ key: String, _ value: String,
+                      took: @escaping (VerticalTabsSettings.ConfigValues) -> Bool) {
+        guard let ghostty = (NSApp.delegate as? AppDelegate)?.ghostty else { return }
+        let appSupport = Ghostty.AllocatedString(ghostty_config_app_support_path()).string
+        do {
+            let path = try target(
+                configPath: ghostty.configPath, appSupportPath: appSupport,
+                xdgPaths: xdgPaths(), exists: lexists).get()
+            try write(key, value: value, toFileAt: path)
+        } catch {
+            Ghostty.logger.warning("vertical tabs: can't set \(key, privacy: .public): \(String(describing: error), privacy: .public)")
+            NSSound.beep()
+            return
+        }
+        ghostty.reloadConfig()
+        DispatchQueue.main.async {
+            guard !took(VerticalTabsSettings.shared.config) else { return }
+            Ghostty.logger.warning(
+                "vertical tabs: \(key, privacy: .public) = \(value, privacy: .public) was overridden (a later config-file or a CLI flag)")
+            NSSound.beep()
+        }
+    }
+}

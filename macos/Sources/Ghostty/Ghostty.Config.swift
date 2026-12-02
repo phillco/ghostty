@@ -246,6 +246,8 @@ extension Ghostty {
         var verticalTabsShowIdleTime: Bool { bool("vertical-tabs-show-idle-time") ?? true }
         var verticalTabsShowShortcuts: Bool { bool("vertical-tabs-show-shortcuts") ?? true }
         var verticalTabsShowHistory: Bool { bool("vertical-tabs-show-history") ?? true }
+        var verticalTabsGroupByProject: Bool { bool("vertical-tabs-group-by-project") ?? false }
+        var verticalTabsLargeProjectIcons: Bool { bool("vertical-tabs-large-project-icons") ?? false }
 
         var verticalTabsCloseIdlePresets: [VerticalTabsSettings.IdlePreset] {
             VerticalTabsSettings.IdlePreset.parse(string("vertical-tabs-close-idle-presets") ?? "")

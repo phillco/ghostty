@@ -258,7 +258,11 @@ extension VerticalTabs {
         /// `previous`: the order before this change, if known. A loose tab
         /// that landed inside a group's run (Move Tab stepping across it) goes
         /// to the side it was heading for rather than back where it was.
-        func normalized(previous: Arrangement? = nil) -> Arrangement {
+        ///
+        /// `gatherUnpinned`: false under Group by Project, where Open's groups
+        /// aren't drawn and its order follows projects: their tabs stay put
+        /// (and keep their group), and gather again once it's off.
+        func normalized(previous: Arrangement? = nil, gatherUnpinned: Bool = true) -> Arrangement {
             var result = self
             for group in groupIDs {
                 let members = self.members(of: group)
@@ -330,7 +334,7 @@ extension VerticalTabs {
                 return out
             }
             result.pinned = gathered(result.pinned)
-            result.unpinned = gathered(result.unpinned)
+            if gatherUnpinned { result.unpinned = gathered(result.unpinned) }
             return result
         }
 
@@ -419,7 +423,8 @@ extension VerticalTabs {
         /// Toggles one tab's pin. A tab in a larger group leaves it first (a
         /// group can't straddle the sections); a group's only tab takes its
         /// group along. Pinning appends to Pinned; unpinning leads Open.
-        func togglingPin(_ id: ID) -> Arrangement? {
+        /// `gatherUnpinned`: see `normalized`.
+        func togglingPin(_ id: ID, gatherUnpinned: Bool = true) -> Arrangement? {
             guard contains(id) else { return nil }
             let pin = !isPinned(id)
             if let group = groupOf[id] {
@@ -428,7 +433,7 @@ extension VerticalTabs {
                 result.groupOf[id] = nil
                 result.remove([id])
                 if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
-                return result.normalized()
+                return result.normalized(gatherUnpinned: gatherUnpinned)
             }
             var result = self
             result.remove([id])
