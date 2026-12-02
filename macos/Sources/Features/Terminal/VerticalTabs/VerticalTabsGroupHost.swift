@@ -615,9 +615,15 @@ final class VerticalTabsGroupHost {
         prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
     ) {
         guard var arrangement else { return }
+        var renaming = renaming
         if groupsByProject {
             keepProjectOrder()
             arrangement = parkingGroups(from: self.arrangement, to: arrangement)
+            // Hidden groups a pin parked from or returned to keep their name:
+            // their membership only moves for a while.
+            renaming.subtract(parkedGroups.values)
+            renaming.subtract(Set(self.arrangement.groupOf.values).union(arrangement.groupOf.values)
+                .filter { group in !arrangement.members(of: group).contains(where: arrangement.isPinned) })
         }
         applyPins(arrangement)
         saveGroups(arrangement, renaming: renaming, prepare: prepare)
