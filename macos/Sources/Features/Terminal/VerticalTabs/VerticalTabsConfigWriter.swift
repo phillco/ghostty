@@ -191,7 +191,15 @@ enum VerticalTabsConfigWriter {
             }
             if (try? Data(contentsOf: URL(fileURLWithPath: temp))) != original {
                 _ = renamex_np(temp, target, UInt32(RENAME_SWAP))
-                unlink(temp)
+                // Normally ours comes back out; if yet another save landed,
+                // keep what came out beside the file rather than lose it.
+                if (try? Data(contentsOf: URL(fileURLWithPath: temp))) == updated {
+                    unlink(temp)
+                } else {
+                    let conflict = "\(target).conflict-\(UUID().uuidString.prefix(8))"
+                    _ = rename(temp, conflict)
+                    Ghostty.logger.warning("vertical tabs: kept a concurrent config save at \(conflict, privacy: .public)")
+                }
                 throw Failure.changedUnderneath(target)
             }
             unlink(temp)
