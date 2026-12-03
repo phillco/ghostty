@@ -590,7 +590,7 @@ private struct VerticalTabsGroupButtonStyle: ButtonStyle {
 }
 
 /// The view a menu pops up from.
-private struct MenuAnchor: NSViewRepresentable {
+struct MenuAnchor: NSViewRepresentable {
     final class Ref {
         weak var view: NSView?
     }

@@ -421,7 +421,7 @@ struct VerticalTabsAgentTests {
 
     @Test func errorTooltipAndMarks() {
         var row = VerticalTabRow(
-            id: ObjectIdentifier(NSObject()), title: "", platform: .claude, folder: nil, bell: false, age: nil,
+            id: .tab(ObjectIdentifier(NSObject())), tabID: ObjectIdentifier(NSObject()), title: "", platform: .claude, folder: nil, bell: false, age: nil,
             shortcut: nil, isSelected: false, isPinned: false, status: .error)
         #expect(VerticalTabsAgentBadges.statusText(row) == "Error")
         row.errorDetail = "API 529"

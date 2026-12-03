@@ -47,6 +47,12 @@ struct VerticalTabsProjectHeader: View {
 
     static let iconSize: CGFloat = 15
 
+    /// Rows, which are splits once a tab has several.
+    private var countLabel: String {
+        let count = info.rows.count
+        return count == info.tabCount ? "\(count) tabs" : "\(count) panes"
+    }
+
     /// Other has no folder to open a tab in.
     private var canAddTab: Bool { !info.id.isEmpty }
     private var isDropTarget: Bool { store.drop?.mark == .project(info.id) }
@@ -67,7 +73,7 @@ struct VerticalTabsProjectHeader: View {
                 .help(info.path.map { "\(info.label) — \($0)" } ?? info.label)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel("Project \(info.label), \(info.rows.count) tabs, \(info.isCollapsed ? "collapsed" : "expanded")")
+                .accessibilityLabel("Project \(info.label), \(countLabel), \(info.isCollapsed ? "collapsed" : "expanded")")
                 .accessibilityAction { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
             if canAddTab {
                 // Always laid out, so the count doesn't shift when it shows.

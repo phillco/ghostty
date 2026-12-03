@@ -203,6 +203,8 @@ enum VerticalTabs {
         var agentEdge: Agent.EdgeMark?
         /// The tab group this tab was in last refresh; see `groupMembership`.
         var groupID: UUID?
+        /// Its rows, in split tree order; empty draws the whole tab as one.
+        var panes: [Pane] = []
 
         /// The key a new pin (or group membership) for this tab is stored under.
         var pinKey: String? { surfaceIDs.first }
@@ -248,6 +250,11 @@ enum VerticalTabs {
             if index < 8 { return index + 1 }
             if index == list.count - 1 { return 9 }
             return nil
+        }
+
+        /// A row's shortcut label: only a tab's first split carries it.
+        func shortcutNumber(for pane: Pane) -> Int? {
+            pane.isPrimaryPane ? shortcutNumber(for: pane.tabID) : nil
         }
 
         /// The tab a goto_tab shortcut selects. Numbers past the end pick the last

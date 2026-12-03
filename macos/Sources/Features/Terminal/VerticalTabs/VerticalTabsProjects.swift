@@ -13,36 +13,51 @@ extension VerticalTabs {
         var label: String
         var icon: ProjectIcon?
         var isCollapsed: Bool
-        /// In the manual (native) relative order.
-        var tabs: [Tab]
+        /// Its rows, each split under its own project: in the manual
+        /// (native) tab order, then split tree order.
+        var panes: [Pane]
+
+        /// The tabs with a row here, in order.
+        var tabIDs: [ObjectIdentifier] { uniqued(panes.map(\.tabID)) }
     }
 
     struct ProjectProjection: Equatable {
         var sections: [ProjectSection] = []
-        /// Every Open tab in sidebar order, collapsed projects' included.
+        /// Every Open tab in sidebar order, collapsed projects' included:
+        /// where each tab's first split sits (it carries `Cmd+N`).
         var visualOpen: [Tab] = []
-        /// Tabs in collapsed projects.
+        /// Tabs whose every row is in a collapsed project.
         var hidden: Set<ObjectIdentifier> = []
     }
 
-    /// Buckets Open tabs by project, keeping their relative order. Projects
-    /// listed in `order` come first, in that order; the rest follow in
-    /// first-appearance order, Other last.
+    /// Whole-tab rows keyed by tab.
     static func projectSections(
         open: [Tab], identities: [ObjectIdentifier: ProjectIdentity], order: [String],
         collapsed: Set<String>, home: String = NSHomeDirectory()
     ) -> ProjectProjection {
+        let byRow = Dictionary(identities.map { (RowID.tab($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        return projectSections(open: open, rowIdentities: byRow, order: order, collapsed: collapsed, home: home)
+    }
+
+    /// Buckets Open tabs' rows by project, keeping their relative order. A
+    /// split tab's rows can land under different projects. Projects listed
+    /// in `order` come first, in that order; the rest follow in
+    /// first-appearance order, Other last.
+    static func projectSections(
+        open: [Tab], rowIdentities identities: [RowID: ProjectIdentity], order: [String],
+        collapsed: Set<String>, home: String = NSHomeDirectory()
+    ) -> ProjectProjection {
         var buckets: [String: ProjectSection] = [:]
         var appearance: [String] = []
-        for tab in open {
-            let identity = identities[tab.id] ?? .other
+        for pane in open.flatMap(\.shownPanes) {
+            let identity = identities[pane.id] ?? .other
             if buckets[identity.id] == nil {
                 appearance.append(identity.id)
                 buckets[identity.id] = ProjectSection(
                     id: identity.id, label: identity.label, icon: identity.icon,
-                    isCollapsed: collapsed.contains(identity.id), tabs: [])
+                    isCollapsed: collapsed.contains(identity.id), panes: [])
             }
-            buckets[identity.id]?.tabs.append(tab)
+            buckets[identity.id]?.panes.append(pane)
         }
         let listed = order.filter { buckets[$0] != nil }
         let listedSet = Set(listed)
@@ -57,8 +72,13 @@ extension VerticalTabs {
         }
 
         var result = ProjectProjection(sections: sections)
-        result.visualOpen = sections.flatMap(\.tabs)
-        result.hidden = Set(sections.filter(\.isCollapsed).flatMap { $0.tabs.map(\.id) })
+        let rows = sections.flatMap(\.panes)
+        let byID = Dictionary(open.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // A tab goes where its first split is; a tab without one where it first shows.
+        let primaries = uniqued(rows.filter(\.isPrimaryPane).map(\.tabID))
+        result.visualOpen = uniqued(primaries + rows.map(\.tabID)).compactMap { byID[$0] }
+        let shown = Set(sections.filter { !$0.isCollapsed }.flatMap(\.tabIDs))
+        result.hidden = Set(open.map(\.id)).subtracting(shown)
         return result
     }
 

@@ -999,7 +999,7 @@ struct VerticalTabsModelTests {
     @MainActor @Test func historyPeekOnlyHandlesPlainEscapeWithoutEditingRenameState() throws {
         let store = VerticalTabsStore()
         store.isHistoryPeeking = true
-        store.renamingID = id(0)
+        store.renamingID = .tab(id(0))
         let group = UUID()
         store.renamingGroupID = group
 
@@ -1017,7 +1017,7 @@ struct VerticalTabsModelTests {
         #expect(store.dismissHistoryPeek())
         #expect(!store.isHistoryPeeking)
         #expect(!store.dismissHistoryPeek())
-        #expect(store.renamingID == id(0))
+        #expect(store.renamingID == .tab(id(0)))
         #expect(store.renamingGroupID == group)
     }
 

@@ -153,7 +153,7 @@ struct VerticalTabsProjectGroupingTests {
     @Test func bucketsKeepManualOrderAndFirstAppearance() {
         let result = project()
         #expect(result.sections.map(\.label) == ["a", "b", "c", "Other"])
-        #expect(result.sections.map { $0.tabs.map(\.id) } == [ids([0, 2]), ids([1, 4]), ids([5]), ids([3])])
+        #expect(result.sections.map { $0.tabIDs } == [ids([0, 2]), ids([1, 4]), ids([5]), ids([3])])
         #expect(result.visualOpen.map(\.id) == ids([0, 2, 1, 4, 5, 3]))
         #expect(result.hidden.isEmpty)
     }
@@ -292,7 +292,7 @@ struct VerticalTabsProjectGroupingTests {
         let result = VerticalTabs.projectSections(
             open: (0...6).map { tab($0) }, identities: identities, order: ["/Users/p/src/a"],
             collapsed: [], home: home)
-        #expect(result.sections.first?.tabs.map(\.id) == ids([0, 2, 6]))
+        #expect(result.sections.first?.tabIDs == ids([0, 2, 6]))
     }
 
     @Test func pinningKeepsAHiddenGroupInterleaved() {

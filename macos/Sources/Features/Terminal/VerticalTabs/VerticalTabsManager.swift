@@ -30,6 +30,11 @@ final class VerticalTabsManager: NSObject {
     /// Live surface keys at the last check, and when keys stopped being live.
     private var liveGroupKeys = Set<String>()
     private var goneGroupKeys: [String: Date] = [:]
+    /// Each split's own title activity, platform and directory, by surface;
+    /// kept here (not per window) so they follow a split to another tab.
+    private var surfaceTracks: [UUID: VerticalTabsSurfaceTrack] = [:]
+    /// A split picked in a sidebar, until it has focus; see `Agent.Pick`.
+    private var pick: VerticalTabs.Agent.Pick?
 
     /// How long a closed tab's group membership waits for an undo.
     private var groupUndoGrace: TimeInterval {
@@ -127,6 +132,14 @@ final class VerticalTabsManager: NSObject {
             self?.syncSiblingFrames(of: window)
         })
 
+        // A ring is its split's activity (a split hidden by zoom rings too).
+        observers.append(center.addObserver(
+            forName: .ghosttyBellDidRing, object: nil, queue: .main
+        ) { [weak self] n in
+            guard let surface = n.object as? Ghostty.SurfaceView else { return }
+            self?.surfaceTracks[surface.id]?.lastActive = Date()
+        })
+
         // `vertical-tabs-*` keys live-reload with the rest of the config.
         observers.append(center.addObserver(
             forName: .ghosttyConfigDidChange, object: nil, queue: .main
@@ -180,7 +193,8 @@ final class VerticalTabsManager: NSObject {
         if settings.width != previousWidth {
             applyWidth()
         } else if previous.groupByProject != settings.config.groupByProject
-                    || previous.largeProjectIcons != settings.config.largeProjectIcons {
+                    || previous.largeProjectIcons != settings.config.largeProjectIcons
+                    || previous.showSplits != settings.config.showSplits {
             // Rows, sections and the native order all follow these.
             refreshAll()
         }
@@ -302,8 +316,74 @@ final class VerticalTabsManager: NSObject {
 
     /// The user picked this tab outright (sidebar click, Cmd+1…9): its
     /// reply acks without the dwell, even if a walk landed on it before.
-    func markExplicitSelection(_ window: TerminalWindow) {
+    /// A picked split acks only once it has focus, never the split before it.
+    func markExplicitSelection(_ window: TerminalWindow, surface: Ghostty.SurfaceView? = nil) {
         tracker(for: window).enteredDirectionally = false
+        pick = surface.map { .init(window: ObjectIdentifier(window), surfaceID: $0.id, since: Date()) }
+    }
+
+    // MARK: Splits
+
+    /// A split's track, made (and its title watched) on first sight.
+    func surfaceTrack(for surface: Ghostty.SurfaceView) -> VerticalTabsSurfaceTrack {
+        if let track = surfaceTracks[surface.id], track.surface === surface { return track }
+        let track = VerticalTabsSurfaceTrack(surface: surface, title: MainActor.assumeIsolated { surface.title })
+        let id = surface.id
+        // Only changes after now: subscribing (at launch, or a new split) isn't activity.
+        track.titleCancellable = MainActor.assumeIsolated { surface.$title }
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] title in self?.surfaceTitleDidChange(id, to: title) }
+        surfaceTracks[id] = track
+        return track
+    }
+
+    /// The split's last title change or bell, if any.
+    func surfaceActivity(_ id: UUID) -> Date? { surfaceTracks[id]?.lastActive }
+
+    private func surfaceTitleDidChange(_ id: UUID, to title: String) {
+        guard isEnabled, let track = surfaceTracks[id] else { return }
+        track.noteTitle(title)
+        // An unfocused split's title never reaches its window's title.
+        if let group = track.surface?.window?.tabGroup, let host = hosts[ObjectIdentifier(group)] {
+            host.scheduleRefresh()
+        } else {
+            hosts.values.forEach { $0.scheduleRefresh() }
+        }
+    }
+
+    /// Follows a tab's splits: rows appear, go, zoom and resize with them.
+    /// A divider drag only resizes, so it subscribes nothing new.
+    func watchSplits(of controller: BaseTerminalController, tracker: WindowTracker) {
+        guard tracker.watchedController !== controller else { return }
+        tracker.watchedController = controller
+        tracker.treeShape = .init(controller.surfaceTree)
+        controller.surfaceTree.forEach { _ = surfaceTrack(for: $0) }
+        tracker.treeCancellable = controller.$surfaceTree
+            .dropFirst()
+            .sink { [weak self, weak tracker, weak controller] tree in
+                // `@Published` fires before the change lands: `tree` is the new one.
+                guard let self, let tracker else { return }
+                tree.forEach { _ = self.surfaceTrack(for: $0) }
+                let shape = WindowTracker.TreeShape(tree)
+                let reshaped = shape != tracker.treeShape
+                tracker.treeShape = shape
+                guard let group = controller?.window?.tabGroup, let host = self.hosts[ObjectIdentifier(group)] else {
+                    return
+                }
+                // Splits added, closed or zoomed show now; a resize can wait.
+                if reshaped {
+                    DispatchQueue.main.async { [weak host] in host?.refresh() }
+                } else {
+                    host.scheduleRefresh()
+                }
+            }
+    }
+
+    /// Forgets splits that closed (or sit only in an undo stack).
+    private func pruneSurfaceTracks() {
+        let live = Set(terminalWindows.flatMap { $0.terminalController.map { Array($0.surfaceTree).map(\.id) } ?? [] })
+        surfaceTracks = surfaceTracks.filter { $0.value.surface != nil && live.contains($0.key) }
     }
 
     /// A split's working directory changed (OSC 7): its row's folder, icon
@@ -398,6 +478,7 @@ final class VerticalTabsManager: NSObject {
 
     func refreshAll() {
         guard isEnabled else { return }
+        pruneSurfaceTracks()
 
         // Make sure every group with a visible window has a host.
         for window in terminalWindows where window.tabbingMode != .disallowed {
@@ -496,11 +577,13 @@ final class VerticalTabsManager: NSObject {
         }
         // Moving focus between splits changes which reply is being read, and
         // the row's folder and platform (a renamed tab's title doesn't change).
+        // Split rows show which split is focused: refresh now, not after the
+        // usual coalescing delay.
         tracker.focusObservation = window.observe(\.firstResponder, options: []) { [weak self, weak window] _, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.evaluateAck()
-                if let group = window?.tabGroup { self.hosts[ObjectIdentifier(group)]?.scheduleRefresh() }
+                if let group = window?.tabGroup { self.hosts[ObjectIdentifier(group)]?.refresh() }
             }
         }
         trackers[key] = tracker
@@ -611,7 +694,17 @@ final class VerticalTabsManager: NSObject {
         ackTimer = nil
         guard let client = agentClient else { return }
         let now = Date()
-        let surface = visiblyFocusedSurface
+        var surface = visiblyFocusedSurface
+        if let pick {
+            let window = surface?.window.map(ObjectIdentifier.init)
+            if pick.isSettled(surfaceID: surface?.id, now: now) {
+                self.pick = nil
+            } else if !pick.allowsAck(window: window, surfaceID: surface?.id, now: now) {
+                // The picked window's old split still has focus: hold off.
+                surface = nil
+                evaluateAckLater(at: pick.since.addingTimeInterval(VerticalTabs.Agent.Pick.timeout))
+            }
+        }
         let id = surface?.id.uuidString
         if id != ackFocus?.surfaceID { ackFocus = id.map { .init(surfaceID: $0, since: now) } }
         // A directional arrival's dwell lasts one visit to its window: coming
@@ -809,6 +902,21 @@ final class WindowTracker {
     var lastPwd: String?
     /// Watches split focus for acknowledging agent replies.
     var focusObservation: NSKeyValueObservation?
+    /// Watches the split tree; see `VerticalTabsManager.watchSplits`.
+    weak var watchedController: BaseTerminalController?
+    var treeCancellable: AnyCancellable?
+    var treeShape: TreeShape?
+
+    /// What a split tree change can change in the rows, short of a resize.
+    struct TreeShape: Equatable {
+        let leaves: [UUID]
+        let zoomed: [UUID]
+
+        init(_ tree: SplitTree<Ghostty.SurfaceView>) {
+            leaves = tree.map(\.id)
+            zoomed = tree.zoomed?.leaves().map(\.id) ?? []
+        }
+    }
 
     private var titleObservation: NSKeyValueObservation?
     private var bellCancellable: AnyCancellable?

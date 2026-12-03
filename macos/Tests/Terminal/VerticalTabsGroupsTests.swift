@@ -767,7 +767,7 @@ struct VerticalTabsGroupsTests {
     @Test func runsOfGroupedRowsBecomeCards() {
         func row(_ index: Int, _ group: UUID?) -> VerticalTabRow {
             VerticalTabRow(
-                id: id(index), title: "", platform: .terminal, folder: nil, bell: false, age: nil, shortcut: nil,
+                id: .tab(id(index)), tabID: id(index), title: "", platform: .terminal, folder: nil, bell: false, age: nil, shortcut: nil,
                 isSelected: false, isPinned: false, groupID: group)
         }
         let info = { (group: UUID) in
@@ -778,13 +778,13 @@ struct VerticalTabsGroupsTests {
         #expect(items.count == 4)
         if case .group(let first, let rows) = items[1] {
             #expect(first.id == g1)
-            #expect(rows.map(\.id) == ids([1, 2]))
+            #expect(rows.map(\.tabID) == ids([1, 2]))
         } else {
             Issue.record("expected a card")
         }
         if case .group(let second, let rows) = items[2] {
             #expect(second.id == g2)
-            #expect(rows.map(\.id) == ids([3]))
+            #expect(rows.map(\.tabID) == ids([3]))
         } else {
             Issue.record("expected a card")
         }

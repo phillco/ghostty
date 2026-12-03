@@ -4,7 +4,11 @@ import SwiftUI
 
 /// One row as the sidebar draws it.
 struct VerticalTabRow: Identifiable, Equatable {
-    let id: ObjectIdentifier
+    let id: VerticalTabs.RowID
+    /// The tab (window) this row belongs to: order, pins and groups are its.
+    let tabID: ObjectIdentifier
+    /// The split this row is; nil for a whole-tab row.
+    var surfaceID: UUID?
     let title: String
     /// A provisional `agentd` auto-title: drawn in italics.
     var isProvisionalTitle = false
@@ -20,6 +24,12 @@ struct VerticalTabRow: Identifiable, Equatable {
     let age: String?
     let shortcut: Int?
     var isSelected: Bool
+    /// Another split on screen in the selected tab: a dashed outline.
+    var isVisiblePartner = false
+    /// The tab's first split, or its only row.
+    var isPrimaryPane = true
+    /// The split icon; nil unless the tab has several rows.
+    var split: VerticalTabs.SplitBadge?
     let isPinned: Bool
     /// `agentd` status; nil for plain shells or without the daemon.
     var status: VerticalTabs.Agent.Display?
@@ -40,6 +50,8 @@ struct VerticalTabRow: Identifiable, Equatable {
     var projectLabel: String?
 
     var inProjectGroup: Bool { projectLabel != nil }
+    /// Closing it closes just this split.
+    var isSplit: Bool { split != nil }
 }
 
 /// A Group by Project header and its rows.
@@ -52,6 +64,8 @@ struct VerticalTabProjectInfo: Identifiable, Equatable {
     var path: String?
     var isCollapsed: Bool
     var rows: [VerticalTabRow]
+    /// Tabs with a row here (a split tab counts once).
+    var tabCount = 0
 }
 
 /// A tab group as the sidebar draws it.
@@ -72,7 +86,7 @@ final class VerticalTabsStore: ObservableObject {
     /// The History drawer: `TabHistory` as this sidebar shows it.
     @Published var history = VerticalTabs.HistoryState()
     @Published var isHistoryPeeking = false
-    @Published var renamingID: ObjectIdentifier?
+    @Published var renamingID: VerticalTabs.RowID?
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
     @Published var renamingGroupID: UUID?
@@ -80,10 +94,12 @@ final class VerticalTabsStore: ObservableObject {
     @Published var projects: [VerticalTabProjectInfo] = []
     @Published var groupsByProject = false
     /// Each Open row's project, while grouping by project.
-    var projectOf: [ObjectIdentifier: String] = [:]
-    /// The row (or group) being dragged, and where it would land. A
+    var projectOf: [VerticalTabs.RowID: String] = [:]
+    /// The tab (or group) being dragged, and where it would land. A
     /// cancelled drag leaves them set; `dragPayload` proves a drop is that drag.
     var draggingID: ObjectIdentifier?
+    /// The row the tab was dragged by: under Group by Project, its project.
+    var draggingRowID: VerticalTabs.RowID?
     var draggingGroupID: UUID?
     /// A project header being dragged to reorder projects.
     var draggingProjectID: String?
@@ -133,9 +149,9 @@ final class VerticalTabsStore: ObservableObject {
     struct DropIndicator: Equatable {
         enum Mark: Equatable {
             /// An insertion line before or after a row.
-            case line(ObjectIdentifier, after: Bool)
+            case line(VerticalTabs.RowID, after: Bool)
             /// The row outlined: dropping makes a group of the two tabs.
-            case makeGroup(ObjectIdentifier)
+            case makeGroup(VerticalTabs.RowID)
             /// A line just outside a group's card.
             case groupEdge(UUID, after: Bool)
             /// Only the card brightens (a drop onto its header or pill).
@@ -166,18 +182,43 @@ final class VerticalTabsStore: ObservableObject {
         (pinned + open).filter { $0.groupID == group }
     }
 
-    /// Moves the selection highlight now, before the window switch catches up.
-    func markSelected(_ id: ObjectIdentifier) {
+    /// Every row in sidebar order (each project's, under Group by Project).
+    var allRows: [VerticalTabRow] { pinned + (groupsByProject ? projects.flatMap(\.rows) : open) }
+
+    /// The rows drawn next to `id` (its section, card or project), for drop lines.
+    func neighbors(of id: VerticalTabs.RowID) -> [VerticalTabRow] {
+        if pinned.contains(where: { $0.id == id }) { return pinned }
+        if groupsByProject, let project = projects.first(where: { $0.rows.contains { $0.id == id } }) {
+            return project.rows
+        }
+        return open
+    }
+
+    /// Moves the selection highlight now, before the window switch catches up:
+    /// `id` selected, the rest of its tab's splits on screen beside it.
+    func markSelected(_ id: VerticalTabs.RowID) {
+        guard let target = allRows.first(where: { $0.id == id }) ?? open.first(where: { $0.id == id }) else { return }
+        // Reaching a split hidden by zoom unzooms (or zooms it instead).
+        let revealsAll = target.split?.isHiddenByZoom ?? false
         func mark(_ rows: [VerticalTabRow]) -> [VerticalTabRow] {
             rows.map { row in
                 var row = row
                 row.isSelected = row.id == id
+                row.isVisiblePartner = row.tabID == target.tabID && row.id != id
+                    && (revealsAll || !(row.split?.isHiddenByZoom ?? false))
+                row.split?.isLit = row.isSelected || row.isVisiblePartner
                 return row
             }
         }
         let (p, o) = (mark(pinned), mark(open))
         if p != pinned { pinned = p }
         if o != open { open = o }
+        let marked = projects.map { project in
+            var project = project
+            project.rows = mark(project.rows)
+            return project
+        }
+        if marked != projects { projects = marked }
     }
 }
 
@@ -202,9 +243,14 @@ final class VerticalTabsGroupHost {
     /// The tab a previous/next step is switching to: its reply acks only after
     /// the dwell. Cleared once any tab becomes main.
     var directionalTarget: ObjectIdentifier?
-    /// A tab clicked in the sidebar that AppKit hasn't selected yet. Refreshes
-    /// in between keep showing it selected, so the highlight never bounces back.
-    private var pendingSelection: ObjectIdentifier?
+    /// A row clicked in the sidebar that AppKit hasn't focused yet: its tab,
+    /// and its split (nil for a whole-tab row). Refreshes in between keep
+    /// showing it selected, so the highlight never bounces back. Held until
+    /// that split has keyboard focus, or `pendingTimeout` passes.
+    private var pendingSelection: (tabID: ObjectIdentifier, surfaceID: UUID?, since: Date)?
+    private static let pendingTimeout: TimeInterval = 0.5
+    /// What each row is, as of the last refresh.
+    private var paneRefs: [VerticalTabs.RowID: (tabID: ObjectIdentifier, surfaceID: UUID?, isPrimary: Bool)] = [:]
     /// Seconds until a visible active turn's elapsed age changes; nil for none.
     private(set) var nextAgentTick: TimeInterval?
     /// The order and grouping as of the last refresh.
@@ -218,10 +264,15 @@ final class VerticalTabsGroupHost {
     private var repeatClickMonitor: Any?
     /// Group by Project's sections as of the last refresh; empty while off.
     private(set) var projection = VerticalTabs.ProjectProjection()
-    /// Each Open tab's project as of the last refresh.
-    private var projectIDs: [ObjectIdentifier: String] = [:]
+    /// Each Open row's project as of the last refresh.
+    private var projectOfRow: [VerticalTabs.RowID: String] = [:]
+    /// Each Open tab's focused split's project: what selecting it expands.
+    private var focusedProjectOfTab: [ObjectIdentifier: String] = [:]
+    /// Every project an Open tab has a row in.
+    private var projectsOfTab: [ObjectIdentifier: Set<String>] = [:]
 
     private var groupsByProject: Bool { manager.settings.config.groupByProject }
+    private var showSplits: Bool { manager.settings.config.showSplits }
 
     init(tabGroup: NSWindowTabGroup, manager: VerticalTabsManager) {
         self.tabGroup = tabGroup
@@ -299,12 +350,10 @@ final class VerticalTabsGroupHost {
         guard let tabGroup else { return }
         let windows = tabGroup.windows.compactMap { $0 as? TerminalWindow }
         let selectedWindow = tabGroup.selectedWindow
-        if let pending = pendingSelection, !windows.contains(where: { ObjectIdentifier($0) == pending }) {
-            pendingSelection = nil
-        }
-        let selectedID = pendingSelection ?? selectedWindow.map(ObjectIdentifier.init)
+        settlePendingSelection(windows: windows)
+        let selectedID = pendingSelection?.tabID ?? selectedWindow.map(ObjectIdentifier.init)
 
-        windowsByID = Dictionary(uniqueKeysWithValues: windows.map { (ObjectIdentifier($0), $0) })
+        windowsByID = Dictionary(windows.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { a, _ in a })
         // Acked replies already show as read.
         let agents = manager.displayedAgentSnapshot
         // Every matched split's session, for `setTabGroups`.
@@ -313,6 +362,7 @@ final class VerticalTabsGroupHost {
             let tracker = manager.tracker(for: window)
             tracker.syncBackdrop(in: window, color: window.preferredBackgroundColor)
             let controller = window.terminalController
+            if let controller { manager.watchSplits(of: controller, tracker: tracker) }
             let parsed = VerticalTabs.parseTitle(window.title)
             let platform = VerticalTabs.resolvePlatform(parsed.platform, last: tracker.lastPlatform)
             tracker.lastPlatform = platform.last
@@ -349,7 +399,7 @@ final class VerticalTabsGroupHost {
                 terminalTitle: parsed.text.isEmpty ? window.title : parsed.text,
                 hasCustomTitle: Self.hasCustomTitle(controller),
                 session: titleSession)
-            return VerticalTabs.Tab(
+            var tab = VerticalTabs.Tab(
                 id: ObjectIdentifier(window),
                 surfaceIDs: surfaces.map(\.id.uuidString),
                 title: tabTitle.text,
@@ -367,7 +417,24 @@ final class VerticalTabsGroupHost {
                 agentEdge: agentEdge,
                 groupID: tracker.claimedGroupID
             )
+            if let controller {
+                tab.panes = panes(of: tab, window: window, controller: controller, tracker: tracker, agents: agents)
+            }
+            if tab.panes.count > 1 {
+                // The focused split names the tab (History, group names), and
+                // any split's activity keeps it from Close Idle Tabs.
+                if let focusedPane = tab.panes.first(where: \.isFocusedInTab) { tab.title = focusedPane.title }
+                let paneActivity = tab.panes.compactMap { $0.surfaceID.flatMap { manager.surfaceActivity($0) } }
+                tab.idleSince = ([tab.idleSince].compactMap { $0 } + paneActivity).max()
+            }
+            return tab
         }
+        tabs = VerticalTabs.dedupingPanes(tabs)
+        var refs: [VerticalTabs.RowID: (tabID: ObjectIdentifier, surfaceID: UUID?, isPrimary: Bool)] = [:]
+        for tab in tabs {
+            for pane in tab.shownPanes { refs[pane.id] = (tab.id, pane.surfaceID, pane.isPrimaryPane) }
+        }
+        paneRefs = refs
 
         updatePinKeys()
 
@@ -385,10 +452,22 @@ final class VerticalTabsGroupHost {
         let byProject = groupsByProject
         let icons = VerticalTabsProjectIconStore.shared
         sections = VerticalTabs.sections(tabs: tabs, pins: pins)
-        let identities = byProject
-            ? Dictionary(sections.open.map { ($0.id, icons.identity(forPath: $0.path)) }, uniquingKeysWith: { a, _ in a })
+        let identities: [VerticalTabs.RowID: VerticalTabs.ProjectIdentity] = byProject
+            ? Dictionary(
+                sections.open.flatMap(\.shownPanes).map { ($0.id, icons.identity(forPath: $0.path)) },
+                uniquingKeysWith: { a, _ in a })
             : [:]
-        projectIDs = identities.mapValues(\.id)
+        projectOfRow = identities.mapValues(\.id)
+        var focusedProjects: [ObjectIdentifier: String] = [:]
+        var tabProjects: [ObjectIdentifier: Set<String>] = [:]
+        if byProject {
+            for tab in sections.open {
+                focusedProjects[tab.id] = projectOfRow[tab.focusedRowID]
+                tabProjects[tab.id] = Set(tab.shownPanes.compactMap { projectOfRow[$0.id] })
+            }
+        }
+        focusedProjectOfTab = focusedProjects
+        projectsOfTab = tabProjects
         expandForNewSelection(selectedID)
         let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let collapsedGroupTabs = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
@@ -396,9 +475,9 @@ final class VerticalTabsGroupHost {
             // Never hide this window's own selection: another window may
             // have collapsed its project.
             var collapsed = settings.collapsedProjects
-            if let selectedID, let project = projectIDs[selectedID] { collapsed.remove(project) }
+            if let selectedID, let project = focusedProjectOfTab[selectedID] { collapsed.remove(project) }
             projection = VerticalTabs.projectSections(
-                open: sections.open, identities: identities, order: settings.projectOrder,
+                open: sections.open, rowIdentities: identities, order: settings.projectOrder,
                 collapsed: collapsed)
             sections.open = projection.visualOpen
             // Open's manual groups aren't drawn, so they hide nothing.
@@ -412,37 +491,45 @@ final class VerticalTabsGroupHost {
         var nextTick: TimeInterval?
         func rows(_ list: [VerticalTabs.Tab], pinned: Bool) -> [VerticalTabRow] {
             let inProject = byProject && !pinned
-            return list.map { tab in
-                if let since = tab.agent?.turnSince {
-                    let tick = VerticalTabs.Agent.nextElapsedTick(since: since, now: now)
-                    nextTick = min(nextTick ?? tick, tick)
+            return list.flatMap { tab in
+                tab.shownPanes.map { pane in
+                    if let since = pane.agent?.turnSince {
+                        let tick = VerticalTabs.Agent.nextElapsedTick(since: since, now: now)
+                        nextTick = min(nextTick ?? tick, tick)
+                    }
+                    return VerticalTabRow(
+                        id: pane.id,
+                        tabID: tab.id,
+                        surfaceID: pane.surfaceID,
+                        title: pane.title,
+                        isProvisionalTitle: pane.isProvisionalTitle,
+                        titleSuggestion: pane.titleSuggestion,
+                        platform: pane.platform,
+                        folder: pane.folder,
+                        path: VerticalTabs.abbreviatedPath(pane.path),
+                        projectIcon: inProject ? nil : icons.icon(forPath: pane.path),
+                        bell: pane.bell,
+                        age: VerticalTabs.Agent.ageText(
+                            summary: pane.agent, fallback: pane.lastActive, now: now),
+                        // One per tab, on its first split: Ghostty's goto_tab addresses tabs.
+                        shortcut: sections.shortcutNumber(for: pane),
+                        isSelected: pane.isFocusedPane,
+                        isVisiblePartner: pane.isVisiblePartner,
+                        isPrimaryPane: pane.isPrimaryPane,
+                        split: pane.split,
+                        isPinned: pinned,
+                        status: pane.agent?.display,
+                        awaitingKind: pane.agent?.awaitingKind ?? "",
+                        errorDetail: pane.agent?.errorDetail ?? "",
+                        hasActiveSplit: pane.agent?.hasActiveSplit ?? false,
+                        edge: pane.agentEdge,
+                        badge: pane.agent?.badge ?? .init(),
+                        details: pane.agent?.details ?? [],
+                        // Under a project header: no group card, no project icon.
+                        groupID: inProject ? nil : arrangement.groupOf[tab.id],
+                        projectLabel: inProject ? identities[pane.id]?.label : nil
+                    )
                 }
-                return VerticalTabRow(
-                    id: tab.id,
-                    title: tab.title,
-                    isProvisionalTitle: tab.isProvisionalTitle,
-                    titleSuggestion: tab.titleSuggestion,
-                    platform: tab.platform,
-                    folder: tab.folder,
-                    path: VerticalTabs.abbreviatedPath(tab.path),
-                    projectIcon: inProject ? nil : icons.icon(forPath: tab.path),
-                    bell: tab.bell,
-                    age: VerticalTabs.Agent.ageText(
-                        summary: tab.agent, fallback: tab.lastActive, now: now),
-                    shortcut: sections.shortcutNumber(for: tab.id),
-                    isSelected: tab.isSelected,
-                    isPinned: pinned,
-                    status: tab.agent?.display,
-                    awaitingKind: tab.agent?.awaitingKind ?? "",
-                    errorDetail: tab.agent?.errorDetail ?? "",
-                    hasActiveSplit: tab.agent?.hasActiveSplit ?? false,
-                    edge: tab.agentEdge,
-                    badge: tab.agent?.badge ?? .init(),
-                    details: tab.agent?.details ?? [],
-                    // Under a project header: no group card, no project icon.
-                    groupID: inProject ? nil : arrangement.groupOf[tab.id],
-                    projectLabel: inProject ? identities[tab.id]?.label : nil
-                )
             }
         }
         let pinnedRows = rows(sections.pinned, pinned: true)
@@ -454,11 +541,13 @@ final class VerticalTabsGroupHost {
             VerticalTabProjectInfo(
                 id: section.id, label: section.label, icon: section.icon,
                 path: VerticalTabs.abbreviatedPath(section.id.isEmpty ? nil : section.id),
-                isCollapsed: section.isCollapsed, rows: section.tabs.compactMap { rowsByID[$0.id] })
+                isCollapsed: section.isCollapsed, rows: section.panes.compactMap { rowsByID[$0.id] },
+                tabCount: section.tabIDs.count)
         }
         if store.groupsByProject != byProject { store.groupsByProject = byProject }
         if store.projects != projects { store.projects = projects }
-        store.projectOf = projectIDs
+        store.projectOf = projectOfRow
+        if let renaming = store.renamingID, paneRefs[renaming] == nil { store.renamingID = nil }
         var infos: [UUID: VerticalTabGroupInfo] = [:]
         for id in arrangement.groupIDs {
             guard let record = groupRecords[id] else { continue }
@@ -485,10 +574,124 @@ final class VerticalTabsGroupHost {
         manager.scheduleHistoryRefresh()
 
         // Rows first: the sidebar's first frame in a newly selected tab is current.
-        if pendingSelection == nil, let selected = selectedWindow as? TerminalWindow,
-           hostingView.window !== selected {
+        if let selected = selectedWindow as? TerminalWindow, hostingView.window !== selected,
+           pendingSelection.map({ $0.tabID == ObjectIdentifier(selected) }) ?? true {
             attach(to: selected)
         }
+    }
+
+    /// Drops a pending pick once it's done (its split has keyboard focus, or
+    /// its tab is selected for a whole-tab row), gone, or timed out.
+    private func settlePendingSelection(windows: [TerminalWindow]) {
+        guard let pending = pendingSelection else { return }
+        guard let window = windows.first(where: { ObjectIdentifier($0) == pending.tabID }),
+              Date().timeIntervalSince(pending.since) < Self.pendingTimeout else {
+            pendingSelection = nil
+            return
+        }
+        let selected = window.tabGroup?.selectedWindow === window
+        if let surfaceID = pending.surfaceID {
+            if selected, (window.firstResponder as? Ghostty.SurfaceView)?.id == surfaceID { pendingSelection = nil }
+        } else if selected {
+            pendingSelection = nil
+        }
+    }
+
+    /// The split a tab shows as focused: a pending pick, then the window's
+    /// first responder, then the controller's focused split, then the first.
+    private func focusedSurface(
+        of window: TerminalWindow, controller: BaseTerminalController, leaves: [Ghostty.SurfaceView]
+    ) -> Ghostty.SurfaceView? {
+        if let pending = pendingSelection, pending.tabID == ObjectIdentifier(window), let id = pending.surfaceID,
+           let surface = leaves.first(where: { $0.id == id }) {
+            return surface
+        }
+        if let responder = window.firstResponder as? Ghostty.SurfaceView, leaves.contains(where: { $0 === responder }) {
+            return responder
+        }
+        if let focused = controller.focusedSurface, leaves.contains(where: { $0 === focused }) { return focused }
+        return leaves.first
+    }
+
+    /// A tab's rows: one per split in tree order (stable as focus moves),
+    /// or the whole tab as one row with `vertical-tabs-show-splits` off.
+    private func panes(
+        of tab: VerticalTabs.Tab, window: TerminalWindow, controller: BaseTerminalController,
+        tracker: WindowTracker, agents: VerticalTabs.Agent.Snapshot
+    ) -> [VerticalTabs.Pane] {
+        let tree = controller.surfaceTree
+        guard let root = tree.root else { return [] }
+        guard showSplits else { return [.init(wholeTab: tab)] }
+        let leaves = root.leaves()
+        guard leaves.count > 1 else {
+            // One split: the tab's own row, as that split. Its own activity
+            // still counts (a split just moved here keeps its age).
+            var pane = VerticalTabs.Pane(wholeTab: tab, id: .surface(leaves[0].id), surfaceID: leaves[0].id)
+            let own = manager.surfaceTrack(for: leaves[0]).lastActive
+            if let own, tracker.lastActive.map({ own > $0 }) ?? true {
+                pane.lastActive = own
+            }
+            return [pane]
+        }
+        let focused = focusedSurface(of: window, controller: controller, leaves: leaves)
+        let zoomed: Set<Int>? = tree.isZoomed ? tree.zoomed.map { node in
+            let views = node.leaves()
+            return Set(leaves.indices.filter { index in views.contains { $0 === leaves[index] } })
+        } : nil
+        let focus = VerticalTabs.paneFocus(
+            count: leaves.count, focused: leaves.firstIndex { $0 === focused }, zoomed: zoomed,
+            tabSelected: tab.isSelected)
+        var panes = leaves.indices.map { index in
+            splitPane(leaves[index], focus: focus[index], tab: tab, controller: controller, tracker: tracker,
+                      agents: agents)
+        }
+        let badges = VerticalTabs.splitBadges(
+            ids: leaves.map(\.id), titles: panes.map(\.title), rects: VerticalTabs.splitRects(tree), focus: focus)
+        for index in panes.indices { panes[index].split = badges?[index] }
+        return panes
+    }
+
+    /// One split's row: its own title, directory, platform, bell, age and
+    /// `agentd` session (an unread reply marks only its own split).
+    private func splitPane(
+        _ surface: Ghostty.SurfaceView, focus: VerticalTabs.PaneFocus, tab: VerticalTabs.Tab,
+        controller: BaseTerminalController, tracker: WindowTracker, agents: VerticalTabs.Agent.Snapshot
+    ) -> VerticalTabs.Pane {
+        let track = manager.surfaceTrack(for: surface)
+        let parsed = VerticalTabs.parseTitle(surface.title)
+        let platform = VerticalTabs.resolvePlatform(parsed.platform, last: track.lastPlatform)
+        track.lastPlatform = platform.last
+        let reported = surface.pwd.flatMap { $0.isEmpty ? nil : $0 }
+        if let reported { track.lastPwd = reported }
+        let pwd = reported ?? track.lastPwd ?? (focus.isPrimaryPane ? tracker.lastPwd : nil)
+            ?? surface.initialWorkingDirectory
+        let folder = VerticalTabs.folderName(forPath: pwd)
+        let session = agents.isEmpty ? nil : agents.session(for: Self.agentTerminal(surface))
+        let override = VerticalTabs.paneOverride(
+            surface: MainActor.assumeIsolated { surface.titleOverride }, tab: controller.titleOverride,
+            isPrimaryPane: focus.isPrimaryPane)
+        // A new split has no title for its first moments.
+        let terminalTitle = override ?? (parsed.text.isEmpty ? folder ?? "Terminal" : parsed.text)
+        let title = VerticalTabs.Agent.tabTitle(
+            terminalTitle: terminalTitle, hasCustomTitle: override != nil, session: session)
+        let sessions = session.map { [$0] } ?? []
+        let agentActive = VerticalTabs.Agent.date(ms: session?.lastActivityMs)
+        var pane = VerticalTabs.Pane(
+            id: .surface(surface.id), tabID: tab.id, surfaceID: surface.id, title: title.text)
+        pane.isProvisionalTitle = title.isProvisional
+        pane.titleSuggestion = title.suggestion
+        pane.folder = folder
+        pane.path = pwd
+        pane.platform = VerticalTabs.platform(platform.shown, provider: session?.provider)
+        pane.bell = surface.bell
+        pane.isFocusedInTab = focus.isFocusedInTab
+        pane.isFocusedPane = focus.isFocusedPane
+        pane.isVisiblePartner = focus.isVisiblePartner
+        pane.isPrimaryPane = focus.isPrimaryPane
+        pane.lastActive = [track.lastActive ?? tracker.shownActive, agentActive].compactMap { $0 }.max()
+        pane.agent = VerticalTabs.Agent.summary(of: sessions)
+        pane.agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
+        return pane
     }
 
     /// Keeps pins attached to their tab: records which key each tab matched and
@@ -571,9 +774,9 @@ final class VerticalTabsGroupHost {
         // main; those aren't selections.
         // Also when the selected tab's shell moved it into a collapsed project.
         guard !isReordering, let selected,
-              selected != expandedForSelection || projectIDs[selected] != expandedForProject else { return }
+              selected != expandedForSelection || focusedProjectOfTab[selected] != expandedForProject else { return }
         expandedForSelection = selected
-        expandedForProject = projectIDs[selected]
+        expandedForProject = focusedProjectOfTab[selected]
         if expandProject(of: selected) { return }
         guard let group = shownGroup(of: selected) else { return }
         updateGroup(group, refresh: false) { $0.isCollapsed = false }
@@ -585,11 +788,16 @@ final class VerticalTabsGroupHost {
         return groupsByProject && !arrangement.isPinned(id) ? nil : group
     }
 
-    /// Expands the collapsed project holding Open tab `id`, for every window
-    /// (they share the state). Returns whether `id` is under a project.
+    /// Expands the collapsed project holding Open tab `id`'s focused split,
+    /// for every window (they share the state). Returns whether `id` is under a project.
     @discardableResult
     private func expandProject(of id: ObjectIdentifier) -> Bool {
-        guard groupsByProject, let project = projectIDs[id] else { return false }
+        guard groupsByProject, let project = focusedProjectOfTab[id] else { return false }
+        return expand(project: project)
+    }
+
+    @discardableResult
+    private func expand(project: String) -> Bool {
         let settings = manager.settings
         if settings.collapsedProjects.contains(project) {
             settings.collapsedProjects.remove(project)
@@ -692,9 +900,10 @@ final class VerticalTabsGroupHost {
         /// Onto a section header: the end of Pinned or the start of Open.
         case tabToSection(ObjectIdentifier, pinned: Bool)
         case groupToSection(UUID, pinned: Bool)
-        /// Group by Project: next to an Open tab of its own project (a pinned
-        /// tab unpins into its project), keeping every group membership.
-        case reorder(ObjectIdentifier, onto: ObjectIdentifier, after: Bool)
+        /// Group by Project: next to an Open tab in `project`, where the
+        /// dragged tab has a row too (a pinned tab unpins into its project),
+        /// keeping every group membership.
+        case reorder(ObjectIdentifier, onto: ObjectIdentifier, after: Bool, project: String)
         /// A project header before or after another project.
         case project(String, onto: String, after: Bool)
     }
@@ -710,12 +919,14 @@ final class VerticalTabsGroupHost {
         switch drop {
         case let .tab(id, target, zone):
             if groupsByProject, old.unpinned.contains(target) {
-                new = canReorder(id, nextTo: target) ? old.reordering(id, to: target, after: zone == .after) : nil
+                let project = focusedProjectOfTab[target]
+                new = project.map { canReorder(id, nextTo: target, in: $0) } ?? false
+                    ? old.reordering(id, to: target, after: zone == .after) : nil
             } else {
                 new = old.movingTab(id, to: target, zone: zone)
             }
-        case let .reorder(id, target, after):
-            new = canReorder(id, nextTo: target) ? old.reordering(id, to: target, after: after) : nil
+        case let .reorder(id, target, after, project):
+            new = canReorder(id, nextTo: target, in: project) ? old.reordering(id, to: target, after: after) : nil
         case let .group(group, target, after): new = old.movingGroup(group, to: target, after: after)
         case let .tabToSection(id, pinned):
             // Open's top under Group by Project is just its project's: an Open tab stays.
@@ -726,16 +937,17 @@ final class VerticalTabsGroupHost {
         commit(new, renaming: changedGroups(old, new))
     }
 
-    /// Under Group by Project a tab only moves within its own project, or
-    /// in from Pinned (filed under its project).
-    private func canReorder(_ id: ObjectIdentifier, nextTo target: ObjectIdentifier) -> Bool {
-        guard arrangement.unpinned.contains(target) else { return false }
-        return arrangement.isPinned(id) || (projectIDs[id] != nil && projectIDs[id] == projectIDs[target])
+    /// Under Group by Project a tab only moves within a project it has a
+    /// row in, or in from Pinned (filed under its project).
+    private func canReorder(_ id: ObjectIdentifier, nextTo target: ObjectIdentifier, in project: String) -> Bool {
+        guard id != target, arrangement.unpinned.contains(target),
+              projectsOfTab[target]?.contains(project) ?? false else { return false }
+        return arrangement.isPinned(id) || (projectsOfTab[id]?.contains(project) ?? false)
     }
 
     // MARK: Projects
 
-    func projectOf(_ id: ObjectIdentifier) -> String? { projectIDs[id] }
+    func projectOf(_ id: VerticalTabs.RowID) -> String? { projectOfRow[id] }
 
     private func moveProject(_ dragged: String, to target: String, after: Bool) {
         let settings = manager.settings
@@ -756,11 +968,19 @@ final class VerticalTabsGroupHost {
         let shown = projection.sections.first { $0.id == project }?.isCollapsed
             ?? settings.collapsedProjects.contains(project)
         guard shown != collapsed else { return }
-        if collapsed, let selected = tabs.first(where: \.isSelected), projectIDs[selected.id] == project,
-           let section = projection.sections.first(where: { $0.id == project }) {
-            let hidden = sections.hidden.union(section.tabs.map(\.id))
-            if let nearest = VerticalTabs.nearestVisible(to: selected.id, in: sections.visual, hidden: hidden) {
-                select(nearest.id)
+        if collapsed, let selected = tabs.first(where: \.isSelected), focusedProjectOfTab[selected.id] == project {
+            let collapsedNow = Set(projection.sections.filter(\.isCollapsed).map(\.id)).union([project])
+            if let sibling = selected.shownPanes.first(where: {
+                $0.id != selected.focusedRowID && !collapsedNow.contains(projectOfRow[$0.id] ?? "")
+            }) {
+                // Another split of the tab stays in view: focus it instead.
+                select(sibling.id)
+            } else {
+                let hidden = sections.hidden.union(
+                    sections.open.filter { projectsOfTab[$0.id]?.isSubset(of: collapsedNow) ?? false }.map(\.id))
+                if let nearest = VerticalTabs.nearestVisible(to: selected.id, in: sections.visual, hidden: hidden) {
+                    selectTab(nearest.id)
+                }
             }
         }
         if collapsed { settings.collapsedProjects.insert(project) } else { settings.collapsedProjects.remove(project) }
@@ -784,9 +1004,10 @@ final class VerticalTabsGroupHost {
             }
             return true
         }
-        guard arrangement.unpinned.contains(id),
-              let section = projection.sections.first(where: { $0.tabs.contains { $0.id == id } }) else { return false }
-        if let (target, after) = VerticalTabs.moveTarget(id, by: amount, in: section.tabs.map(\.id)) {
+        // Within its focused split's project; a split tab's rows count once.
+        guard arrangement.unpinned.contains(id), let project = focusedProjectOfTab[id],
+              let section = projection.sections.first(where: { $0.id == project }) else { return false }
+        if let (target, after) = VerticalTabs.moveTarget(id, by: amount, in: section.tabIDs) {
             commit(arrangement.reordering(id, to: target, after: after))
         }
         return true
@@ -796,10 +1017,13 @@ final class VerticalTabsGroupHost {
     /// `VerticalTabs.groupWorkingDirectory`), else the project folder.
     func newTabDirectory(inProject project: String) -> String? {
         guard !project.isEmpty else { return nil }
-        let members = projection.sections.first { $0.id == project }?.tabs ?? []
+        let members = projection.sections.first { $0.id == project }?.panes ?? []
         let selected = tabGroup?.selectedWindow.map(ObjectIdentifier.init)
         return VerticalTabs.groupWorkingDirectory(
-            pwds: members.map(\.path), selected: selected.flatMap { id in members.firstIndex { $0.id == id } })
+            pwds: members.map(\.path),
+            selected: selected.flatMap { id in
+                members.firstIndex { $0.tabID == id && $0.isFocusedInTab } ?? members.firstIndex { $0.tabID == id }
+            })
             ?? (VerticalTabs.isDirectory(project) ? project : nil)
     }
 
@@ -814,7 +1038,7 @@ final class VerticalTabsGroupHost {
 
     private func makeTab(inProject project: String) {
         refresh()
-        let anchorID = projection.sections.first { $0.id == project }?.tabs.last?.id
+        let anchorID = projection.sections.first { $0.id == project }?.panes.last?.tabID
             ?? tabGroup?.selectedWindow.map(ObjectIdentifier.init)
         guard let anchorID, let anchor = windowsByID[anchorID], let parent = anchor.terminalController else { return }
         var config = parent.focusedSurface?.surface.map {
@@ -829,7 +1053,10 @@ final class VerticalTabsGroupHost {
             parent.ghostty, from: anchor, withBaseConfig: config, registerUndo: false, ordered: .above,
             requireTab: true, onTabCreated: { [weak self] controller in
                 guard let self, let window = controller.window as? TerminalWindow else { return }
-                if let directory { manager.tracker(for: window).lastPwd = directory }
+                if let directory {
+                    manager.tracker(for: window).lastPwd = directory
+                    controller.surfaceTree.root?.leaves().forEach { self.manager.surfaceTrack(for: $0).lastPwd = directory }
+                }
                 manager.settings.collapsedProjects.remove(project)
             }) else { return }
         registerNewTabUndo(controller, undoManager: parent.undoManager, name: "New Tab in Project") { [weak self] in
@@ -913,7 +1140,7 @@ final class VerticalTabsGroupHost {
         if collapsed, let selected = tabs.first(where: \.isSelected), arrangement.groupOf[selected.id] == group {
             let hidden = sections.hidden.union(arrangement.members(of: group))
             if let nearest = VerticalTabs.nearestVisible(to: selected.id, in: sections.visual, hidden: hidden) {
-                select(nearest.id)
+                selectTab(nearest.id)
             }
         }
         updateGroup(group) { $0.isCollapsed = collapsed }
@@ -980,32 +1207,84 @@ final class VerticalTabsGroupHost {
         DispatchQueue.main.async { _ = MainActor.assumeIsolated { TabHistory.shared.forward() } }
     }
 
-    func select(_ id: ObjectIdentifier) {
-        guard let window = windowsByID[id] else { return }
+    /// Selects a tab at its focused split.
+    func selectTab(_ id: ObjectIdentifier) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        select(tab.focusedRowID)
+    }
+
+    /// A row picked outright: its tab is selected and its split focused,
+    /// unzooming (or, under `split-preserve-zoom = navigation`, zooming it)
+    /// if another split is zoomed over it.
+    func select(_ id: VerticalTabs.RowID) {
+        guard let ref = paneRefs[id], let window = windowsByID[ref.tabID] else { return }
         // An explicit pick expands its project or group, even when the tab
         // was already selected; first, so its row is drawn when the
         // selection scrolls to it.
-        if expandProject(of: id) {
+        if groupsByProject, let project = projectOfRow[id] {
+            expand(project: project)
             refresh()
-        } else if let group = shownGroup(of: id) {
+        } else if let group = shownGroup(of: ref.tabID) {
             updateGroup(group, refresh: false) { $0.isCollapsed = false }
         }
         // Highlight now; switch after the current SwiftUI event so the sidebar
-        // isn't reparented mid-event, then hand keyboard focus to the terminal.
+        // isn't reparented mid-event, then hand keyboard focus to the split.
         store.markSelected(id)
-        pendingSelection = id
-        // A click reads the tab: its reply acks at once, with no dwell.
-        if let terminal = window as? TerminalWindow { manager.markExplicitSelection(terminal) }
+        pendingSelection = (ref.tabID, ref.surfaceID, Date())
+        // A click reads the split: its reply acks at once, with no dwell,
+        // but never the split that had focus before this one takes it.
+        let target = ref.surfaceID.flatMap { surfaceID in
+            window.terminalController?.surfaceTree.first { $0.id == surfaceID }
+        }
+        manager.markExplicitSelection(window, surface: target)
         DispatchQueue.main.async { [weak self] in
-            self?.pendingSelection = nil
-            window.makeKeyAndOrderFront(nil)
-            if let surface = window.terminalController?.focusedSurface {
-                window.makeFirstResponder(surface)
-            }
+            Self.focus(window: window, surface: target)
             // Also covers a switch AppKit refused or that posted no notification.
             self?.refresh()
             // Clicking the tab already selected changes no focus to trigger it.
             self?.manager.evaluateAck()
+        }
+    }
+
+    /// Selects `window` with `surface` (or its focused split) as first responder.
+    private static func focus(window: TerminalWindow, surface: Ghostty.SurfaceView?) {
+        guard let controller = window.terminalController else {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let surface, controller.surfaceTree.contains(where: { $0 === surface }) else {
+            window.makeKeyAndOrderFront(nil)
+            if let focused = controller.focusedSurface { window.makeFirstResponder(focused) }
+            return
+        }
+        let previous = controller.focusedSurface
+        controller.focusSplit(surface)
+        if surface.window === window {
+            // First responder first: the window's arrival then reads this split.
+            window.makeFirstResponder(surface)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            // Just unzoomed: it joins the window once SwiftUI lays it out.
+            window.makeFirstResponder(nil)
+            window.makeKeyAndOrderFront(nil)
+            Ghostty.moveFocus(to: surface, from: previous)
+        }
+    }
+
+    /// A split icon's click: the one other split, or a menu of them.
+    /// Clicking a split hidden by a zoomed partner unzooms the tab.
+    func jumpSplit(from id: VerticalTabs.RowID, anchor: NSView?) {
+        guard let row = store.allRows.first(where: { $0.id == id }) ?? store.open.first(where: { $0.id == id }),
+              let split = row.split else { return }
+        if split.partners.count == 1, let partner = split.partners.first {
+            if split.isHiddenByZoom, let controller = windowsByID[row.tabID]?.terminalController {
+                DispatchQueue.main.async { controller.unzoomSplits() }
+            }
+            select(.surface(partner.surfaceID))
+            return
+        }
+        VerticalTabsSplitMenu.show(badge: split, from: anchor) { [weak self] surfaceID in
+            self?.select(.surface(surfaceID))
         }
     }
 
@@ -1018,9 +1297,46 @@ final class VerticalTabsGroupHost {
         commit(new, renaming: changedGroups(old, new))
     }
 
-    func close(_ id: ObjectIdentifier) {
+    /// A row's close: just its split when the tab has several, else the tab.
+    func close(_ id: VerticalTabs.RowID) {
+        guard let ref = paneRefs[id], let controller = windowsByID[ref.tabID]?.terminalController else { return }
+        guard let surfaceID = ref.surfaceID, controller.surfaceTree.isSplit else {
+            DispatchQueue.main.async { controller.closeTab(nil) }
+            return
+        }
+        closeSplit(surfaceID, in: controller)
+    }
+
+    /// Closes one split, confirming a running process like Ghostty's own
+    /// close. A stale request (the split moved, or is now the tab's last) does nothing.
+    func closeSplit(_ id: VerticalTabs.RowID) {
+        guard let ref = paneRefs[id], let surfaceID = ref.surfaceID,
+              let controller = windowsByID[ref.tabID]?.terminalController else { return }
+        closeSplit(surfaceID, in: controller)
+    }
+
+    private func closeSplit(_ surfaceID: UUID, in controller: BaseTerminalController) {
+        DispatchQueue.main.async {
+            guard controller.surfaceTree.isSplit,
+                  let surface = controller.surfaceTree.first(where: { $0.id == surfaceID }) else { return }
+            controller.closeSurface(surface, withConfirmation: surface.needsConfirmQuit)
+        }
+    }
+
+    func closeTab(_ id: ObjectIdentifier) {
         guard let controller = windowsByID[id]?.terminalController else { return }
         DispatchQueue.main.async { controller.closeTab(nil) }
+    }
+
+    /// Move Split to New Tab, from a split row.
+    func moveSplitToNewTab(_ id: VerticalTabs.RowID) {
+        guard let ref = paneRefs[id], let surfaceID = ref.surfaceID,
+              let controller = windowsByID[ref.tabID]?.terminalController else { return }
+        DispatchQueue.main.async {
+            guard let surface = controller.surfaceTree.first(where: { $0.id == surfaceID }),
+                  controller.canMoveSplitToNewTab(surface) else { return }
+            controller.promoteSurfaceToNewTab(surface)
+        }
     }
 
     func idleTabIDs(olderThan interval: TimeInterval, now: Date = Date()) -> [ObjectIdentifier] {
@@ -1196,8 +1512,8 @@ final class VerticalTabsGroupHost {
         manager.resolveTitle(key: suggestion.sessionKey, action: action)
     }
 
-    func copyTitle(_ id: ObjectIdentifier) {
-        guard let title = tabs.first(where: { $0.id == id })?.title else { return }
+    func copyTitle(_ id: VerticalTabs.RowID) {
+        guard let title = tabs.lazy.flatMap(\.shownPanes).first(where: { $0.id == id })?.title else { return }
         copyToPasteboard(title)
     }
 
@@ -1227,12 +1543,15 @@ final class VerticalTabsGroupHost {
         }
     }
 
-    /// `<sessionId> (<peerId>)` for the agent session in this tab (from
-    /// `agentd` when it knows one), else the focused surface's UUID.
+    /// `<sessionId> (<peerId>)` for the agent session in this row (from
+    /// `agentd` when it knows one), else its surface's UUID. A split row
+    /// looks only at its own split; a whole-tab row at every split, focused first.
     @MainActor
-    func copyID(_ id: ObjectIdentifier) {
-        guard let controller = windowsByID[id]?.terminalController else { return }
-        let surfaces = Self.orderedSurfaces(controller)
+    func copyID(_ id: VerticalTabs.RowID) {
+        guard let ref = paneRefs[id], let controller = windowsByID[ref.tabID]?.terminalController else { return }
+        let all = Self.orderedSurfaces(controller)
+        let own = ref.surfaceID.flatMap { surfaceID in all.first { $0.id == surfaceID } }
+        let surfaces = own.map { [$0] } ?? all
         let agents = manager.agentSnapshot
         // Split by split, so the focused split's own session (from either
         // source) beats a sibling's.
@@ -1269,14 +1588,36 @@ final class VerticalTabsGroupHost {
         NSPasteboard.general.setString(string, forType: .string)
     }
 
-    func renameText(for id: ObjectIdentifier) -> String {
-        guard let window = windowsByID[id] else { return "" }
-        return window.terminalController?.titleOverride ?? tabs.first { $0.id == id }?.title ?? window.title
+    /// The row's split, if it's still in its tab.
+    private func surface(of id: VerticalTabs.RowID) -> (BaseTerminalController, Ghostty.SurfaceView?)? {
+        guard let ref = paneRefs[id], let controller = windowsByID[ref.tabID]?.terminalController else { return nil }
+        let surface = ref.surfaceID.flatMap { surfaceID in controller.surfaceTree.first { $0.id == surfaceID } }
+        return (controller, surface)
     }
 
-    func rename(_ id: ObjectIdentifier, to title: String) {
+    /// A split's name (Rename Split, or Rename Tab's on the tab's first
+    /// split), else a whole-tab row's Rename Tab, else the shown title.
+    func renameText(for id: VerticalTabs.RowID) -> String {
+        let shown = tabs.lazy.flatMap(\.shownPanes).first { $0.id == id }?.title ?? ""
+        guard let (controller, surface) = surface(of: id) else { return shown }
+        guard let surface else { return controller.titleOverride ?? shown }
+        let override = VerticalTabs.paneOverride(
+            surface: MainActor.assumeIsolated { surface.titleOverride }, tab: controller.titleOverride,
+            isPrimaryPane: paneRefs[id]?.isPrimary ?? false)
+        return override ?? shown
+    }
+
+    /// Renames the row's split (its own title, which follows it to another
+    /// tab), taking over from Rename Tab; a whole-tab row renames the tab.
+    func rename(_ id: VerticalTabs.RowID, to title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        windowsByID[id]?.terminalController?.titleOverride = trimmed.isEmpty ? nil : trimmed
+        guard let (controller, surface) = surface(of: id) else { return }
+        if let surface {
+            MainActor.assumeIsolated { surface.titleOverride = trimmed.isEmpty ? nil : trimmed }
+            controller.titleOverride = nil
+        } else {
+            controller.titleOverride = trimmed.isEmpty ? nil : trimmed
+        }
         scheduleRefresh()
     }
 
