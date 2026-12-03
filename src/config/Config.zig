@@ -3621,6 +3621,12 @@ keybind: Keybinds = .{},
 /// Changes apply on config reload.
 @"vertical-tabs-large-project-icons": bool = false,
 
+/// macOS only. Show every split of a tab as its own vertical tab row,
+/// with a split icon that maps where the pane sits. When false, a split
+/// tab shows as one row named after its focused split.
+/// Changes apply on config reload.
+@"vertical-tabs-show-splits": bool = true,
+
 /// macOS only. Close Idle Tabs presets in the vertical tabs sidebar.
 /// Use comma-separated positive whole numbers with `m` (minutes),
 /// `h` (hours), or `d` (days), for example `30m,4h,2d`. Invalid
@@ -11744,6 +11750,7 @@ test "vertical tabs row slots and visibility" {
         "vertical-tabs-show-idle-time",
         "vertical-tabs-show-shortcuts",
         "vertical-tabs-show-history",
+        "vertical-tabs-show-splits",
     };
     inline for (toggles) |key| try testing.expect(@field(cfg, key));
     const opt_ins = .{
@@ -11762,6 +11769,7 @@ test "vertical tabs row slots and visibility" {
         "--vertical-tabs-show-idle-time=false",
         "--vertical-tabs-show-shortcuts=false",
         "--vertical-tabs-show-history=false",
+        "--vertical-tabs-show-splits=false",
         "--vertical-tabs-group-by-project",
         "--vertical-tabs-large-project-icons=true",
     } };

@@ -152,6 +152,8 @@ final class VerticalTabsSettings: ObservableObject {
         var groupByProject = false
         /// Two-line rows draw a project icon spanning both lines.
         var largeProjectIcons = false
+        /// Each split of a tab gets its own row.
+        var showSplits = true
         var newTabPosition: NewTabPosition = .inherit
         /// `window-new-tab-position`, which `inherit` follows.
         var windowNewTabPosition = "current"
@@ -443,6 +445,7 @@ extension VerticalTabsSettings.ConfigValues {
             showHistory: config.verticalTabsShowHistory,
             groupByProject: config.verticalTabsGroupByProject,
             largeProjectIcons: config.verticalTabsLargeProjectIcons,
+            showSplits: config.verticalTabsShowSplits,
             newTabPosition: config.verticalTabsNewTabPosition,
             windowNewTabPosition: config.windowNewTabPosition == "end" ? "end" : "current",
             closeFocus: config.tabCloseFocus,
