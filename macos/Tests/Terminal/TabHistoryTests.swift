@@ -639,4 +639,149 @@ struct TabHistoryTests {
         try await rest(short * 4)
         #expect(second.names == ["B", "C", "A"])
     }
+
+    // MARK: tab-close-focus = history
+
+    /// Closes selected `name` as `TerminalController.closeTabImmediately` does, in a
+    /// window holding `window`'s tabs: history's pick first, else AppKit's `neighbor`
+    /// becomes key (recording a visit). Returns the pick.
+    @discardableResult
+    private func closeSelected(
+        _ name: String, in run: Run, window: Set<String>, neighbor: String? = nil
+    ) -> String? {
+        let closing = run.tab(name)
+        let target = run.history.closeTarget(for: closing) {
+            window.contains(($0 as? FakeTab)?.name ?? "")
+        } as? FakeTab
+        if let target { run.history.focusBeforeClosing(closing, on: target) }
+        run.close(name)
+        run.history.pruneClosedTabs()
+        // AppKit only picks a neighbor when the closing tab was still selected.
+        if target == nil, let neighbor { run.visit(neighbor) }
+        return target?.name
+    }
+
+    @Test func closeSelectedFocusesThePreviousTab() {
+        let run = fresh(["A", "B", "C", "D"])
+        for name in ["A", "C", "B", "D"] { run.visit(name) }
+        // AppKit would pick C, D's neighbor; history picks B.
+        #expect(closeSelected("D", in: run, window: ["A", "B", "C", "D"]) == "B")
+        #expect(run.names == ["A", "C", "B"])
+        #expect(run.current == "B")
+        #expect(!run.history.canGoForward)
+        run.history.back()
+        #expect(run.current == "C")
+    }
+
+    @Test func closeSkipsOtherWindowsEntries() {
+        let run = fresh(["A", "B", "X"])
+        for name in ["A", "X", "B"] { run.visit(name) }
+        #expect(closeSelected("B", in: run, window: ["A", "B"]) == "A")
+        // As Back past X, then close: X stays ahead of A.
+        #expect(run.names == ["A", "X"])
+        #expect(run.current == "A")
+    }
+
+    @Test func closeFromMidHistoryKeepsForwardEntries() {
+        let run = fresh(["A", "B", "C", "D"])
+        for name in ["A", "B", "C", "D"] { run.visit(name) }
+        run.history.back(); run.history.back()
+        #expect(run.current == "B")
+        #expect(closeSelected("B", in: run, window: ["A", "B", "C", "D"]) == "A")
+        #expect(run.names == ["A", "C", "D"])
+        #expect(run.current == "A")
+        run.history.forward()
+        #expect(run.current == "C")
+    }
+
+    /// Back then close leaves the same history as closing with `history`.
+    @Test func closeMatchesBackThenClose() {
+        let viaClose = fresh(["A", "B", "C", "D"])
+        let viaBack = fresh(["A", "B", "C", "D"])
+        for run in [viaClose, viaBack] { for name in ["A", "B", "C", "D"] { run.visit(name) } }
+        viaBack.history.back()
+        viaBack.close("D")
+        viaBack.history.pruneClosedTabs()
+        closeSelected("D", in: viaClose, window: ["A", "B", "C", "D"])
+        #expect(viaClose.names == viaBack.names)
+        #expect(viaClose.current == viaBack.current)
+    }
+
+    @Test func closeOldestFallsBackToAppKit() {
+        let run = fresh(["A", "B", "X"])
+        for name in ["A", "X"] { run.visit(name) }
+        run.visit("B")
+        run.history.back(); run.history.back()
+        #expect(run.current == "A")
+        // Nothing of A's window before it (X is elsewhere): AppKit's neighbor, B.
+        #expect(closeSelected("A", in: run, window: ["A", "B"], neighbor: "B") == nil)
+        #expect(run.names == ["X", "B"])
+        #expect(run.current == "B")
+    }
+
+    @Test func closeNeverPicksAnotherWindowsTab() {
+        let run = fresh(["A", "X"])
+        run.visit("X"); run.visit("A")
+        #expect(closeSelected("A", in: run, window: ["A"]) == nil)
+        #expect(run.names == ["X"])
+    }
+
+    @Test func closeSkipsUnfocusableTabs() {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.tab("B").tabHistoryCanFocus = false
+        #expect(closeSelected("C", in: run, window: ["A", "B", "C"]) == "A")
+    }
+
+    /// A tab never recorded (made key while settling elsewhere, or never key)
+    /// closes back to the current entry.
+    @Test func closeATabMissingFromHistory() {
+        let run = fresh(["A", "B", "N"])
+        run.visit("A"); run.visit("B")
+        #expect(closeSelected("N", in: run, window: ["A", "B", "N"]) == "B")
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "B")
+    }
+
+    /// The target's own didBecomeKey (possibly repeated) isn't a new visit, and
+    /// AppKit closing a background tab picks nothing.
+    @Test func closeRecordsNoSpuriousVisit() {
+        let run = fresh(["A", "B", "C", "D"])
+        for name in ["A", "B", "C", "D"] { run.visit(name) }
+        run.history.back(); run.history.back()
+        let revision = run.history.revision
+        closeSelected("B", in: run, window: ["A", "B", "C", "D"])
+        run.visit("A")
+        #expect(run.names == ["A", "C", "D"])
+        #expect(run.current == "A")
+        #expect(run.history.revision > revision)
+    }
+
+    /// A background close (sidebar ×, Close Other Tabs) only prunes.
+    @Test func backgroundCloseOnlyPrunes() {
+        #expect(!TerminalController.closeFocusesHistory(.history, isSelected: false, tabCount: 3))
+        #expect(!TerminalController.closeFocusesHistory(.history, isSelected: true, tabCount: 1))
+        #expect(!TerminalController.closeFocusesHistory(.adjacent, isSelected: true, tabCount: 3))
+        #expect(TerminalController.closeFocusesHistory(.history, isSelected: true, tabCount: 2))
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.close("B")
+        run.history.pruneClosedTabs()
+        #expect(run.names == ["A", "C"])
+        #expect(run.current == "C")
+    }
+
+    /// Undo of a close brings the tab back as a new one: a plain visit.
+    @Test func undoCloseVisitsTheRestoredTab() {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        closeSelected("C", in: run, window: ["A", "B", "C"])
+        let restored = FakeTab("C2")
+        restored.history = run.history
+        run.tabs.append(restored)
+        run.visit("C2")
+        #expect(run.names == ["A", "B", "C2"])
+        run.history.back()
+        #expect(run.current == "B")
+    }
 }

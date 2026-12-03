@@ -278,6 +278,23 @@ struct VerticalTabsProjectGroupingTests {
         #expect(pinnedSplit.normalized(gatherUnpinned: false).pinned == ids([1, 6, 0]))
     }
 
+    /// `grouped-end`: Cmd+T's tab, last natively, lands last in its project,
+    /// even with a split group ahead of it and its project listed first.
+    @Test func newTabAtTheEndStaysLastInItsProject() {
+        let split = arrangement.reordering(id(4), to: id(5), after: true)!
+        var grown = split
+        grown.unpinned.append(id(6))
+        let normalized = grown.normalized(previous: split, gatherUnpinned: false)
+        #expect(normalized.unpinned == ids([2, 3, 5, 4, 6]))
+
+        var identities = self.identities
+        identities[id(6)] = project("a")
+        let result = VerticalTabs.projectSections(
+            open: (0...6).map { tab($0) }, identities: identities, order: ["/Users/p/src/a"],
+            collapsed: [], home: home)
+        #expect(result.sections.first?.tabs.map(\.id) == ids([0, 2, 6]))
+    }
+
     @Test func pinningKeepsAHiddenGroupInterleaved() {
         // Open [2, 5, 3, 4]: g1 = {2, 3, 4} split by loose 5 under Group by Project.
         let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 5, 3, 4]), groupOf: [id(2): g1, id(3): g1, id(4): g1])

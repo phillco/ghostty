@@ -510,7 +510,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             tabCreated = parent.addTabbedWindowSafely(window, ordered: ordered)
         } else if window.tabbingMode != .disallowed {
             // Add the window to the tab group and show it.
-            switch ghostty.config.windowNewTabPosition {
+            switch Self.newTabPosition(ghostty.config, verticalTabs: VerticalTabsManager.shared.isEnabled) {
             case "end":
                 // If we already have a tab group and we want the new tab to open at the end,
                 // then we use the last window in the tab group as the parent.
@@ -839,6 +839,44 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
     }
 
+    /// Whether closing a tab hands focus to tab history's pick: only the
+    /// selected tab of a group that keeps others, so background closes
+    /// (sidebar ×, Close Idle/Other Tabs) never move focus.
+    static func closeFocusesHistory(
+        _ focus: VerticalTabsSettings.CloseFocus, isSelected: Bool, tabCount: Int
+    ) -> Bool {
+        focus == .history && isSelected && tabCount > 1
+    }
+
+    /// `tab-close-focus = history`: selects the tab Back would reach in this
+    /// window before AppKit closes this one, so AppKit never picks (or
+    /// records in history) a neighbor. No earlier tab here: AppKit's pick.
+    private func focusHistoryBeforeClosing(in tabGroup: NSWindowTabGroup) {
+        guard let window,
+              Self.closeFocusesHistory(
+                ghostty.config.tabCloseFocus, isSelected: tabGroup.selectedWindow === window,
+                tabCount: tabGroup.windows.count)
+        else { return }
+        let history = TabHistory.shared
+        guard let target = history.closeTarget(for: self, eligible: {
+            ($0 as? TerminalController)?.window?.tabGroup === tabGroup
+        }) as? TerminalController, let targetWindow = target.window else { return }
+        if window.isKeyWindow || window.isMainWindow {
+            history.focusBeforeClosing(self, on: target)
+        } else {
+            // A window in the background stays there.
+            tabGroup.selectedWindow = targetWindow
+        }
+    }
+
+    /// `window-new-tab-position`, which vertical tabs can override with
+    /// `vertical-tabs-new-tab-position`: `current` or `end`.
+    static func newTabPosition(_ config: Ghostty.Config, verticalTabs: Bool) -> String {
+        guard verticalTabs else { return config.windowNewTabPosition }
+        return config.verticalTabsNewTabPosition.resolved(
+            window: config.windowNewTabPosition, groupByProject: config.verticalTabsGroupByProject)
+    }
+
     func closeTabImmediately(registerRedo: Bool = true) {
         guard let window, !isClosed else { return }
         guard let tabGroup = window.tabGroup,
@@ -848,6 +886,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         cancelPendingInitialPresentation()
+        focusHistoryBeforeClosing(in: tabGroup)
 
         // Undo
         if let undoManager, let undoState {

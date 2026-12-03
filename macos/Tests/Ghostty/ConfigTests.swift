@@ -318,4 +318,43 @@ struct ConfigTests {
         #expect(previousSplit.keyEquivalent == "[")
         #expect(previousSplit.keyEquivalentModifierMask == .command)
     }
+
+    // MARK: - Tab flow
+
+    @Test func newTabPositionDefaultsToInheritAndCloseFocusToAdjacent() throws {
+        let config = try TemporaryConfig("")
+        #expect(config.verticalTabsNewTabPosition == .inherit)
+        #expect(config.tabCloseFocus == .adjacent)
+    }
+
+    @Test(arguments: [
+        // vertical-tabs-new-tab-position, window-new-tab-position, group by project, sidebar on → effective
+        ("inherit", "current", false, true, "current"),
+        ("inherit", "end", false, true, "end"),
+        ("current", "end", true, true, "current"),
+        ("end", "current", false, true, "end"),
+        ("grouped-end", "current", true, true, "end"),
+        ("grouped-end", "current", false, true, "current"),
+        ("grouped-end", "end", false, true, "end"),
+        // The sidebar off: only window-new-tab-position counts.
+        ("end", "current", true, false, "current"),
+        ("grouped-end", "current", true, false, "current"),
+    ])
+    func newTabPosition(
+        _ position: String, _ window: String, _ grouped: Bool, _ verticalTabs: Bool, _ expected: String
+    ) throws {
+        let config = try TemporaryConfig("""
+        vertical-tabs-new-tab-position = \(position)
+        window-new-tab-position = \(window)
+        vertical-tabs-group-by-project = \(grouped)
+        """)
+        #expect(config.verticalTabsNewTabPosition.rawValue == position)
+        #expect(TerminalController.newTabPosition(config, verticalTabs: verticalTabs) == expected)
+    }
+
+    @Test func tabCloseFocusHistory() throws {
+        let config = try TemporaryConfig("tab-close-focus = history")
+        #expect(config.tabCloseFocus == .history)
+        #expect(VerticalTabsSettings.ConfigValues(config).closeFocus == .history)
+    }
 }

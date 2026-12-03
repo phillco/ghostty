@@ -264,6 +264,37 @@ final class TabHistory: ObservableObject {
         return nil
     }
 
+    // MARK: Closing
+
+    /// For `tab-close-focus = history`: the tab Back would reach from `closing`
+    /// among `eligible` tabs (its window's), or nil to leave the pick to AppKit.
+    /// Steps back from `closing`'s entry, or from the current entry when it has
+    /// none (a tab that never settled), never forward.
+    func closeTarget(
+        for closing: any TabHistoryTab, eligible: (any TabHistoryTab) -> Bool
+    ) -> (any TabHistoryTab)? {
+        guard !stopped else { return nil }
+        prune()
+        let start = entries.firstIndex { $0.tab === closing } ?? (index + 1)
+        var i = start - 1
+        while i >= 0 {
+            if let tab = entries[i].tab, tab !== closing, tab.tabHistoryCanFocus, eligible(tab) { return tab }
+            i -= 1
+        }
+        return nil
+    }
+
+    /// Focuses `target` before `closing` closes, as Back then close would: `closing`'s
+    /// entry goes now and the current entry becomes `target`'s, later entries kept.
+    /// The focus isn't a new visit, so closing never records AppKit's neighbor.
+    func focusBeforeClosing(_ closing: any TabHistoryTab, on target: any TabHistoryTab) {
+        guard !stopped, target !== closing else { return }
+        entries.removeAll { $0.tab === closing }
+        prune()
+        guard let i = entries.firstIndex(where: { $0.tab === target }) else { return }
+        navigate(to: i)
+    }
+
     private func navigate(to i: Int) {
         guard let tab = entries[i].tab else { return }
         index = i
