@@ -408,7 +408,15 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
             header("New Tab Position", in: menu)
             let checked = config.newTabPosition.menuChoice(window: config.windowNewTabPosition)
             for (title, position) in VerticalTabsSettings.NewTabPosition.menuChoices {
-                addChoice(title, to: menu, change: Self.newTabPositionChange(position), on: checked == position)
+                let item = addChoice(
+                    title, to: menu, change: Self.newTabPositionChange(position), on: checked == position)
+                // Inherited: picking it again mustn't pin it, or a later
+                // window-new-tab-position change would stop applying.
+                if config.newTabPosition == .inherit, checked == position {
+                    item.action = nil
+                    item.toolTip = "From window-new-tab-position"
+                    if #available(macOS 14.4, *) { item.subtitle = "From window-new-tab-position" }
+                }
             }
             addChoice("Focus History on Close", to: menu, change: Self.closeFocusChange(
                 config.closeFocus == .history ? .adjacent : .history), on: config.closeFocus == .history)
