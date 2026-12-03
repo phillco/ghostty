@@ -249,6 +249,14 @@ extension Ghostty {
         var verticalTabsGroupByProject: Bool { bool("vertical-tabs-group-by-project") ?? false }
         var verticalTabsLargeProjectIcons: Bool { bool("vertical-tabs-large-project-icons") ?? false }
 
+        var verticalTabsNewTabPosition: VerticalTabsSettings.NewTabPosition {
+            configEnum("vertical-tabs-new-tab-position") ?? .inherit
+        }
+
+        var tabCloseFocus: VerticalTabsSettings.CloseFocus {
+            configEnum("tab-close-focus") ?? .adjacent
+        }
+
         var verticalTabsCloseIdlePresets: [VerticalTabsSettings.IdlePreset] {
             VerticalTabsSettings.IdlePreset.parse(string("vertical-tabs-close-idle-presets") ?? "")
         }

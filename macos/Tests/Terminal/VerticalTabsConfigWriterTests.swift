@@ -15,6 +15,24 @@ struct VerticalTabsConfigWriterTests {
             == "font-size = 13\nvertical-tabs-group-by-project = true\ntheme = dark\n")
     }
 
+    @Test func tabFlowMenuWrites() {
+        let text = "window-new-tab-position = end\n"
+        #expect(set("vertical-tabs-new-tab-position", "grouped-end", in: text)
+            == "window-new-tab-position = end\nvertical-tabs-new-tab-position = grouped-end\n")
+        #expect(set("tab-close-focus", "adjacent", in: "tab-close-focus = history\n") == "tab-close-focus = adjacent\n")
+    }
+
+    /// View Options' New Tab Position checks: `inherit` shows as what it follows.
+    @Test func newTabPositionMenu() {
+        typealias Position = VerticalTabsSettings.NewTabPosition
+        #expect(Position.menuChoices.map(\.title) == ["Next to Current", "End of List", "End When Grouped"])
+        #expect(Position.menuChoices.map(\.position.rawValue) == ["current", "end", "grouped-end"])
+        #expect(Position.inherit.menuChoice(window: "current") == .current)
+        #expect(Position.inherit.menuChoice(window: "end") == .end)
+        #expect(Position.groupedEnd.menuChoice(window: "end") == .groupedEnd)
+        #expect(Position.current.menuChoice(window: "end") == .current)
+    }
+
     @Test func keepsIndentAndIgnoresSpacingAroundEquals() {
         let text = "  vertical-tabs-row-style=compact\n"
         #expect(set("vertical-tabs-row-style", "two-line", in: text) == "  vertical-tabs-row-style = two-line\n")

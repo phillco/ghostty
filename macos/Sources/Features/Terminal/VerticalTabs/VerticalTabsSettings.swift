@@ -37,6 +37,44 @@ final class VerticalTabsSettings: ObservableObject {
         var showsWash: Bool { self == .barAndWash || self == .wash }
     }
 
+    /// `vertical-tabs-new-tab-position`: where Cmd+T puts a tab.
+    enum NewTabPosition: String, CaseIterable {
+        /// `window-new-tab-position`.
+        case inherit, current, end
+        /// `end` under Group by Project, else `window-new-tab-position`.
+        case groupedEnd = "grouped-end"
+
+        /// `current` or `end`: what `window` (`window-new-tab-position`)
+        /// becomes under this setting.
+        func resolved(window: String, groupByProject: Bool) -> String {
+            switch self {
+            case .current: return "current"
+            case .end: return "end"
+            case .groupedEnd where groupByProject: return "end"
+            case .inherit, .groupedEnd: return window == "end" ? "end" : "current"
+            }
+        }
+
+        /// View Options' choices; `inherit` has none of its own.
+        static let menuChoices: [(title: String, position: Self)] = [
+            ("Next to Current", .current), ("End of List", .end), ("End When Grouped", .groupedEnd),
+        ]
+
+        /// The View Options choice to check: `inherit` shows as whichever
+        /// of `current` or `end` it follows.
+        func menuChoice(window: String) -> Self {
+            self == .inherit ? (window == "end" ? .end : .current) : self
+        }
+    }
+
+    /// `tab-close-focus`: which tab takes focus when the selected tab closes.
+    enum CloseFocus: String, CaseIterable {
+        /// AppKit's neighbor.
+        case adjacent
+        /// The previous tab in this window from `TabHistory`.
+        case history
+    }
+
     struct IdlePreset: Equatable {
         private enum Unit: String {
             case minutes = "m"
@@ -114,6 +152,10 @@ final class VerticalTabsSettings: ObservableObject {
         var groupByProject = false
         /// Two-line rows draw a project icon spanning both lines.
         var largeProjectIcons = false
+        var newTabPosition: NewTabPosition = .inherit
+        /// `window-new-tab-position`, which `inherit` follows.
+        var windowNewTabPosition = "current"
+        var closeFocus: CloseFocus = .adjacent
         var closeIdlePresets = IdlePreset.defaults
         var historyFontSize: CGFloat?
         var historyMaxHeight: CGFloat = 0.35
@@ -401,6 +443,9 @@ extension VerticalTabsSettings.ConfigValues {
             showHistory: config.verticalTabsShowHistory,
             groupByProject: config.verticalTabsGroupByProject,
             largeProjectIcons: config.verticalTabsLargeProjectIcons,
+            newTabPosition: config.verticalTabsNewTabPosition,
+            windowNewTabPosition: config.windowNewTabPosition == "end" ? "end" : "current",
+            closeFocus: config.tabCloseFocus,
             closeIdlePresets: config.verticalTabsCloseIdlePresets,
             historyFontSize: config.verticalTabsHistoryFontSize,
             historyMaxHeight: config.verticalTabsHistoryMaxHeight,

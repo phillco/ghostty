@@ -405,6 +405,15 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
             }
 
             menu.addItem(.separator())
+            header("New Tab Position", in: menu)
+            let checked = config.newTabPosition.menuChoice(window: config.windowNewTabPosition)
+            for (title, position) in VerticalTabsSettings.NewTabPosition.menuChoices {
+                addChoice(title, to: menu, change: Self.newTabPositionChange(position), on: checked == position)
+            }
+            addChoice("Focus History on Close", to: menu, change: Self.closeFocusChange(
+                config.closeFocus == .history ? .adjacent : .history), on: config.closeFocus == .history)
+
+            menu.addItem(.separator())
             addToggle("Project Labels", to: menu, key: "vertical-tabs-show-folders", on: config.showFolders, \.showFolders)
             addToggle("Idle Time", to: menu, key: "vertical-tabs-show-idle-time", on: config.showIdleTime, \.showIdleTime)
             addToggle("Shortcuts", to: menu, key: "vertical-tabs-show-shortcuts", on: config.showShortcuts, \.showShortcuts)
@@ -416,6 +425,14 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
                 history.toolTip = "vertical-tabs-history-limit is 0"
             }
             return menu
+        }
+
+        private static func newTabPositionChange(_ position: VerticalTabsSettings.NewTabPosition) -> Change {
+            .init(key: "vertical-tabs-new-tab-position", value: position.rawValue) { $0.newTabPosition == position }
+        }
+
+        private static func closeFocusChange(_ focus: VerticalTabsSettings.CloseFocus) -> Change {
+            .init(key: "tab-close-focus", value: focus.rawValue) { $0.closeFocus == focus }
         }
 
         /// `13`, or `13.5` for a fractional size.

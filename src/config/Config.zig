@@ -3508,6 +3508,18 @@ keybind: Keybinds = .{},
 /// reload.
 @"vertical-tabs-recents-dwell": f64 = 1.0,
 
+/// macOS only. Which tab takes focus when the selected tab closes.
+/// Available values:
+///
+///   * `adjacent` - The neighboring tab, as macOS picks it.
+///   * `history` - The tab focused before it in this window, from tab
+///     history (as if you went Back, then closed it). With no earlier tab
+///     from this window in history, falls back to `adjacent`.
+///
+/// Closing a tab that isn't selected never moves focus.
+/// Changes apply on config reload.
+@"tab-close-focus": TabCloseFocus = .adjacent,
+
 /// macOS only. Seconds a tab reached by tab history Back/Forward (mouse
 /// buttons 4/5, or the History drawer) must stay focused before it becomes
 /// the newest history entry, so the next Back returns to the tab you came
@@ -3589,6 +3601,20 @@ keybind: Keybinds = .{},
 /// manual order and tab groups come back when this is turned off.
 /// Changes apply on config reload.
 @"vertical-tabs-group-by-project": bool = false,
+
+/// macOS only. Where a new tab (Cmd+T) opens while vertical tabs are on.
+/// Available values:
+///
+///   * `inherit` - Follow `window-new-tab-position`.
+///   * `current` - Next to the current tab.
+///   * `end` - At the end of the tab list.
+///   * `grouped-end` - At the end while `vertical-tabs-group-by-project`
+///     is on, so the tab lands last in its project; otherwise follow
+///     `window-new-tab-position`.
+///
+/// New tabs made in a tab group or project keep their own placement.
+/// Changes apply on config reload.
+@"vertical-tabs-new-tab-position": VerticalTabsNewTabPosition = .inherit,
 
 /// macOS only. Draw a large project icon spanning both lines of two-line
 /// vertical tab rows. Narrow sidebars keep the normal rail.
@@ -5773,6 +5799,20 @@ pub const Fullscreen = enum(c_int) {
 pub const VerticalTabsRowStyle = enum {
     @"two-line",
     compact,
+};
+
+/// See vertical-tabs-new-tab-position
+pub const VerticalTabsNewTabPosition = enum {
+    inherit,
+    current,
+    end,
+    @"grouped-end",
+};
+
+/// See tab-close-focus
+pub const TabCloseFocus = enum {
+    adjacent,
+    history,
 };
 
 pub const VerticalTabsLeadingSlot = enum { platform, project, status, none };
@@ -11732,6 +11772,31 @@ test "vertical tabs row slots and visibility" {
     try testing.expectEqual(VerticalTabsTrailingSlot.shortcut, cfg.@"vertical-tabs-trailing-bottom");
     inline for (toggles) |key| try testing.expect(!@field(cfg, key));
     inline for (opt_ins) |key| try testing.expect(@field(cfg, key));
+}
+
+test "vertical tabs new tab position and tab close focus" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    try testing.expectEqual(VerticalTabsNewTabPosition.inherit, cfg.@"vertical-tabs-new-tab-position");
+    try testing.expectEqual(TabCloseFocus.adjacent, cfg.@"tab-close-focus");
+
+    var it: TestIterator = .{ .data = &.{
+        "--vertical-tabs-new-tab-position=grouped-end",
+        "--tab-close-focus=history",
+    } };
+    try cfg.loadIter(testing.allocator, &it);
+    try testing.expectEqual(VerticalTabsNewTabPosition.@"grouped-end", cfg.@"vertical-tabs-new-tab-position");
+    try testing.expectEqual(TabCloseFocus.history, cfg.@"tab-close-focus");
+
+    var it2: TestIterator = .{ .data = &.{"--vertical-tabs-new-tab-position=end"} };
+    try cfg.loadIter(testing.allocator, &it2);
+    try testing.expectEqual(VerticalTabsNewTabPosition.end, cfg.@"vertical-tabs-new-tab-position");
+
+    var bad: TestIterator = .{ .data = &.{"--tab-close-focus=nearest"} };
+    try cfg.loadIter(testing.allocator, &bad);
+    try testing.expectEqual(TabCloseFocus.history, cfg.@"tab-close-focus");
 }
 
 test "vertical tabs close idle presets" {
