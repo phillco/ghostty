@@ -420,13 +420,14 @@ final class VerticalTabsGroupHost {
             if let controller {
                 tab.panes = panes(of: tab, window: window, controller: controller, tracker: tracker, agents: agents)
             }
-            if tab.panes.count > 1 {
-                // The focused split names the tab (History, group names), and
-                // any split's activity keeps it from Close Idle Tabs.
-                if let focusedPane = tab.panes.first(where: \.isFocusedInTab) { tab.title = focusedPane.title }
-                let paneActivity = tab.panes.compactMap { $0.surfaceID.flatMap { manager.surfaceActivity($0) } }
-                tab.idleSince = ([tab.idleSince].compactMap { $0 } + paneActivity).max()
+            // The focused split names a split tab (History, group names).
+            if tab.panes.count > 1, let focusedPane = tab.panes.first(where: \.isFocusedInTab) {
+                tab.title = focusedPane.title
             }
+            // Any split's activity keeps the tab from Close Idle Tabs, whether
+            // or not its splits are drawn as rows.
+            let paneActivity = surfaces.compactMap { manager.surfaceActivity($0.id) }
+            tab.idleSince = ([tab.idleSince].compactMap { $0 } + paneActivity).max()
             return tab
         }
         tabs = VerticalTabs.dedupingPanes(tabs)
@@ -663,8 +664,9 @@ final class VerticalTabsGroupHost {
         track.lastPlatform = platform.last
         let reported = surface.pwd.flatMap { $0.isEmpty ? nil : $0 }
         if let reported { track.lastPwd = reported }
-        let pwd = reported ?? track.lastPwd ?? (focus.isPrimaryPane ? tracker.lastPwd : nil)
-            ?? surface.initialWorkingDirectory
+        // Its own directory first: the window's last one may be a sibling's.
+        let pwd = reported ?? track.lastPwd ?? surface.initialWorkingDirectory
+            ?? (focus.isPrimaryPane ? tracker.lastPwd : nil)
         let folder = VerticalTabs.folderName(forPath: pwd)
         let session = agents.isEmpty ? nil : agents.session(for: Self.agentTerminal(surface))
         let override = VerticalTabs.paneOverride(
@@ -979,7 +981,10 @@ final class VerticalTabsGroupHost {
                 let hidden = sections.hidden.union(
                     sections.open.filter { projectsOfTab[$0.id]?.isSubset(of: collapsedNow) ?? false }.map(\.id))
                 if let nearest = VerticalTabs.nearestVisible(to: selected.id, in: sections.visual, hidden: hidden) {
-                    selectTab(nearest.id)
+                    // At a split that stays in view, not one being collapsed.
+                    let visible = nearest.shownPanes.filter { !collapsedNow.contains(projectOfRow[$0.id] ?? "") }
+                    let row = visible.first { $0.id == nearest.focusedRowID } ?? visible.first
+                    if let row { select(row.id) } else { selectTab(nearest.id) }
                 }
             }
         }
