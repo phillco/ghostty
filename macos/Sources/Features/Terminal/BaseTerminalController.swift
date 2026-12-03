@@ -408,6 +408,26 @@ class BaseTerminalController: NSWindowController,
         }
     }
 
+    /// Makes `view` visible before it's focused (a sidebar split row): a split
+    /// hidden by another's zoom unzooms the tree, or takes the zoom under
+    /// `split-preserve-zoom = navigation`, like moving focus between splits.
+    /// The caller moves focus.
+    func focusSplit(_ view: Ghostty.SurfaceView) {
+        guard let node = surfaceTree.root?.node(view: view), let zoomed = surfaceTree.zoomed,
+              !zoomed.leaves().contains(where: { $0 === view }) else { return }
+        if derivedConfig.splitPreserveZoom.contains(.navigation) {
+            surfaceTree = SplitTree(root: surfaceTree.root, zoomed: node)
+        } else {
+            surfaceTree = SplitTree(root: surfaceTree.root, zoomed: nil)
+        }
+    }
+
+    /// Shows every split again (a sidebar split icon on a split hidden by zoom).
+    func unzoomSplits() {
+        guard surfaceTree.zoomed != nil else { return }
+        surfaceTree = SplitTree(root: surfaceTree.root, zoomed: nil)
+    }
+
     /// Select a surface's tab and make it the window's focused surface without
     /// activating the app or making the window key. The window is ordered just
     /// above Ghostty's own frontmost window, so it never rises above another
