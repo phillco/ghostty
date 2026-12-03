@@ -726,6 +726,18 @@ struct TabHistoryTests {
         #expect(run.names == ["X"])
     }
 
+    /// Close Group closing C then B: C's pick skips B (closing too), so
+    /// focus goes straight to A and B never becomes key.
+    @Test func closeSkipsTabsClosingTogether() {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        #expect(closeSelected("C", in: run, window: ["A", "C"]) == "A")
+        run.close("B")
+        run.history.pruneClosedTabs()
+        #expect(run.names == ["A"])
+        #expect(run.current == "A")
+    }
+
     @Test func closeSkipsUnfocusableTabs() {
         let run = fresh(["A", "B", "C"])
         for name in ["A", "B", "C"] { run.visit(name) }

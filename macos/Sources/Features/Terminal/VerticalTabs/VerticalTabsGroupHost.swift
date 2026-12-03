@@ -927,7 +927,7 @@ final class VerticalTabsGroupHost {
         let busy = controllers.contains { $0.surfaceTree.contains(where: { $0.needsConfirmQuit }) }
         let closeAll = {
             first.undoManager?.beginUndoGrouping()
-            for controller in controllers { controller.closeTabImmediately(registerRedo: false) }
+            TerminalController.closeTabsImmediately(controllers)
             first.undoManager?.setActionName("Close Group")
             first.undoManager?.endUndoGrouping()
         }
@@ -1061,7 +1061,7 @@ final class VerticalTabsGroupHost {
         guard !controllers.isEmpty else { return }
         let undoManager = anchor.undoManager
         undoManager?.beginUndoGrouping()
-        for controller in controllers { controller.closeTabImmediately(registerRedo: false) }
+        TerminalController.closeTabsImmediately(controllers)
         undoManager?.setActionName("Close Idle Tabs")
         undoManager?.endUndoGrouping()
     }

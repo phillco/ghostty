@@ -851,7 +851,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// `tab-close-focus = history`: selects the tab Back would reach in this
     /// window before AppKit closes this one, so AppKit never picks (or
     /// records in history) a neighbor. No earlier tab here: AppKit's pick.
-    private func focusHistoryBeforeClosing(in tabGroup: NSWindowTabGroup) {
+    private func focusHistoryBeforeClosing(in tabGroup: NSWindowTabGroup, alsoClosing: Set<ObjectIdentifier>) {
         guard let window,
               Self.closeFocusesHistory(
                 ghostty.config.tabCloseFocus, isSelected: tabGroup.selectedWindow === window,
@@ -859,7 +859,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         else { return }
         let history = TabHistory.shared
         guard let target = history.closeTarget(for: self, eligible: {
-            ($0 as? TerminalController)?.window?.tabGroup === tabGroup
+            guard let controller = $0 as? TerminalController else { return false }
+            return controller.window?.tabGroup === tabGroup && !alsoClosing.contains(ObjectIdentifier(controller))
         }) as? TerminalController, let targetWindow = target.window else { return }
         if window.isKeyWindow || window.isMainWindow {
             history.focusBeforeClosing(self, on: target)
@@ -877,7 +878,15 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             window: config.windowNewTabPosition, groupByProject: config.verticalTabsGroupByProject)
     }
 
-    func closeTabImmediately(registerRedo: Bool = true) {
+    /// Closes `controllers` as one command: a `tab-close-focus = history`
+    /// pick then skips them all, so focus goes straight to a survivor.
+    static func closeTabsImmediately(_ controllers: [TerminalController]) {
+        let ids = Set(controllers.map(ObjectIdentifier.init))
+        for controller in controllers { controller.closeTabImmediately(registerRedo: false, alsoClosing: ids) }
+    }
+
+    /// - Parameter alsoClosing: the rest of a batch close, which history focus skips.
+    func closeTabImmediately(registerRedo: Bool = true, alsoClosing: Set<ObjectIdentifier> = []) {
         guard let window, !isClosed else { return }
         guard let tabGroup = window.tabGroup,
                 tabGroup.windows.count > 1 else {
@@ -886,7 +895,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         cancelPendingInitialPresentation()
-        focusHistoryBeforeClosing(in: tabGroup)
+        focusHistoryBeforeClosing(in: tabGroup, alsoClosing: alsoClosing)
 
         // Undo
         if let undoManager, let undoState {
