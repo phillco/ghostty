@@ -170,6 +170,16 @@ extension VerticalTabs {
         return root.leaves().map { quantized(bounds[ObjectIdentifier($0)] ?? CGRect(x: 0, y: 0, width: 1, height: 1)) }
     }
 
+    /// Where a split sits, in words (`Left`, `Top Right`, `Middle`), so
+    /// same-titled splits tell apart in a menu.
+    static func positionName(_ rect: CGRect) -> String {
+        func axis(_ mid: CGFloat, _ low: String, _ high: String) -> String? {
+            mid < 0.34 ? low : mid > 0.66 ? high : nil
+        }
+        let words = [axis(rect.midY, "Top", "Bottom"), axis(rect.midX, "Left", "Right")].compactMap { $0 }
+        return words.isEmpty ? "Middle" : words.joined(separator: " ")
+    }
+
     // MARK: Rows
 
     /// Drops a pane already shown by an earlier tab (a surface briefly in

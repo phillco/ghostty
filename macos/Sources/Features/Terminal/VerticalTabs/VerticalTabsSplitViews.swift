@@ -172,8 +172,10 @@ enum VerticalTabsSplitMenu {
             menu.autoenablesItems = false
             let handler = Handler()
             for partner in badge.partners {
+                // Menus may hide item images: the position tells same-named splits apart.
+                let title = partner.title.isEmpty ? "Terminal" : partner.title
                 let item = NSMenuItem(
-                    title: partner.title.isEmpty ? "Terminal" : partner.title,
+                    title: "\(title) · \(VerticalTabs.positionName(partner.rect))",
                     action: #selector(Handler.choose(_:)), keyEquivalent: "")
                 item.target = handler
                 item.representedObject = partner.surfaceID

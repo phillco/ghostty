@@ -440,7 +440,7 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
             addToggle("Idle Time", to: menu, key: "vertical-tabs-show-idle-time", on: config.showIdleTime, \.showIdleTime)
             addToggle("Shortcuts", to: menu, key: "vertical-tabs-show-shortcuts", on: config.showShortcuts, \.showShortcuts)
             addToggle("Jobs", to: menu, key: "vertical-tabs-show-jobs", on: config.showJobs, \.showJobs)
-            addToggle("Show Splits", to: menu, key: "vertical-tabs-show-splits", on: config.showSplits, \.showSplits)
+            addToggle("Splits", to: menu, key: "vertical-tabs-show-splits", on: config.showSplits, \.showSplits)
             let history = addToggle(
                 "History Drawer", to: menu, key: "vertical-tabs-show-history", on: config.showHistory, \.showHistory)
             if config.historyLimit == 0 {

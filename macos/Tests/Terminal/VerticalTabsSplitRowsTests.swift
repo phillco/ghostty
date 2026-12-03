@@ -130,6 +130,13 @@ struct VerticalTabsSplitRowsTests {
         #expect(VerticalTabs.splitBadges(ids: [ids[0]], titles: ["A"], rects: [rects[0]], focus: [.init()]) == nil)
     }
 
+    @Test func positionsNameSplits() {
+        #expect(VerticalTabs.positionName(rect(0, 0, 0.5, 1)) == "Left")
+        #expect(VerticalTabs.positionName(rect(0.5, 0, 0.5, 0.5)) == "Top Right")
+        #expect(VerticalTabs.positionName(rect(0, 0.5, 1, 0.5)) == "Bottom")
+        #expect(VerticalTabs.positionName(rect(0.33, 0, 0.34, 1)) == "Middle")
+    }
+
     // MARK: Rows
 
     @Test func leafOrderSurvivesFocusChanges() {
