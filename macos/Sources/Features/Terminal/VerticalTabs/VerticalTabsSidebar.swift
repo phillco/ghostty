@@ -418,6 +418,8 @@ private struct VerticalTabsSidebarActions: NSViewRepresentable {
                     if #available(macOS 14.4, *) { item.subtitle = "From window-new-tab-position" }
                 }
             }
+            menu.addItem(.separator())
+            header("Closing Tabs", in: menu)
             addChoice("Focus History on Close", to: menu, change: Self.closeFocusChange(
                 config.closeFocus == .history ? .adjacent : .history), on: config.closeFocus == .history)
 
