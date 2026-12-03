@@ -2029,19 +2029,16 @@ pub const CAPI = struct {
     /// with the cursor, the selection and the viewport cell of each visible
     /// byte, all under one lock so they describe the same moment. Offsets
     /// are UTF-8 bytes into the text. Free with ghostty_surface_free_screen_text.
+    /// Returns false without modifying result if the terminal is busy.
     export fn ghostty_surface_read_screen_text(
         surface: *Surface,
         result: *ScreenText,
     ) bool {
-        const core_surface = &surface.core_surface;
-        core_surface.renderer_state.mutex.lockUncancelable(global.io());
-        defer core_surface.renderer_state.mutex.unlock(global.io());
+        const state = &surface.core_surface.renderer_state;
+        if (!state.mutex.tryLock()) return false;
+        defer state.mutex.unlock(global.io());
 
-        readScreenTextLocked(
-            global.alloc(),
-            core_surface.renderer_state.terminal.screens.active,
-            result,
-        ) catch |err| {
+        readScreenTextLocked(global.alloc(), state.terminal.screens.active, result) catch |err| {
             log.warn("error reading screen text err={}", .{err});
             return false;
         };
@@ -2841,6 +2838,31 @@ pub const CAPI = struct {
         }
     };
 };
+
+test "embedded screen text read skips a busy terminal and can retry" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t: terminal.Terminal = try .init(testing.io, alloc, .{ .cols = 8, .rows = 2 });
+    defer t.deinit(alloc);
+    try t.screens.active.testWriteString("hello");
+
+    var mutex: std.Io.Mutex = .init;
+    var surface: Surface = undefined;
+    surface.core_surface.renderer_state = .{ .mutex = &mutex, .terminal = &t };
+
+    var result: CAPI.ScreenText = std.mem.zeroes(CAPI.ScreenText);
+    result.text_len = 42;
+    {
+        mutex.lockUncancelable(testing.io);
+        defer mutex.unlock(testing.io);
+        try testing.expect(!CAPI.ghostty_surface_read_screen_text(&surface, &result));
+        try testing.expectEqual(42, result.text_len);
+    }
+
+    try testing.expect(CAPI.ghostty_surface_read_screen_text(&surface, &result));
+    defer CAPI.ghostty_surface_free_screen_text(&surface, &result);
+    try testing.expect(std.mem.startsWith(u8, result.text.?[0..result.text_len], "hello"));
+}
 
 test "embedded scrollback text reads primary history and unwraps lines" {
     const testing = std.testing;

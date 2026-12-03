@@ -1301,6 +1301,8 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
 GHOSTTY_API bool ghostty_surface_read_scrollback(ghostty_surface_t,
                                                ghostty_text_s*);
 GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
+// Returns false without waiting if the terminal is busy. Free a successful
+// result with ghostty_surface_free_screen_text.
 GHOSTTY_API bool ghostty_surface_read_screen_text(ghostty_surface_t,
                                                  ghostty_screen_text_s*);
 GHOSTTY_API void ghostty_surface_free_screen_text(ghostty_surface_t,

@@ -284,8 +284,8 @@ extension Ghostty {
             // We need to initialize this so it does something but we want to set
             // it back up later so we can reference `self`. This is a hack we should
             // fix at some point.
-            self.cachedScreen = .init(duration: .milliseconds(16)) { .empty }
-            self.cachedVisibleContents = .init(duration: .milliseconds(16)) { "" }
+            self.cachedScreen = .init(duration: .milliseconds(16), fallback: .empty) { nil }
+            self.cachedVisibleContents = .init(duration: .milliseconds(16), fallback: "") { nil }
 
             // Initialize with some default frame size. The important thing is that this
             // is non-zero so that our layer bounds are non-zero so that our renderer
@@ -293,11 +293,11 @@ extension Ghostty {
             super.init(id: uuid, frame: NSRect(x: 0, y: 0, width: 800, height: 600))
 
             // Our cache of screen data
-            cachedScreen = .init(duration: .milliseconds(16)) { [weak self] in
+            cachedScreen = .init(duration: .milliseconds(16), fallback: .empty) { [weak self] in
                 guard let self else { return .empty }
                 guard let surface = self.surface else { return .empty }
                 var screen = ghostty_screen_text_s()
-                guard ghostty_surface_read_screen_text(surface, &screen) else { return .empty }
+                guard ghostty_surface_read_screen_text(surface, &screen) else { return nil }
                 defer { ghostty_surface_free_screen_text(surface, &screen) }
 
                 let text = String(cString: screen.text)
@@ -318,7 +318,7 @@ extension Ghostty {
                     viewportOffset: Int(screen.viewport_offset),
                     cells: Array(UnsafeBufferPointer(start: screen.cells, count: Int(screen.cells_len))))
             }
-            cachedVisibleContents = .init(duration: .milliseconds(16)) { [weak self] in
+            cachedVisibleContents = .init(duration: .milliseconds(16), fallback: "") { [weak self] in
                 guard let self else { return "" }
                 guard let surface = self.surface else { return "" }
                 var text = ghostty_text_s()
@@ -579,7 +579,7 @@ extension Ghostty {
             guard self.surface != nil else { return }
             guard focused else { return }
 
-            let snapshot = cachedScreen.get()
+            guard let snapshot = cachedScreen.getFresh() else { return }
             let content = snapshot.text
             let valueFingerprint = content.utf16.count ^ content.hashValue
 
@@ -2796,7 +2796,7 @@ extension Ghostty.SurfaceView {
 
     override func setAccessibilitySelectedTextRange(_ range: NSRange) {
         guard let surface = self.surface else { return }
-        let content = cachedScreen.get().text
+        guard let content = cachedScreen.getFresh()?.text else { return }
 
         guard let offsets = utf8Offsets(from: range, in: content) else { return }
         _ = ghostty_surface_set_selection_range(
@@ -3008,60 +3008,35 @@ extension Ghostty.SurfaceView {
     }
 }
 
-/// Caches a value for some period of time, evicting it automatically when that time expires.
-/// We use this to cache our surface content. This probably should be extracted some day
-/// to a more generic helper.
-class CachedValue<T> {
-    private let lock = NSLock()
-    private var value: T?
-    private let fetch: () -> T
+/// Refreshes an expired value on demand and retains the last successful value
+/// for reads when the terminal is busy.
+@MainActor
+final class CachedValue<T> {
+    private var value: T
+    private var expires: ContinuousClock.Instant?
+    private let fetch: () -> T?
     private let duration: Duration
-    private var expiryTask: Task<Void, Never>?
 
-    init(duration: Duration, fetch: @escaping () -> T) {
+    init(duration: Duration, fallback: T, fetch: @escaping () -> T?) {
         self.duration = duration
+        self.value = fallback
         self.fetch = fetch
     }
 
-    deinit {
-        lock.lock()
-        expiryTask?.cancel()
-        lock.unlock()
+    func get() -> T {
+        getFresh() ?? value
     }
 
-    func get() -> T {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if let value {
+    /// Selection edits and change notifications need a current snapshot.
+    func getFresh() -> T? {
+        if let expires, ContinuousClock.now < expires {
             return value
         }
 
-        // We don't have a value (or it expired). Fetch and store.
-        let result = fetch()
-        let now = ContinuousClock.now
-        let expires = now + duration
-        self.value = result
-
-        // Schedule a task to clear the value
-        expiryTask = Task { [weak self] in
-            do {
-                try await Task.sleep(until: expires)
-                self?.expire()
-            } catch {
-                // Task was cancelled, do nothing
-            }
-        }
-
+        guard let result = fetch() else { return nil }
+        value = result
+        expires = ContinuousClock.now + duration
         return result
-    }
-
-    private func expire() {
-        lock.lock()
-        defer { lock.unlock() }
-
-        value = nil
-        expiryTask = nil
     }
 }
 
