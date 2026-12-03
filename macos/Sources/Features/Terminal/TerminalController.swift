@@ -878,11 +878,16 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             window: config.windowNewTabPosition, groupByProject: config.verticalTabsGroupByProject)
     }
 
-    /// Closes `controllers` as one command: a `tab-close-focus = history`
-    /// pick then skips them all, so focus goes straight to a survivor.
+    /// Closes `controllers` as one command without registering redo. A selected
+    /// tab among them closes last, so AppKit's pick of a neighbor sees only
+    /// survivors, and a `tab-close-focus = history` pick skips the whole batch.
     static func closeTabsImmediately(_ controllers: [TerminalController]) {
         let ids = Set(controllers.map(ObjectIdentifier.init))
-        for controller in controllers { controller.closeTabImmediately(registerRedo: false, alsoClosing: ids) }
+        let isSelected = { (controller: TerminalController) in
+            controller.window.map { $0.tabGroup?.selectedWindow === $0 } ?? false
+        }
+        let ordered = controllers.filter { !isSelected($0) } + controllers.filter(isSelected)
+        for controller in ordered { controller.closeTabImmediately(registerRedo: false, alsoClosing: ids) }
     }
 
     /// - Parameter alsoClosing: the rest of a batch close, which history focus skips.
@@ -934,17 +939,12 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             undoManager?.endUndoGrouping()
         }
 
-        // Iterate through all tabs except the current one.
-        for window in tabGroup.windows where window != self.window {
-            // We ignore any non-terminal tabs. They don't currently exist and we can't
-            // properly undo them anyways so I'd rather ignore them and get a bug report
-            // later if and when we introduce non-terminal tabs.
-            if let controller = window.windowController as? TerminalController {
-                // We must not register a redo, because it messes with our own redo
-                // that we register later.
-                controller.closeTabImmediately(registerRedo: false)
-            }
-        }
+        // Every tab except this one. Non-terminal tabs don't exist yet and
+        // couldn't be undone, so they're ignored. No per-tab redo: it would
+        // clash with ours below.
+        Self.closeTabsImmediately(tabGroup.windows.compactMap {
+            $0 == self.window ? nil : $0.windowController as? TerminalController
+        })
 
         if let undoManager {
             undoManager.setActionName("Close Other Tabs")
@@ -983,11 +983,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             undoManager?.endUndoGrouping()
         }
 
-        for (_, candidate) in tabsToClose {
-            if let controller = candidate.windowController as? TerminalController {
-                controller.closeTabImmediately(registerRedo: false)
-            }
-        }
+        Self.closeTabsImmediately(tabsToClose.compactMap { $0.element.windowController as? TerminalController })
 
         if let undoManager {
             undoManager.setActionName("Close Tabs to the Right")
@@ -1023,11 +1019,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             undoManager?.endUndoGrouping()
         }
 
-        for (_, candidate) in tabsToClose {
-            if let controller = candidate.windowController as? TerminalController {
-                controller.closeTabImmediately(registerRedo: false)
-            }
-        }
+        Self.closeTabsImmediately(tabsToClose.compactMap { $0.element.windowController as? TerminalController })
 
         if let undoManager {
             undoManager.setActionName("Close Tabs to the Left")
