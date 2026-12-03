@@ -3008,35 +3008,64 @@ extension Ghostty.SurfaceView {
     }
 }
 
-/// Refreshes an expired value on demand and retains the last successful value
-/// for reads when the terminal is busy.
+/// Refreshes on demand and briefly retains the last successful value for
+/// accessibility reads when the terminal is busy.
 @MainActor
 final class CachedValue<T> {
-    private var value: T
-    private var expires: ContinuousClock.Instant?
+    private var snapshot: (value: T, fetchedAt: ContinuousClock.Instant)?
+    private var evictionTask: Task<Void, Never>?
     private let fetch: () -> T?
+    private let fallback: T
     private let duration: Duration
+    private let retention: Duration
 
-    init(duration: Duration, fallback: T, fetch: @escaping () -> T?) {
+    init(duration: Duration, retention: Duration = .seconds(1), fallback: T, fetch: @escaping () -> T?) {
         self.duration = duration
-        self.value = fallback
+        self.retention = max(duration, retention)
+        self.fallback = fallback
         self.fetch = fetch
     }
 
-    func get() -> T {
-        getFresh() ?? value
+    deinit {
+        evictionTask?.cancel()
     }
 
-    /// Selection edits and change notifications need a current snapshot.
+    func get() -> T {
+        if let fresh = getFresh() { return fresh }
+        if let snapshot, ContinuousClock.now < snapshot.fetchedAt + retention {
+            return snapshot.value
+        }
+        return fallback
+    }
+
+    /// Returns nil when an expired snapshot cannot be refreshed.
     func getFresh() -> T? {
-        if let expires, ContinuousClock.now < expires {
-            return value
+        if let snapshot, ContinuousClock.now < snapshot.fetchedAt + duration {
+            return snapshot.value
         }
 
         guard let result = fetch() else { return nil }
-        value = result
-        expires = ContinuousClock.now + duration
+        snapshot = (result, ContinuousClock.now)
+        scheduleEviction()
         return result
+    }
+
+    private func scheduleEviction() {
+        guard evictionTask == nil else { return }
+        evictionTask = Task { [weak self, retention] in
+            while let fetchedAt = self?.snapshot?.fetchedAt {
+                do {
+                    try await Task.sleep(until: fetchedAt + retention)
+                } catch {
+                    return
+                }
+                // A newer fetch may have extended the retention deadline.
+                guard self?.snapshot?.fetchedAt == fetchedAt else { continue }
+                self?.snapshot = nil
+                self?.evictionTask = nil
+                return
+            }
+        }
     }
 }
 

@@ -2846,16 +2846,37 @@ test "embedded screen text read skips a busy terminal and can retry" {
     defer t.deinit(alloc);
     try t.screens.active.testWriteString("hello");
 
-    var mutex: std.Io.Mutex = .init;
+    const LockHolder = struct {
+        mutex: std.Io.Mutex = .init,
+        ready: std.Io.Event = .unset,
+        done: std.Io.Event = .unset,
+
+        fn run(self: *@This()) void {
+            self.mutex.lockUncancelable(testing.io);
+            defer self.mutex.unlock(testing.io);
+            self.ready.set(testing.io);
+            // If the read starts blocking again, release the lock so that
+            // the test fails instead of hanging the test runner.
+            self.done.waitTimeout(testing.io, .{
+                .duration = .{ .raw = .fromSeconds(5), .clock = .awake },
+            }) catch {};
+        }
+    };
+    var holder: LockHolder = .{};
     var surface: Surface = undefined;
-    surface.core_surface.renderer_state = .{ .mutex = &mutex, .terminal = &t };
+    surface.core_surface.renderer_state = .{ .mutex = &holder.mutex, .terminal = &t };
 
     var result: CAPI.ScreenText = std.mem.zeroes(CAPI.ScreenText);
     result.text_len = 42;
     {
-        mutex.lockUncancelable(testing.io);
-        defer mutex.unlock(testing.io);
-        try testing.expect(!CAPI.ghostty_surface_read_screen_text(&surface, &result));
+        const thread = try std.Thread.spawn(.{}, LockHolder.run, .{&holder});
+        defer thread.join();
+        defer holder.done.set(testing.io);
+        holder.ready.waitUncancelable(testing.io);
+
+        const read = CAPI.ghostty_surface_read_screen_text(&surface, &result);
+        defer if (read) CAPI.ghostty_surface_free_screen_text(&surface, &result);
+        try testing.expect(!read);
         try testing.expectEqual(42, result.text_len);
     }
 

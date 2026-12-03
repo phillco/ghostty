@@ -29,4 +29,23 @@ struct ScreenSnapshotCacheTests {
         screen = "next"
         #expect(cache.getFresh() == "first")
     }
+
+    @Test func releasesSnapshotAfterRetentionPeriod() async throws {
+        final class Snapshot {}
+        var screen: Snapshot? = Snapshot()
+        weak var retained = screen
+        let fallback = Snapshot()
+        let cache = CachedValue(duration: .zero, retention: .milliseconds(10), fallback: fallback) { screen }
+
+        #expect(cache.get() === screen)
+        screen = nil
+        #expect(retained != nil)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while retained != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(retained == nil)
+        #expect(cache.get() === fallback)
+    }
 }
