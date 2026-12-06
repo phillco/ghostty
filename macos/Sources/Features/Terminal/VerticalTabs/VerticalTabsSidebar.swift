@@ -9,15 +9,13 @@ struct VerticalTabsSidebar: View {
     @ObservedObject var settings: VerticalTabsSettings
     @State private var dragStartWidth: CGFloat?
     @State private var hoveringDivider = false
-    /// The first header's controls have scrolled away; the bar shows them.
+    /// The first header's controls have scrolled away; a sticky bar shows them.
     @State private var controlsSlotScrolled = false
 
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                // Scrolled past the first header, the controls get their own
-                // bar again rather than covering rows.
-                if !controlsInFirstHeader || controlsSlotScrolled { header }
+                if !controlsInFirstHeader { header }
                 list
                 if settings.config.showHistory, settings.config.historyLimit > 0 {
                     VerticalTabsHistoryDrawer(store: store, settings: settings, sidebarSize: geometry.size)
@@ -47,6 +45,15 @@ struct VerticalTabsSidebar: View {
         .padding(.vertical, 6)
     }
 
+    private var stickyHeader: some View {
+        header
+            .background(.bar)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 0.5)
+            }
+            .contentShape(Rectangle())
+    }
+
     /// The sidebar-wide `+` and `⋯`.
     private var controls: some View {
         HStack(spacing: 6) {
@@ -69,7 +76,7 @@ struct VerticalTabsSidebar: View {
     private static let listSpace = "VerticalTabsList"
 
     /// The controls in the first header. Measured, so they can move to the
-    /// standalone bar once the header scrolls away.
+    /// sticky bar once the header scrolls away.
     private var controlsSlot: some View {
         controls
             .opacity(controlsSlotScrolled ? 0 : 1)
@@ -100,11 +107,15 @@ struct VerticalTabsSidebar: View {
                 }
         }
         .coordinateSpace(name: Self.listSpace)
-        // Showing the bar shrinks the list but keeps its offset, so the slot's
-        // position (and this state) holds steady.
         .onPreferenceChange(ControlsSlotTop.self) { top in
             let scrolled = top.map { $0 < Self.controlsTopInset - 1 } ?? false
             if scrolled != controlsSlotScrolled { controlsSlotScrolled = scrolled }
+        }
+        // Scrolled past the first header, the controls ride an opaque bar over
+        // the list's top: rows pass under it whole, never under bare buttons,
+        // and nothing reflows (inserting a bar would shift every row).
+        .overlay(alignment: .top) {
+            if controlsInFirstHeader, controlsSlotScrolled { stickyHeader }
         }
         // Pinning by drag needs a target even with no Pinned section, at any
         // scroll offset. Only a tab or group can pin; a project header can't.
