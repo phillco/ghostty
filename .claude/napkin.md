@@ -1,0 +1,82 @@
+# Napkin Runbook
+
+## Curation Rules
+- Keep recurring guidance, ordered by importance; at most ten entries per category.
+- Each entry records a date and a concrete Do instead action.
+
+## Execution & Validation
+1. **[2026-10-31] Preserve the active desktop and app.**
+   Do instead: keep rebases and builds in isolated worktrees; do not launch, install, restart, or edit live config when Phil forbids affecting the running instance. GhosttyTests has a TEST_HOST and launches Ghostty; use standalone pure Swift tests until app testing is authorized.
+2. **[2026-10-31] Match upstream Zig exactly.**
+   Do instead: inspect build.zig.zon before building; use an isolated matching toolchain during validation, or upgrade the global compiler when explicitly requested. Phil authorized the Homebrew upgrade to 0.17.0; zsh and Fish both resolve it. The port uses mutex lockUncancelable(global.io()) / unlock(global.io()).
+3. **[2026-10-31] Follow macos/AGENTS.md for app builds.**
+   Do instead: rebuild the core with zig build -Demit-macos-app=false after core changes, then use macos/build.nu; if Nushell is absent, mirror its env -i xcodebuild invocation with an absolute SYMROOT (or SYMROOT=build from repo root).
+4. **[2026-03-30] Bound AppleScript build verification.**
+   Do instead: inspect sdef on the built bundle; installed dictionaries can be stale. Treat remote AppleEvents over SSH as a separate TCC permission problem, and inconclusive AX menu dumps as inconclusive.
+
+5. **[2026-11-06] Build and install the fork only with `ghostty-rebuild`.**
+   Do instead: `ghostty-rebuild build` (m5-studio, ReleaseFast core, Developer ID signing locally), then Phil runs `ghostty-rebuild install` from another terminal app. Never copy over a running `~/Applications/Ghostty Phil.app` (broke accessibility), and never build the core without `-Doptimize=ReleaseFast` (a Debug core produced a 63 MB slow build).
+
+6. **[2026-11-07] Zig test runs are heavy compute, even filtered.**
+   Do instead: brief agents to run `zig build test` on m5-studio (isolated Zig at ~/src/buildbox/ghostty-msgjump-tools/zig) or locally only as `nice -n 15 … -j2 -Dtest-filter=…`; a first local test build took the laptop to load 32.
+7. **[2026-11-07] Launch test apps with a clean environment.**
+   Do instead: `env -i HOME=… USER=… PATH=/usr/bin:/bin open -g -a APP`. `open` hands the caller's env to the app, and CLAUDECODE makes zsh skip Fish. Remote AppleEvents over SSH hang on a TCC prompt; have the app quit itself from its own shell instead.
+
+6. **[2026-11-07] Local zig builds/tests overload the laptop (load 30+).**
+   Do instead: run Zig tests on m5-studio (rsync to ~/Library/Caches/offload/, isolated Zig 0.17.0 under ~/src/buildbox/ghostty-msgjump-tools/zig) or locally with `nice -n 15 zig build test -j2 -Dtest-filter=...`; never a full local `zig build`; let `ghostty-rebuild build` prove the core compiles. Run the filtered test binary from .zig-cache/o/*/ghostty-test to see pass counts (cached runs print none).
+
+7. **[2026-11-07] Unfiltered `zig build test` also runs `xcodebuild test` (app-hosted).**
+   Do instead: always pass -Dtest-filter, or run the built .zig-cache/o/*/ghostty-test binary directly for the whole Zig suite.
+
+8. **[2026-11-07] Never start `ghostty-rebuild install` with `launchctl submit`.**
+   Do instead: build and stage, then ask Phil to run `ghostty-rebuild install` (agents may not quit, relaunch or install over a terminal app; the tool refuses under agent env vars). `-t` is still allowed. `launchctl submit` jobs are KeepAlive, so launchd re-ran the install eight times, restarting Ghostty Phil each time; split layouts were lost.
+
+9. **[2026-11-07] Other sessions edit this thread's session-log issue.**
+   Do instead: fetch the current body (`gh-agent issue view N --json body`) and merge it before every `issue edit -F`; editing from a local copy erased another session's entries.
+
+10. **[2026-11-14] Restoration logs: `version not supported: expected=1` is the quick terminal, not a window.**
+   Do instead: count `restoreWindowWithIdentifier` lines for windows; terminal windows log `expected=5`. Ghostty's own `saved terminal state` lines are debug-level and not persisted by default. Test WindowSnapshot only on the second launch after install (the old binary's quit writes no snapshot).
+
+11. **[2026-12-02] VerticalTabs Swift tests: bedroom-mini, not studio, and no dSYM.**
+   Do instead: copy a GhosttyKit.xcframework + zig-out/share built on studio (`zig build -Demit-macos-app=false`, isolated Zig) to bedroom-mini and run `xcodebuild test -only-testing:GhosttyTests/VerticalTabs*` with `DEBUG_INFORMATION_FORMAT=dwarf`. Studio's XCTest runner hung under load; bedroom-mini's disk runs ~2 GB free, and the dSYM step filled it. Script: `~/.local/share/ghostty-e2e/vtabs-proj/harness/` (nas GUI) README.
+
+## Rebase & Repository Workflow
+1. **[2026-10-31] Replay fork behavior onto current upstream.**
+   Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
+2. **[2026-03-30] Old AppleScript stacks diverged.**
+   Do instead: use upstream macos/Sources/Features/AppleScript wrappers and replay later AX/customization work rather than reviving pre-upstream AppleScript code.
+3. **[2026-03-30] Use explicit refs when synchronizing the fork.**
+   Do instead: push refs/heads/main:refs/heads/main and verify git ls-remote; ambiguous main:main can match stale tracking refs.
+4. **[2026-03-30] Preserve paths in remote source sync.**
+   Do instead: rsync --relative or send each file to its exact macos/... destination before rebuilding.
+
+## macOS Feature Guardrails
+1. **[2026-10-31] Background tabs must skip every foreground presentation path.**
+   Do instead: attach an empty promotion destination first, then detach and transfer the live pane. Skip showWindow/makeKeyAndOrderFront/NSApp.activate and pending focus for background destinations; never orderOut an attached tab. Use registerDeferredUndo to register reciprocal history synchronously while deferring native closes.
+2. **[2026-03-30] Reuse split trees when promoting panes.**
+   Do instead: reuse detach/reparent and TerminalController.newWindow(tree:) so surface identity and processes survive; reject unsupported states before detaching.
+3. **[2026-03-30] AppleScript verbs and dispatch matter.**
+   Do instead: avoid reserved move commands; define terminal actions on terminal and mirror split <terminal> syntax for promote commands.
+4. **[2026-03-30] Native tab context menus target the clicked tab.**
+   Do instead: wire insertion in TerminalWindow.configureTabContextMenuIfNeeded and targeting/validation in TerminalController together.
+
+## From the message-jump-search job (2026-11-02)
+
+1. **[2026-11-02] Isolate application verification**
+   Do instead: run targeted core tests and app builds without app-host or UI test targets; those targets launch an application.
+2. **[2026-11-02] Use the required compiler**
+   Do instead: verify Zig 0.17.0 before building and use dedicated caches for heavyweight validation.
+3. **[2026-11-02] Search result ordering differs by region**
+   Do instead: account for active results in forward order and history results in reverse order when selecting the newest match.
+
+## Bedroom-mini GUI E2E
+1. **[2026-11-23] A copied Test.app shares `io.phillip.ghostty-phil.link-test.debug` with the installed `~/Applications/Ghostty Phil Test.app`.**
+   Do instead: re-bundle the copy (`PlistBuddy Set :CFBundleIdentifier io.phillip.ghostty-phil.<job>-e2e`, `codesign --force --deep -s -`); otherwise `ocu` targeting the bundle ID launches/drives the installed app (it restores 13 old tabs) and clicks land there.
+2. **[2026-11-23] Every build reads the shared `~/Library/Application Support/io.phillip.ghostty-phil.link-test.debug/config.ghostty` (`title = Ghostty Phil Test`, `window-save-state = always`), whatever its bundle ID.**
+   Do instead: don't edit it; add `config-file = <override>` to your XDG config with `title =` and `window-save-state = never`. Harness: `~/.local/share/ghostty-e2e/vtabs-autotitles/harness/` (fake agentd over `GHOSTTY_AGENTD_SOCKET`, `ocu` helpers).
+3. **[2026-11-23] Hover over ssh: `CGEvent.post` is silently dropped (ssh isn't AX-trusted) and `ocu` clicks post to the pid without moving the cursor.**
+   Do instead: `CGWarpMouseCursorPosition` (no rights needed), then nudge `VerticalTabsWidth` ±1 and post `<bundle>.vertical-tabs.reload-prefs` so tracking re-evaluates; `ocu click x y` then clicks under it. Harness: `~/.local/share/ghostty-e2e/vtabs-group-polish/harness/` (`warp`, `nudge.sh`, `full.sh`).
+4. **[2026-11-23] SwiftUI `Menu` (borderlessButton) is an AppKit view: `.onHover` on it never fires and it exposes no pressed/open state.**
+   Do instead: a SwiftUI `Button` popping `NSHostingMenu(rootView:)` (macOS 14.4+) from an anchor view; see `VerticalTabsGroupMenuButton`.
+5. **[2026-11-29] ocu x/y clicks can AX-press the wrong control (closed the window); ocu screenshots shrink to stray app windows.**
+   Do instead: on nas, post real CGEvents and capture from Talon (`~/.local/share/ghostty-e2e/artifact-popover/harness/`: m.sh, cap.sh, winpos.sh). Ghostty's Edit › Copy has no ⌘C; test ⌘ keys with Talon `actions.key`. studio now has the isolated Zig, so `ghostty-rebuild -H phillco@studio` works when m5-studio is down.

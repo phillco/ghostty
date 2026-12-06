@@ -1197,6 +1197,13 @@ extension Ghostty {
                 mods: .init(precision: precision, momentum: .init(event.momentumPhase))
             )
             surfaceModel.sendMouseScroll(scrollEvent)
+
+            // A deliberate scroll (not momentum or a gesture's end) can record a pending tab history visit.
+            if event.momentumPhase == [], event.phase != .ended, event.phase != .cancelled,
+               event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0,
+               let controller = window?.windowController as? TerminalController {
+                TabHistory.shared.noteScroll(in: controller)
+            }
         }
 
         override func pressureChange(with event: NSEvent) {

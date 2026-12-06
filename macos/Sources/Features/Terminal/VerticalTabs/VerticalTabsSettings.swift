@@ -162,11 +162,21 @@ final class VerticalTabsSettings: ObservableObject {
         /// `window-new-tab-position`, which `inherit` follows.
         var windowNewTabPosition = "current"
         var closeFocus: CloseFocus = .adjacent
-        /// `tab-history-settle-delay`, clamped.
-        var tabHistorySettleDelay: TimeInterval = TabHistory.defaultPromoteDelay
         var closeIdlePresets = IdlePreset.defaults
         var historyFontSize: CGFloat?
         var historyMaxHeight: CGFloat = 0.35
+        /// History drawer row indicators.
+        var historyShowStatus = true
+        var historyShowGroupDot = true
+        var historyShowProjectIcons = false
+        var historyShowPlatformIcons = false
+        var historyShowFolders = false
+        var historyShowIdleTime = true
+        /// `TabHistory`'s own keys, so the History menu can show and write them.
+        var tabHistorySettleDelay: TimeInterval = TabHistory.defaultPromoteDelay
+        var tabHistoryVisitDwell: TimeInterval = TabHistory.defaultVisitDwell
+        var tabHistoryCommitOnInput = true
+        var tabHistoryCommitOnScroll = false
         var width: CGFloat?
         var widthRange = VerticalTabsSettings.defaultWidthRange
         var rowPadding: CGFloat?
@@ -457,10 +467,19 @@ extension VerticalTabsSettings.ConfigValues {
             newTabPosition: config.verticalTabsNewTabPosition,
             windowNewTabPosition: config.windowNewTabPosition == "end" ? "end" : "current",
             closeFocus: config.tabCloseFocus,
-            tabHistorySettleDelay: config.tabHistorySettleDelay,
             closeIdlePresets: config.verticalTabsCloseIdlePresets,
             historyFontSize: config.verticalTabsHistoryFontSize,
             historyMaxHeight: config.verticalTabsHistoryMaxHeight,
+            historyShowStatus: config.verticalTabsHistoryShowStatus,
+            historyShowGroupDot: config.verticalTabsHistoryShowGroupDot,
+            historyShowProjectIcons: config.verticalTabsHistoryShowProjectIcons,
+            historyShowPlatformIcons: config.verticalTabsHistoryShowPlatformIcons,
+            historyShowFolders: config.verticalTabsHistoryShowFolders,
+            historyShowIdleTime: config.verticalTabsHistoryShowIdleTime,
+            tabHistorySettleDelay: config.tabHistorySettleDelay,
+            tabHistoryVisitDwell: config.tabHistoryVisitDwell,
+            tabHistoryCommitOnInput: config.tabHistoryCommitOnInput,
+            tabHistoryCommitOnScroll: config.tabHistoryCommitOnScroll,
             width: config.verticalTabsWidth,
             widthRange: config.verticalTabsWidthRange,
             rowPadding: config.verticalTabsRowPadding,

@@ -335,6 +335,11 @@ struct VerticalTabsModelTests {
         #expect(Ghostty.Config.tabHistorySettleDelay(0) == 0)
         #expect(Ghostty.Config.tabHistorySettleDelay(2.5) == 2.5)
         #expect(Ghostty.Config.tabHistorySettleDelay(600) == 60)
+        #expect(Ghostty.Config.tabHistoryVisitDwell(.nan) == 2)
+        #expect(Ghostty.Config.tabHistoryVisitDwell(-1) == 0)
+        #expect(Ghostty.Config.tabHistoryVisitDwell(0) == 0)
+        #expect(Ghostty.Config.tabHistoryVisitDwell(0.5) == 0.5)
+        #expect(Ghostty.Config.tabHistoryVisitDwell(600) == 60)
         #expect(VerticalTabsSettings.ConfigValues() == .init(
             fontSize: nil, secondaryFontSize: nil, historyLimit: 6, recentsDwell: 1, pillMaxChars: 12,
             activityIndicator: true))
@@ -798,20 +803,25 @@ struct VerticalTabsModelTests {
         }
         let history = builder.historyMenu(config)
         #expect(history.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
-            "Show History Drawer", "-", "Text Size", "-", "Promote Delay",
+            "Show History Drawer", "-", "Text Size", "-",
+            "Show in History", "Status Indicator", "Group Color Bar", "Project Icons",
+            "Platform Icons", "Project Labels", "Idle Time", "-",
+            "Visit Dwell", "Commit on Input", "Commit on Scroll", "Promote Delay",
         ])
         #expect(items("Text Size").map(\.title) == ["Default", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt"])
         #expect(items("Text Size").first?.state == .on)
-        #expect(items("Promote Delay").map(\.title) == ["Off", "2s", "4s", "8s"])
-        #expect(items("Promote Delay").first { $0.state == .on }?.title == "4s")
+        #expect(items("Visit Dwell").map(\.title) == ["Off (Record Immediately)", "1 s", "2 s", "3 s", "5 s"])
+        #expect(items("Visit Dwell").first { $0.state == .on }?.title == "2 s")
+        #expect(items("Promote Delay").map(\.title) == ["Off", "2 s", "4 s", "8 s"])
+        #expect(items("Promote Delay").first { $0.state == .on }?.title == "4 s")
 
         config.historyFontSize = 9
         config.tabHistorySettleDelay = 0.5
         #expect(items("Text Size").map(\.title) == ["Default", "9 pt", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt"])
         #expect(items("Text Size").first { $0.state == .on }?.title == "9 pt")
-        #expect(items("Promote Delay").map(\.title) == ["Off", "0.5s", "2s", "4s", "8s"])
+        #expect(items("Promote Delay").map(\.title) == ["Off", "0.5 s", "2 s", "4 s", "8 s"])
 
-        let change = items("Promote Delay").first?.representedObject as? VerticalTabsSidebarMenu.Change
+        let change = items("Promote Delay").first?.representedObject as? VerticalTabsHistoryMenu.Change
         #expect(change?.key == "tab-history-settle-delay" && change?.value == "0")
         config.tabHistorySettleDelay = 0
         #expect(change?.took(config) == true)
@@ -1059,6 +1069,107 @@ struct VerticalTabsModelTests {
         #expect(state.position == nil)
         #expect(state.currentID == nil)
         #expect(state == VerticalTabs.HistoryState())
+    }
+
+    @Test func historyIndicatorAndDwellKeysParse() throws {
+        let defaults = VerticalTabsSettings.ConfigValues(try TemporaryConfig(""))
+        #expect(defaults.historyDisplay == VerticalTabs.HistoryDisplay())
+        #expect(defaults.tabHistoryVisitDwell == 2)
+        #expect(defaults.tabHistorySettleDelay == 4)
+        #expect(defaults.tabHistoryCommitOnInput)
+        #expect(!defaults.tabHistoryCommitOnScroll)
+
+        let values = VerticalTabsSettings.ConfigValues(try TemporaryConfig("""
+        vertical-tabs-history-show-status = false
+        vertical-tabs-history-show-group-dot = false
+        vertical-tabs-history-show-project-icons = true
+        vertical-tabs-history-show-platform-icons = true
+        vertical-tabs-history-show-folders = true
+        vertical-tabs-history-show-idle-time = false
+        tab-history-visit-dwell = 120
+        tab-history-commit-on-input = false
+        tab-history-commit-on-scroll = true
+        tab-history-settle-delay = 1.5
+        """))
+        #expect(values.historyDisplay == .init(
+            showStatus: false, showGroupDot: false, showProjectIcons: true, showPlatformIcons: true,
+            showFolders: true, showIdleTime: false))
+        #expect(values.tabHistoryVisitDwell == 60)
+        #expect(!values.tabHistoryCommitOnInput)
+        #expect(values.tabHistoryCommitOnScroll)
+        #expect(values.tabHistorySettleDelay == 1.5)
+    }
+
+    @Test func historyStatusIndicatorPicksTheLoudestMark() {
+        var entry = entry(0)
+        var display = VerticalTabs.HistoryDisplay()
+        #expect(entry.statusIndicator(display) == nil)  // no dead gray dot
+        entry.status = .idle
+        #expect(entry.statusIndicator(display) == nil)
+        entry.edge = .activity
+        #expect(entry.statusIndicator(display) == .activity)
+        display.activityIndicator = false
+        #expect(entry.statusIndicator(display) == nil)
+        entry.bell = true
+        #expect(entry.statusIndicator(display) == .bell)
+        entry.status = .unread
+        #expect(entry.statusIndicator(display) == .unread)
+        display.unreadStyle = .none
+        #expect(entry.statusIndicator(display) == .bell)
+        display.unreadStyle = .wash
+        entry.status = .working
+        entry.edge = .unread
+        #expect(entry.statusIndicator(display) == .status(.working))
+        #expect(entry.showsUnreadWash(display))
+        display.unreadStyle = .bar
+        #expect(!entry.showsUnreadWash(display))
+        display.showStatus = false
+        #expect(entry.statusIndicator(display) == nil)
+    }
+
+    @Test func historyColumnsAreSharedAndOnlyWhenUsed() {
+        var plain = entry(0)
+        plain.age = "3m"
+        var rich = entry(1, color: .teal, other: true)
+        rich.status = .awaiting
+        rich.folder = "ghostty"
+        rich.projectIcon = .init(source: .emoji("👻"), project: "ghostty")
+        let state = VerticalTabs.HistoryState(
+            entries: [plain, rich], current: 1, canGoBack: true, canGoForward: false, hasPendingVisit: true)
+        #expect(state.hasPendingVisit)
+
+        let none = VerticalTabs.HistoryState(
+            entries: [plain], current: 0, canGoBack: false, canGoForward: false
+        ).columns(.init(showStatus: true, showGroupDot: true, showProjectIcons: true, showFolders: true))
+        #expect(none == .init(age: true))
+
+        let all = state.columns(.init(
+            showProjectIcons: true, showPlatformIcons: true, showFolders: true))
+        #expect(all == .init(groupBar: true, status: true, platform: true, projectIcon: true,
+                             otherWindow: true, folder: true, age: true))
+        let off = state.columns(.init(showStatus: false, showGroupDot: false, showIdleTime: false))
+        #expect(off == .init(otherWindow: true))
+    }
+
+    @Test func narrowHistoryDropsFolderThenAge() {
+        func tier(_ width: CGFloat) -> VerticalTabs.HistoryWidthTier {
+            .fitting(width: width, fixed: 40, titleFloor: 70, folder: 70, age: 25)
+        }
+        #expect(tier(300) == .full)
+        #expect(tier(205) == .full)
+        #expect(tier(204) == .age)
+        #expect(tier(135) == .age)
+        #expect(tier(134) == .bare)
+
+        let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+        let columns = VerticalTabs.HistoryColumns(status: true, folder: true, age: true)
+        let narrow = VerticalTabsHistoryDrawer.RowLayout(
+            metrics: metrics, columns: columns, display: .init(), width: 160)
+        #expect(!narrow.showsFolder)
+        #expect(narrow.showsAge)
+        let wide = VerticalTabsHistoryDrawer.RowLayout(
+            metrics: metrics, columns: columns, display: .init(), width: 300)
+        #expect(wide.showsFolder && wide.showsAge)
     }
 
     @Test func historyDragCanExceedBothConfiguredLimits() {

@@ -212,6 +212,20 @@ extension Ghostty {
             Self.tabHistorySettleDelay(double("tab-history-settle-delay") ?? TabHistory.defaultPromoteDelay)
         }
 
+        var tabHistoryVisitDwell: TimeInterval {
+            Self.tabHistoryVisitDwell(double("tab-history-visit-dwell") ?? TabHistory.defaultVisitDwell)
+        }
+
+        var tabHistoryCommitOnInput: Bool { bool("tab-history-commit-on-input") ?? true }
+        var tabHistoryCommitOnScroll: Bool { bool("tab-history-commit-on-scroll") ?? false }
+
+        var verticalTabsHistoryShowStatus: Bool { bool("vertical-tabs-history-show-status") ?? true }
+        var verticalTabsHistoryShowGroupDot: Bool { bool("vertical-tabs-history-show-group-dot") ?? true }
+        var verticalTabsHistoryShowProjectIcons: Bool { bool("vertical-tabs-history-show-project-icons") ?? false }
+        var verticalTabsHistoryShowPlatformIcons: Bool { bool("vertical-tabs-history-show-platform-icons") ?? false }
+        var verticalTabsHistoryShowFolders: Bool { bool("vertical-tabs-history-show-folders") ?? false }
+        var verticalTabsHistoryShowIdleTime: Bool { bool("vertical-tabs-history-show-idle-time") ?? true }
+
         var verticalTabsRecentsDwell: TimeInterval {
             Self.recentsDwell(double("vertical-tabs-recents-dwell") ?? 1)
         }
@@ -299,6 +313,11 @@ extension Ghostty {
         /// Clamped to 0–60s (negative disables, like 0); the 4s default when not finite.
         static func tabHistorySettleDelay(_ value: Double) -> TimeInterval {
             value.isFinite ? min(max(value, 0), 60) : TabHistory.defaultPromoteDelay
+        }
+
+        /// Clamped to 0–60s (negative records immediately, like 0); the 2s default when not finite.
+        static func tabHistoryVisitDwell(_ value: Double) -> TimeInterval {
+            value.isFinite ? min(max(value, 0), 60) : TabHistory.defaultVisitDwell
         }
 
         /// A configured dwell capped at 30s; the 1s default when negative or not finite.

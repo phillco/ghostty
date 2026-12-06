@@ -3184,6 +3184,7 @@ pub fn keyCallback(
             .stable => |v| .{ .write_stable = v },
             .alloc => |v| .{ .write_alloc = v },
         }, .unlocked);
+        if (!event.key.modifier()) self.notifyUserInput();
     } else {
         // No valid request means that we didn't encode anything.
         return .ignored;
@@ -5247,6 +5248,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 self.alloc,
                 full_data,
             ), .unlocked);
+            self.notifyUserInput();
 
             // CSI/ESC triggers a scroll.
             {
@@ -5275,6 +5277,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 self.alloc,
                 text,
             ), .unlocked);
+            if (text.len > 0) self.notifyUserInput();
 
             // Text triggers a scroll.
             {
@@ -6650,11 +6653,27 @@ fn completeClipboardPaste(
         self.alloc.free(v);
     };
 
+    var wrote = false;
     for (vecs) |vec| if (vec.len > 0) {
         self.queueIo(try termio.Message.writeReq(
             self.alloc,
             vec,
         ), .unlocked);
+        wrote = true;
+    };
+    if (wrote) self.notifyUserInput();
+}
+
+/// Tells the apprt the user wrote input to the pty, once it was actually
+/// queued: `queueIo` drops writes in read-only mode.
+fn notifyUserInput(self: *Surface) void {
+    if (self.readonly) return;
+    _ = self.rt_app.performAction(
+        .{ .surface = self },
+        .user_input,
+        {},
+    ) catch |err| {
+        log.warn("apprt failed user_input notification err={}", .{err});
     };
 }
 

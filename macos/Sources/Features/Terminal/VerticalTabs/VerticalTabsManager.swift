@@ -526,21 +526,36 @@ final class VerticalTabsManager: NSObject {
         let windows: [TerminalWindow?] = history.tabs.map {
             ($0 as? TerminalController)?.window as? TerminalWindow
         }
+        // Per window, the same in every sidebar: resolved once.
+        let now = Date()
+        let base: [VerticalTabs.HistoryEntry?] = windows.map { window in
+            guard let window else { return nil }
+            let id = ObjectIdentifier(window)
+            let tab = shown[id]
+            let parsed = VerticalTabs.parseTitle(window.title)
+            return VerticalTabs.HistoryEntry(
+                id: id,
+                title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
+                isProvisionalTitle: tab?.isProvisionalTitle ?? false,
+                groupColor: ungroupedOpen.contains(id) ? nil : tab?.groupID.flatMap { colors[$0] },
+                platform: tab?.platform ?? parsed.platform ?? .terminal,
+                projectIcon: tab.flatMap { VerticalTabsProjectIconStore.shared.icon(forPath: $0.path) },
+                folder: tab?.folder,
+                age: tab.flatMap { VerticalTabs.Agent.ageText(summary: $0.agent, fallback: $0.lastActive, now: now) },
+                status: tab?.agent?.display,
+                edge: tab?.agentEdge,
+                bell: tab?.bell ?? false)
+        }
         for host in hosts.values {
-            let entries: [VerticalTabs.HistoryEntry?] = windows.map { window in
-                guard let window else { return nil }
-                let id = ObjectIdentifier(window)
-                let tab = shown[id]
-                let parsed = VerticalTabs.parseTitle(window.title)
-                return VerticalTabs.HistoryEntry(
-                    id: id,
-                    title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
-                    groupColor: ungroupedOpen.contains(id) ? nil : tab?.groupID.flatMap { colors[$0] },
-                    inOtherWindow: window.tabGroup !== host.tabGroup)
+            let entries: [VerticalTabs.HistoryEntry?] = zip(windows, base).map { window, entry in
+                guard let window, var entry else { return nil }
+                entry.inOtherWindow = window.tabGroup !== host.tabGroup
+                return entry
             }
             let state = VerticalTabs.HistoryState(
                 entries: entries, current: history.index,
-                canGoBack: history.canGoBack, canGoForward: history.canGoForward)
+                canGoBack: history.canGoBack, canGoForward: history.canGoForward,
+                hasPendingVisit: history.hasPendingVisit)
             if host.store.history != state { host.store.history = state }
         }
     }

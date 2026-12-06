@@ -23,9 +23,7 @@ final class VerticalTabsSidebarMenu: NSObject {
     /// Row text sizes offered; `Default` writes 0.
     static let textSizes: [CGFloat] = [12, 13, 14, 15, 16, 18]
     /// History text sizes offered; `Default` writes 0.
-    static let historyTextSizes: [CGFloat] = [10, 11, 12, 13, 14]
-    /// `tab-history-settle-delay` presets; `Off` writes 0.
-    static let promoteDelays: [TimeInterval] = [2, 4, 8]
+    static let historyTextSizes: [CGFloat] = VerticalTabsHistoryMenu.textSizes
 
     static let notInSlots = "Not in leading slots"
     static let twoLineOnly = "Two-line rows only"
@@ -59,7 +57,7 @@ final class VerticalTabsSidebarMenu: NSObject {
         return menu
     }
 
-    /// `History ▸`: the drawer, its text size and the promote delay.
+    /// `History ▸`: drawer visibility, text size, row indicators, and dwell/promote behavior.
     func historyMenu(_ config: VerticalTabsSettings.ConfigValues) -> NSMenu {
         let menu = Self.menu()
         let drawer = addToggle("Show History Drawer", to: menu, key: "vertical-tabs-show-history",
@@ -75,7 +73,10 @@ final class VerticalTabsSidebarMenu: NSObject {
         addSubmenu("Text Size", choicesMenu(sizes), to: menu)
         menu.addItem(.separator())
 
-        addSubmenu("Promote Delay", choicesMenu(Self.promoteDelayChoices(config.tabHistorySettleDelay)), to: menu)
+        VerticalTabsHistoryMenu.addShowItems(to: menu, config: config)
+        menu.addItem(.separator())
+
+        VerticalTabsHistoryMenu.addBehaviorItems(to: menu, config: config)
         return menu
     }
 
@@ -192,19 +193,6 @@ final class VerticalTabsSidebarMenu: NSObject {
             return ("\(points) pt", Change(key: key, value: points) { $0[keyPath: path] == size }, current == size)
         }
         return [("Default", Change(key: key, value: "0") { $0[keyPath: path] == nil }, current == nil)] + custom
-    }
-
-    /// `Off` (0), then each preset in seconds, plus a configured custom delay.
-    static func promoteDelayChoices(_ current: TimeInterval) -> [Choice] {
-        let key = "tab-history-settle-delay"
-        var delays = promoteDelays
-        if current > 0, !delays.contains(current) { delays = (delays + [current]).sorted() }
-        let off: Choice = ("Off", Change(key: key, value: "0") { $0.tabHistorySettleDelay == 0 }, current == 0)
-        return [off] + delays.map { delay in
-            let seconds = Self.points(CGFloat(delay))
-            return ("\(seconds)s", Change(key: key, value: seconds) { $0.tabHistorySettleDelay == delay },
-                    current == delay)
-        }
     }
 
     private static func newTabPositionChange(_ position: VerticalTabsSettings.NewTabPosition) -> Change {

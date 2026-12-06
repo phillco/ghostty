@@ -423,6 +423,7 @@ final class VerticalTabsGroupHost {
             // The focused split names a split tab (History, group names).
             if tab.panes.count > 1, let focusedPane = tab.panes.first(where: \.isFocusedInTab) {
                 tab.title = focusedPane.title
+                tab.isProvisionalTitle = focusedPane.isProvisionalTitle
             }
             // Any split's activity keeps the tab from Close Idle Tabs, whether
             // or not its splits are drawn as rows.

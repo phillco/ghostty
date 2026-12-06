@@ -3527,6 +3527,23 @@ keybind: Keybinds = .{},
 /// 0–60. Changes apply on config reload.
 @"tab-history-settle-delay": f64 = 4.0,
 
+/// macOS only. Seconds a newly focused tab must stay focused before it is
+/// recorded in tab history, so glancing through tabs (Cmd+1..9, clicking
+/// around the sidebar) doesn't flood history. A tab you leave sooner is
+/// never recorded. `0` records every focus immediately. Clamped to 0–60.
+/// Changes apply on config reload.
+@"tab-history-visit-dwell": f64 = 2.0,
+
+/// macOS only. Record a pending tab history visit as soon as you type,
+/// paste or dictate into the tab, without waiting out
+/// `tab-history-visit-dwell`. Changes apply on config reload.
+@"tab-history-commit-on-input": bool = true,
+
+/// macOS only. Record a pending tab history visit as soon as you scroll the
+/// terminal with a mouse wheel or trackpad. Off by default: scrolling is
+/// often only inspection. Changes apply on config reload.
+@"tab-history-commit-on-scroll": bool = false,
+
 /// macOS only. The most characters a vertical tabs folder pill shows before
 /// truncating with `…`. `0` removes the character limit. Either way a pill
 /// never takes more than 40% of the sidebar's width, so a long name still
@@ -3595,6 +3612,30 @@ keybind: Keybinds = .{},
 /// `vertical-tabs-history-limit` to set its default number of visible rows.
 /// Changes apply on config reload.
 @"vertical-tabs-show-history": bool = true,
+
+/// macOS only. Show agent status (awaiting, working, error, unread, bell
+/// and activity) on History drawer rows. Changes apply on config reload.
+@"vertical-tabs-history-show-status": bool = true,
+
+/// macOS only. Show a tab group color bar on History drawer rows.
+/// Changes apply on config reload.
+@"vertical-tabs-history-show-group-dot": bool = true,
+
+/// macOS only. Show project icons on History drawer rows.
+/// Changes apply on config reload.
+@"vertical-tabs-history-show-project-icons": bool = false,
+
+/// macOS only. Show the agent platform glyph (Claude, Codex, AGY or
+/// terminal) on History drawer rows. Changes apply on config reload.
+@"vertical-tabs-history-show-platform-icons": bool = false,
+
+/// macOS only. Show folder labels on History drawer rows.
+/// Changes apply on config reload.
+@"vertical-tabs-history-show-folders": bool = false,
+
+/// macOS only. Show idle times on History drawer rows.
+/// Changes apply on config reload.
+@"vertical-tabs-history-show-idle-time": bool = true,
 
 /// macOS only. Group the vertical tabs sidebar's unpinned tabs under
 /// collapsible project headers. Pinned tabs stay at the top, and the
@@ -11798,6 +11839,48 @@ test "vertical tabs row slots and visibility" {
     try testing.expectEqual(VerticalTabsTrailingSlot.shortcut, cfg.@"vertical-tabs-trailing-bottom");
     inline for (toggles) |key| try testing.expect(!@field(cfg, key));
     inline for (opt_ins) |key| try testing.expect(@field(cfg, key));
+}
+
+test "vertical-tabs history indicators and tab history dwell" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    const on = .{
+        "vertical-tabs-history-show-status",
+        "vertical-tabs-history-show-group-dot",
+        "vertical-tabs-history-show-idle-time",
+        "tab-history-commit-on-input",
+    };
+    const off = .{
+        "vertical-tabs-history-show-project-icons",
+        "vertical-tabs-history-show-platform-icons",
+        "vertical-tabs-history-show-folders",
+        "tab-history-commit-on-scroll",
+    };
+    inline for (on) |key| try testing.expect(@field(cfg, key));
+    inline for (off) |key| try testing.expect(!@field(cfg, key));
+    try testing.expectEqual(@as(f64, 2.0), cfg.@"tab-history-visit-dwell");
+
+    var it: TestIterator = .{ .data = &.{
+        "--vertical-tabs-history-show-status=false",
+        "--vertical-tabs-history-show-group-dot=false",
+        "--vertical-tabs-history-show-idle-time=false",
+        "--tab-history-commit-on-input=false",
+        "--vertical-tabs-history-show-project-icons=true",
+        "--vertical-tabs-history-show-platform-icons",
+        "--vertical-tabs-history-show-folders=true",
+        "--tab-history-commit-on-scroll=true",
+        "--tab-history-visit-dwell=0.5",
+    } };
+    try cfg.loadIter(testing.allocator, &it);
+    inline for (on) |key| try testing.expect(!@field(cfg, key));
+    inline for (off) |key| try testing.expect(@field(cfg, key));
+    try testing.expectEqual(@as(f64, 0.5), cfg.@"tab-history-visit-dwell");
+
+    var zero: TestIterator = .{ .data = &.{"--tab-history-visit-dwell=0"} };
+    try cfg.loadIter(testing.allocator, &zero);
+    try testing.expectEqual(@as(f64, 0), cfg.@"tab-history-visit-dwell");
 }
 
 test "vertical tabs new tab position and tab close focus" {

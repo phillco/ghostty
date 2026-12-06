@@ -664,6 +664,15 @@ extension Ghostty {
                         : TabHistory.shared.forward()
                 }
 
+            case GHOSTTY_ACTION_USER_INPUT:
+                guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface else { return false }
+                MainActor.assumeIsolated {
+                    guard let controller = surfaceView(from: surface)?.window?.windowController
+                        as? TerminalController else { return }
+                    TabHistory.shared.noteInput(in: controller)
+                }
+                return true
+
             case GHOSTTY_ACTION_GOTO_SPLIT:
                 return gotoSplit(app, target: target, direction: action.action.goto_split)
 
