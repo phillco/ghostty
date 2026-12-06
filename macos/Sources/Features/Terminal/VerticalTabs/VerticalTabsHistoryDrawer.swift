@@ -391,10 +391,10 @@ private struct HistoryRowView: View {
             marker
                 .frame(width: metrics.markerWidth)
             if columns.groupBar {
-                groupBar.frame(width: metrics.groupBarWidth)
+                column(metrics.groupBarWidth) { groupBar }
             }
             if columns.status {
-                statusMark.frame(width: metrics.dotSize)
+                column(metrics.dotSize) { statusMark }
             }
             if columns.platform {
                 HistoryPlatformGlyph(platform: entry.platform, fontSize: metrics.fontSize)
@@ -402,12 +402,11 @@ private struct HistoryRowView: View {
                     .opacity(row.role == .forward ? 0.6 : 1)
             }
             if columns.projectIcon {
-                Group {
+                column(metrics.projectIconSize) {
                     if let icon = entry.projectIcon {
                         VerticalTabsProjectIconView(icon: icon, size: metrics.projectIconSize)
                     }
                 }
-                .frame(width: metrics.projectIconSize, height: metrics.projectIconSize)
             }
             Text(entry.title)
                 .font(.system(size: metrics.fontSize, weight: isCurrent ? .semibold : .regular))
@@ -420,14 +419,13 @@ private struct HistoryRowView: View {
             }
             Spacer(minLength: 0)
             if columns.otherWindow {
-                Group {
+                column(metrics.otherWindowWidth) {
                     if entry.inOtherWindow {
                         Image(systemName: "macwindow")
                             .font(.system(size: metrics.fontSize - 2))
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .frame(width: metrics.otherWindowWidth)
             }
             if layout.showsAge {
                 Text(entry.age ?? "")
@@ -451,13 +449,24 @@ private struct HistoryRowView: View {
         .help(tooltip)
     }
 
+    /// A fixed-width column that keeps its width when this row leaves it empty
+    /// (a bare `EmptyView` would collapse and shift the title).
+    private func column(_ width: CGFloat, @ViewBuilder _ content: () -> some View) -> some View {
+        ZStack {
+            Color.clear
+            content()
+        }
+        .frame(width: width, height: metrics.rowHeight)
+    }
+
     @ViewBuilder
     private var marker: some View {
         switch row.role {
         case .current:
-            // Hollow while you're glancing at another tab not yet recorded.
-            Text(hasPendingVisit ? "▹" : "▸")
+            // Faded while you're glancing at another tab not yet recorded.
+            Text("▸")
                 .font(.system(size: metrics.fontSize + 1.5, weight: .bold))
+                .opacity(hasPendingVisit ? 0.4 : 1)
         case .forward:
             Image(systemName: "arrow.up")
                 .font(.system(size: metrics.fontSize - 3, weight: .semibold))
