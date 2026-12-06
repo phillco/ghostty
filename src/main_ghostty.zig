@@ -243,6 +243,7 @@ test {
     _ = @import("surface_mouse.zig");
     _ = @import("copy_nav.zig");
     _ = @import("patch_link.zig");
+    _ = @import("prompt_sel.zig");
 
     // Libraries
     _ = @import("tripwire.zig");
