@@ -158,8 +158,9 @@ extension VerticalTabs {
 
     /// `order` with `dragged` (a project or `group:` key) moved before or
     /// after `target`, or to the top of Open when `target` is nil, given
-    /// `visible` (the sidebar's order). Saved visible items trade the slots
-    /// they hold, items never saved go next to their neighbors, and saved
+    /// `visible` (the sidebar's order). Untouched items keep their places
+    /// (see `explicitOpenOrder`); a saved item trades slots with this
+    /// window's others, a never-saved one goes next to its target, and
     /// items not shown in this window stay where they are.
     /// Nil when this window's order wouldn't change.
     static func movingOpenItem(
@@ -179,22 +180,25 @@ extension VerticalTabs {
         }
         shown.insert(dragged, at: index)
         guard shown != visible else { return nil }
-        // Saved items trade the slots they held, so keys hidden here
-        // (another window's, or a group pinned for now) keep their place
-        // between them...
-        let listed = Set(order)
-        var saved = shown.filter(listed.contains).makeIterator()
-        var result = order.map { visibleSet.contains($0) ? saved.next()! : $0 }
-        // ...and items never saved go next to their neighbors, taking no slot.
-        for (position, key) in shown.enumerated() where !listed.contains(key) {
-            if position > 0, let before = result.firstIndex(of: shown[position - 1]) {
-                result.insert(key, at: before + 1)
-            } else if let next = shown[(position + 1)...].lazy.compactMap({ result.firstIndex(of: $0) }).first {
-                result.insert(key, at: next)
-            } else {
-                result.append(key)
-            }
+        // Every untouched item gets a place first (unsaved ones where they
+        // show), so the move can't carry one across another.
+        let base = explicitOpenOrder(order, visible: visible)
+        if order.contains(dragged) {
+            // A saved item trades slots with this window's others, so keys
+            // hidden here (another window's, or a group pinned for now)
+            // keep their place between them.
+            var next = shown.makeIterator()
+            return base.map { visibleSet.contains($0) ? next.next()! : $0 }
         }
+        // A new one takes no slot: it goes next to its target.
+        var result = base.filter { $0 != dragged }
+        let at: Int
+        if let target, let index = result.firstIndex(of: target) {
+            at = after ? index + 1 : index
+        } else {
+            at = result.firstIndex(where: visibleSet.contains) ?? 0
+        }
+        result.insert(dragged, at: at)
         return result
     }
 

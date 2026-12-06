@@ -118,6 +118,14 @@ struct VerticalTabsOpenGroupsTests {
         #expect(moved == ["/p/a", k2, "/p/b", k1])
     }
 
+    /// commit-scout: saved a, h (pinned here), b, with new project c shown
+    /// below b; b dragged below c: h stays between a and the untouched c.
+    @Test func aSavedItemMovesPastANewOneWithoutCarryingIt() {
+        let moved = VerticalTabs.movingOpenItem("/p/b", to: "/p/c", after: true, order: ["/p/a", k2, "/p/b"],
+                                                visible: ["/p/a", "/p/b", "/p/c"])
+        #expect(moved == ["/p/a", k2, "/p/c", "/p/b"])
+    }
+
     @Test func aPinnedGroupKeepsItsSlotWhileOthersMove() {
         let moved = VerticalTabs.movingOpenItem("/p/b", to: "/p/a", after: false, order: ["/p/a", k1, "/p/b"],
                                                 visible: ["/p/a", "/p/b"])
