@@ -11,6 +11,11 @@ struct VerticalTabsSidebar: View {
     @State private var hoveringDivider = false
     /// The first header's controls have scrolled away; a sticky bar shows them.
     @State private var controlsSlotScrolled = false
+    /// The sticky bar's height, as last drawn.
+    @State private var stickyBarHeight: CGFloat = 32
+    @State private var viewportHeight: CGFloat = 0
+    /// The selection last scrolled into view.
+    @State private var revealedID: VerticalTabs.RowID?
 
     var body: some View {
         GeometryReader { geometry in
@@ -48,6 +53,11 @@ struct VerticalTabsSidebar: View {
     private var stickyHeader: some View {
         header
             .background(.bar)
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { stickyBarHeight = proxy.size.height }
+                    .onChange(of: proxy.size.height) { stickyBarHeight = $0 }
+            })
             .overlay(alignment: .bottom) {
                 Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 0.5)
             }
@@ -102,11 +112,18 @@ struct VerticalTabsSidebar: View {
         ScrollViewReader { proxy in
             stack
                 // Keyboard selection can land offscreen; follow it.
-                .onChange(of: selectedID) { id in
-                    if let id { proxy.scrollTo(id) }
+                .onPreferenceChange(SelectedRowFrame.self) { selected in
+                    guard let selected, selected.id != revealedID else { return }
+                    revealedID = selected.id
+                    reveal(selected, proxy: proxy)
                 }
         }
         .coordinateSpace(name: Self.listSpace)
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { viewportHeight = proxy.size.height }
+                .onChange(of: proxy.size.height) { viewportHeight = $0 }
+        })
         .onPreferenceChange(ControlsSlotTop.self) { top in
             let scrolled = top.map { $0 < Self.controlsTopInset - 1 } ?? false
             if scrolled != controlsSlotScrolled { controlsSlotScrolled = scrolled }
@@ -126,9 +143,29 @@ struct VerticalTabsSidebar: View {
         }
     }
 
-    /// The selected row as drawn: under Group by Project, in its project.
-    private var selectedID: VerticalTabs.RowID? {
-        store.allRows.first(where: \.isSelected)?.id
+    /// The selected row's frame in the list's viewport.
+    private struct SelectedRowFrame: PreferenceKey {
+        struct Value: Equatable {
+            let id: VerticalTabs.RowID
+            let frame: CGRect
+        }
+
+        static let defaultValue: Value? = nil
+        static func reduce(value: inout Value?, nextValue: () -> Value?) { value = value ?? nextValue() }
+    }
+
+    /// Scrolls a newly selected row into the part of the list nothing covers:
+    /// below the sticky bar, when it shows.
+    private func reveal(_ selected: SelectedRowFrame.Value, proxy: ScrollViewProxy) {
+        let top = controlsInFirstHeader && controlsSlotScrolled ? stickyBarHeight : 0
+        let frame = selected.frame
+        if frame.minY < top {
+            // The anchor puts the row's top `top` below the viewport's.
+            let room = viewportHeight - frame.height
+            proxy.scrollTo(selected.id, anchor: room > top ? UnitPoint(x: 0, y: top / room) : .top)
+        } else if viewportHeight > 0, frame.maxY > viewportHeight {
+            proxy.scrollTo(selected.id, anchor: .bottom)
+        }
     }
 
     private var stack: some View {
@@ -252,6 +289,14 @@ struct VerticalTabsSidebar: View {
     private func draggableRow(_ row: VerticalTabRow, first: Bool, last: Bool, inCard: Bool = false) -> some View {
         self.row(row, inCard: inCard)
             .id(row.id)
+            .background {
+                if row.isSelected {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: SelectedRowFrame.self, value: .init(
+                            id: row.id, frame: proxy.frame(in: .named(Self.listSpace))))
+                    }
+                }
+            }
             .onDrag {
                 // Rows move their whole tab.
                 store.draggingID = row.tabID
