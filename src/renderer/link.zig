@@ -7,6 +7,7 @@ const terminal = @import("../terminal/main.zig");
 const point = terminal.point;
 const Screen = terminal.Screen;
 const Terminal = terminal.Terminal;
+const patch_link = @import("../patch_link.zig");
 
 const log = std.log.scoped(.renderer_link);
 
@@ -15,17 +16,35 @@ pub const Highlight = enum {
     normal,
     hover,
 
+    /// A hovered `tty-action` link (checkbox, chip): the renderer tints it
+    /// instead of underlining it.
+    action_hover,
+
     pub fn underline(
         self: Highlight,
         base: terminal.Attribute.Underline,
         always: bool,
     ) terminal.Attribute.Underline {
+        if (self == .action_hover) return base;
         if (self == .hover and (always or base == .single)) return .double;
         return if (base == .none) .single else base;
     }
 };
 
 pub const CellMap = std.AutoArrayHashMapUnmanaged(point.Coordinate, Highlight);
+
+/// Background of a hovered `tty-action` link: `bg` mixed a little toward
+/// `fg`, so it reads as a soft highlight on dark and light themes alike.
+pub fn actionHoverTint(bg: terminal.color.RGB, fg: terminal.color.RGB) terminal.color.RGB {
+    const weight = 40; // of 255
+    const mix = struct {
+        fn mix(a: u8, b: u8) u8 {
+            const v = @as(u16, a) * (255 - weight) + @as(u16, b) * weight;
+            return @intCast((v + 127) / 255);
+        }
+    }.mix;
+    return .{ .r = mix(bg.r, fg.r), .g = mix(bg.g, fg.g), .b = mix(bg.b, fg.b) };
+}
 
 /// Invalidate cached GPU rows when link decoration changes, including wrapped
 /// matches whose continuation rows were not changed by terminal output.
@@ -68,20 +87,58 @@ pub fn osc8CellMap(
     if (mouse_viewport) |vp| {
         var hovered = try state.linkCells(alloc, vp);
         defer hovered.deinit(alloc);
-        for (hovered.keys()) |pt| try result.put(alloc, pt, .hover);
+        const highlight: Highlight = if (hovered.count() > 0 and
+            isActionCell(state, state.viewportStart() + vp.y, vp.x))
+            .action_hover
+        else
+            .hover;
+        for (hovered.keys()) |pt| try result.put(alloc, pt, highlight);
     }
 
     if (always) {
-        const rows = state.row_data.slice().items(.cells)[state.viewportStart()..][0..state.rows];
+        const start = state.viewportStart();
+        const row_data = state.row_data.slice();
+        const rows = row_data.items(.cells)[start..][0..state.rows];
         for (rows, 0..) |cells, y| {
+            // `tty-action` links are controls, not URLs: never underlined.
+            // Classify once per run of the same link.
+            var prev_id: ?terminal.size.HyperlinkCountInt = null;
+            var prev_action = false;
             for (cells.items(.raw), 0..) |cell, x| {
                 if (!cell.hyperlink) continue;
+                const id = cellLinkId(state, start + y, x);
+                if (id == null or id != prev_id) {
+                    prev_id = id;
+                    prev_action = isActionCell(state, start + y, x);
+                }
+                if (prev_action) continue;
                 const entry = try result.getOrPut(alloc, .{ .x = @intCast(x), .y = @intCast(y) });
                 if (!entry.found_existing) entry.value_ptr.* = .normal;
             }
         }
     }
     return result;
+}
+
+/// The page hyperlink id of a render-state cell. Terminal must be locked.
+fn cellLinkId(state: *const terminal.RenderState, row: usize, x: usize) ?terminal.size.HyperlinkCountInt {
+    const pin = state.row_data.items(.pin)[row];
+    const page = pin.node.page();
+    const rac = page.getRowAndCell(x, pin.y);
+    if (!rac.cell.hyperlink) return null;
+    return page.lookupHyperlink(rac.cell);
+}
+
+/// True if a render-state cell is part of a `tty-action` OSC 8 link.
+/// Terminal must be locked.
+fn isActionCell(state: *const terminal.RenderState, row: usize, x: usize) bool {
+    const pin = state.row_data.items(.pin)[row];
+    const page = pin.node.page();
+    const rac = page.getRowAndCell(x, pin.y);
+    if (!rac.cell.hyperlink) return false;
+    const id = page.lookupHyperlink(rac.cell) orelse return false;
+    const uri = page.hyperlink_set.get(page.memory, id).uri.slice(page.memory);
+    return patch_link.isActionUri(uri);
 }
 
 /// The link configuration needed for renderers.
@@ -225,7 +282,9 @@ pub const Set = struct {
                 // Preserve hover emphasis if another matcher overlaps this one.
                 for (map.items[start..end]) |pt| {
                     const entry = try result.getOrPut(alloc, pt);
-                    if (!entry.found_existing or hovered) {
+                    if (!entry.found_existing or
+                        (hovered and entry.value_ptr.* != .action_hover))
+                    {
                         entry.value_ptr.* = if (hovered) .hover else .normal;
                     }
                 }
@@ -612,6 +671,46 @@ test "link decoration changes invalidate unchanged continuation rows" {
     try current.put(alloc, .{ .x = 0, .y = 1 }, .normal);
     try updateDirtyRows(alloc, &previous, &current, &state);
     try testing.expect(!dirty[0] and dirty[1] and !dirty[2]);
+}
+
+test "tty-action links: action hover, no always underline, plain URLs unchanged" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t: Terminal = try .init(testing.io, alloc, .{ .cols = 20, .rows = 2 });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b]8;;ghostty-phil://tty-action?pid=1&token=cb\x1b\\AB\x1b]8;;\x1b\\ ");
+    stream.nextSlice("\x1b]8;;https://example.org\x1b\\URL\x1b]8;;\x1b\\");
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    // Hovering the action link classifies it, and always-underline skips it.
+    var action = try osc8CellMap(alloc, &state, .{ .x = 1, .y = 0 }, true, true);
+    defer action.deinit(alloc);
+    try testing.expectEqual(.action_hover, action.get(.{ .x = 0, .y = 0 }).?);
+    try testing.expectEqual(.action_hover, action.get(.{ .x = 1, .y = 0 }).?);
+    try testing.expectEqual(.normal, action.get(.{ .x = 3, .y = 0 }).?);
+
+    var idle = try osc8CellMap(alloc, &state, null, true, true);
+    defer idle.deinit(alloc);
+    try testing.expectEqual(3, idle.count());
+    try testing.expectEqual(null, idle.get(.{ .x = 0, .y = 0 }));
+
+    // Hovering a normal URL still underlines.
+    var url = try osc8CellMap(alloc, &state, .{ .x = 4, .y = 0 }, false, true);
+    defer url.deinit(alloc);
+    try testing.expectEqual(.hover, url.get(.{ .x = 4, .y = 0 }).?);
+
+    // Action hover never adds or strengthens an underline.
+    try testing.expectEqual(.none, Highlight.action_hover.underline(.none, true));
+    try testing.expectEqual(.single, Highlight.action_hover.underline(.single, true));
+    try testing.expectEqual(.curly, Highlight.action_hover.underline(.curly, false));
+
+    const tint = actionHoverTint(.{ .r = 0, .g = 0, .b = 0 }, .{ .r = 255, .g = 255, .b = 255 });
+    try testing.expect(tint.r > 0 and tint.r < 64);
+    try testing.expectEqual(terminal.color.RGB{ .r = 9, .g = 9, .b = 9 }, actionHoverTint(.{ .r = 9, .g = 9, .b = 9 }, .{ .r = 9, .g = 9, .b = 9 }));
 }
 
 test "osc8CellMap excludes overscan and preserves viewport coordinates" {

@@ -346,6 +346,8 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
         .terminal_stream = .init(.{
             .allocator = alloc,
             .handler = handler,
+            // Ghostty Phil's private OSC 7337 (patch_link.zig) arrives as unknown OSC.
+            .osc_unknown_max_bytes = terminalpkg.osc.Parser.MAX_BUF,
         }),
         .thread_enter_state = thread_enter_state,
     };

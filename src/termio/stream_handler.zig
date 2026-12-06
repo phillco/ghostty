@@ -12,6 +12,7 @@ const renderer = @import("../renderer.zig");
 const termio = @import("../termio.zig");
 const terminal = @import("../terminal/main.zig");
 const terminfo = @import("../terminfo/main.zig");
+const patch_link = @import("../patch_link.zig");
 const posix = std.posix;
 
 const log = std.log.scoped(.io_handler);
@@ -383,15 +384,27 @@ pub const StreamHandler = struct {
             .apc_put => self.apc.feed(self.alloc, value),
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
+            .osc_unknown => self.oscUnknown(value),
 
             // Unimplemented
             .title_push,
             .title_pop,
             .kitty_dnd,
-            .osc_unknown,
             .program_status,
             => {},
         }
+    }
+
+    /// Ghostty Phil private OSCs. Only patch-link (7337) for now.
+    fn oscUnknown(self: *StreamHandler, v: terminal.osc.Command.Unknown) void {
+        if (v.truncated) return;
+        const cmd = patch_link.parse(v.content) orelse return;
+        patch_link.handle(
+            &self.renderer_state.patch_links,
+            self.alloc,
+            self.terminal.screens.active,
+            cmd,
+        );
     }
 
     pub inline fn dcsHook(self: *StreamHandler, dcs: terminal.DCS) !void {
