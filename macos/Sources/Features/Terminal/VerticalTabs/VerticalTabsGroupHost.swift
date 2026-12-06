@@ -432,10 +432,14 @@ final class VerticalTabsGroupHost {
                 agentLastActive = VerticalTabs.Agent.date(ms: sessions.compactMap(\.lastActivityMs).max())
                 titleSession = sessions.first
             }
+            // `window.title` is the focused split's title: so is its placeholder
+            // flag. A fallback title (no parsed text) is never a placeholder.
             let tabTitle = VerticalTabs.Agent.tabTitle(
                 terminalTitle: parsed.text.isEmpty ? window.title : parsed.text,
                 hasCustomTitle: Self.hasCustomTitle(controller),
-                session: titleSession)
+                session: titleSession,
+                isTerminalPlaceholder: !parsed.text.isEmpty
+                    && focused?.isPlaceholderTitle == true)
             var tab = VerticalTabs.Tab(
                 id: ObjectIdentifier(window),
                 surfaceIDs: surfaces.map(\.id.uuidString),
@@ -733,7 +737,8 @@ final class VerticalTabsGroupHost {
         // A new split has no title for its first moments.
         let terminalTitle = override ?? (parsed.text.isEmpty ? folder ?? "Terminal" : parsed.text)
         let title = VerticalTabs.Agent.tabTitle(
-            terminalTitle: terminalTitle, hasCustomTitle: override != nil, session: session)
+            terminalTitle: terminalTitle, hasCustomTitle: override != nil, session: session,
+            isTerminalPlaceholder: !parsed.text.isEmpty && surface.isPlaceholderTitle)
         let sessions = session.map { [$0] } ?? []
         let agentActive = VerticalTabs.Agent.date(ms: session?.lastActivityMs)
         var pane = VerticalTabs.Pane(

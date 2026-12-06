@@ -323,6 +323,15 @@ final class VerticalTabsManager: NSObject {
         pick = surface.map { .init(window: ObjectIdentifier(window), surfaceID: $0.id, since: Date()) }
     }
 
+    /// A tab no sidebar shows: italic when its focused split's terminal title
+    /// is `ag`'s placeholder (that split's title is `window.title`), never
+    /// for a rename (a split's own rename clears its flag) or a fallback title.
+    private static func isPlaceholderTitle(_ window: TerminalWindow, parsed: VerticalTabs.ParsedTitle) -> Bool {
+        guard !parsed.text.isEmpty, let controller = window.terminalController,
+              (controller.titleOverride ?? "").isEmpty else { return false }
+        return controller.focusedSurface?.isPlaceholderTitle ?? false
+    }
+
     // MARK: Splits
 
     /// A split's track, made (and its title watched) on first sight.
@@ -331,10 +340,11 @@ final class VerticalTabsManager: NSObject {
         let track = VerticalTabsSurfaceTrack(surface: surface, title: MainActor.assumeIsolated { surface.title })
         let id = surface.id
         // Only changes after now: subscribing (at launch, or a new split) isn't activity.
-        track.titleCancellable = MainActor.assumeIsolated { surface.$title }
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] title in self?.surfaceTitleDidChange(id, to: title) }
+        // The placeholder flag counts too, so a style-only change still redraws.
+        track.titleCancellable = MainActor.assumeIsolated {
+            VerticalTabs.surfaceTitleChanges(title: surface.$title, isPlaceholder: surface.$isPlaceholderTitle)
+        }
+            .sink { [weak self] title in self?.surfaceTitleDidChange(id, to: title.text) }
         surfaceTracks[id] = track
         return track
     }
@@ -542,7 +552,7 @@ final class VerticalTabsManager: NSObject {
             return VerticalTabs.HistoryEntry(
                 id: id,
                 title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
-                isProvisionalTitle: tab?.isProvisionalTitle ?? false,
+                isProvisionalTitle: tab?.isProvisionalTitle ?? Self.isPlaceholderTitle(window, parsed: parsed),
                 groupColor: tab?.groupID.flatMap { colors[$0] },
                 platform: tab?.platform ?? parsed.platform ?? .terminal,
                 projectIcon: tab.flatMap { VerticalTabsProjectIconStore.shared.icon(forPath: $0.path) },

@@ -19,6 +19,11 @@ extension Ghostty {
             }
         }
 
+        /// Whether `title` is `ag`'s frame-0 stand-in (marked with U+2063,
+        /// stripped from `title`): the sidebar draws it in italics. Set
+        /// before `title`, so a title subscriber reads the matching flag.
+        @Published private(set) var isPlaceholderTitle = false
+
         // The progress report (if any)
         override var progressReport: Action.ProgressReport? {
             didSet {
@@ -228,10 +233,19 @@ extension Ghostty {
         private var lastAccessibilityCursorPosition: ghostty_cursor_position_s?
         private var lastAccessibilityValueFingerprint: Int?
 
-        // This is the title from the terminal. This is nil if we're currently using
-        // the terminal title as the main title property. If the title is set manually
-        // by the user, this is set to the prior value (which may be empty, but non-nil).
-        private var titleFromTerminal: String?
+        // The shown title and, while the user overrides it, the terminal's
+        // title under the override. `title` and `isPlaceholderTitle` mirror it.
+        private var titleState = VerticalTabs.SurfaceTitleState()
+
+        private func updateTitleState(_ change: (inout VerticalTabs.SurfaceTitleState) -> Void) {
+            var state = titleState
+            change(&state)
+            let shownChanged = state.shown != titleState.shown
+            titleState = state
+            guard shownChanged else { return }
+            if isPlaceholderTitle != state.shown.isPlaceholder { isPlaceholderTitle = state.shown.isPlaceholder }
+            title = state.shown.text
+        }
 
         /// Screen text with the cursor, selection and viewport cells mapped
         /// into it, all from one core read under one lock, so they describe
@@ -342,7 +356,7 @@ extension Ghostty {
             // Set a timer to show the ghost emoji after 500ms if no title is set
             titleFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                 if let self = self, self.title.isEmpty {
-                    self.title = "👻"
+                    self.updateTitleState { $0.receive(.init(text: "👻")) }
                 }
             }
 
@@ -726,28 +740,11 @@ extension Ghostty {
         /// When set, this takes precedence over the title reported by pty.
         /// This computed property is placed here for code locality.
         var titleOverride: String? {
-            get {
-                titleFromTerminal != nil ? title : nil
-            }
+            get { titleState.override }
 
-            set {
-                if let newValue, !newValue.isEmpty {
-                    // Set the title and prevent it from being changed automatically
-                    if titleFromTerminal == nil {
-                        // Only capture titleFromTerminal from pty, skip if it was set before by the user
-                        titleFromTerminal = title
-                    }
-                    title = newValue
-                    return
-                }
-
-                // Otherwise, set the title to be updated automatically
-                // We also need to reload the config for the "title" property to be
-                // used again by this surface, but only restore if an override was actually active.
-                guard let prevTitle = titleFromTerminal else { return }
-                titleFromTerminal = nil
-                setTitle(prevTitle)
-            }
+            // Setting keeps the terminal's title (and placeholder flag) under
+            // the override; clearing restores it.
+            set { updateTitleState { $0.setOverride(newValue) } }
         }
 
         func setTitle(_ title: String) {
@@ -760,12 +757,10 @@ extension Ghostty {
                 withTimeInterval: 0.075,
                 repeats: false
             ) { [weak self] _ in
-                // Set the title if it wasn't manually set.
-                guard self?.titleFromTerminal == nil else {
-                    self?.titleFromTerminal = title
-                    return
-                }
-                self?.title = title
+                // Decode `ag`'s placeholder marker once, here: everything
+                // downstream (window title, AXTitle, menus) sees clean text.
+                // Shown unless the user overrode the title.
+                self?.updateTitleState { $0.receive(VerticalTabs.TerminalTitle(raw: title)) }
             }
         }
 
@@ -2149,11 +2144,8 @@ extension Ghostty {
 
             // Restore the saved title after initialization
             if let title = savedTitle {
-                self.title = title
-                // If this was a user-set title, we need to prevent it from being overwritten
-                if isUserSetTitle {
-                    self.titleFromTerminal = title
-                }
+                // A user-set title stays an override, so the pty can't overwrite it.
+                updateTitleState { $0.restore(title, isUserSet: isUserSetTitle) }
             }
         }
 
@@ -2162,7 +2154,7 @@ extension Ghostty {
             try container.encode(pwd, forKey: .pwd)
             try container.encode(id.uuidString, forKey: .uuid)
             try container.encode(title, forKey: .title)
-            try container.encode(titleFromTerminal != nil, forKey: .isUserSetTitle)
+            try container.encode(titleState.override != nil, forKey: .isUserSetTitle)
         }
     }
 }
