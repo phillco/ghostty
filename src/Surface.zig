@@ -2794,7 +2794,12 @@ fn promptSelMouseRelease(self: *Surface) void {
     };
 
     if (t.cursorIsAtPrompt()) {
-        if (ps.composerSel(screen, sel)) |cs| {
+        if (ps.composerSel(screen, sel)) |line_sel| {
+            // A triple-click selects whole lines, newline included.
+            const cs = if (self.mouse.selection_gesture.left_click_count == 3)
+                line_sel.throughLineEnd(screen.pages.cols)
+            else
+                line_sel;
             ps.owner = .{ .composer = cs };
             self.promptSelReply(.{ .mouse = .{
                 .seq = ps.nextSeq(),
@@ -2807,6 +2812,53 @@ fn promptSelMouseRelease(self: *Surface) void {
 
     ps.owner = .terminal;
     self.promptSelReply(.{ .clear = ps.nextSeq() });
+}
+
+/// At `ag`'s composer, the default macOS ⌘←/⌘→ bindings (`text:\x01` /
+/// `text:\x05`, logical line start/end) become CSI 1;9D / 1;9C (super+arrow)
+/// so `ag` moves to the visual row's start/end. Any other binding of those
+/// keys, and every other program, is unaffected.
+fn promptSelVisualLineAction(
+    self: *Surface,
+    event: input.KeyEvent,
+    action: input.Binding.Action,
+) ?input.Binding.Action {
+    const csi = promptSelVisualLineCsi(event, action) orelse return null;
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    if (!self.renderer_state.prompt_sel.active() or
+        !self.io.terminal.cursorIsAtPrompt() or
+        !self.io.terminal.screens.active.viewportIsBottom()) return null;
+    return .{ .csi = csi };
+}
+
+fn promptSelVisualLineCsi(event: input.KeyEvent, action: input.Binding.Action) ?[]const u8 {
+    const text = switch (action) {
+        .text => |t| t,
+        else => return null,
+    };
+    if (!event.mods.binding().equal(.{ .super = true })) return null;
+    return switch (event.key) {
+        .arrow_left => if (std.mem.eql(u8, text, "\\x01")) "1;9D" else null,
+        .arrow_right => if (std.mem.eql(u8, text, "\\x05")) "1;9C" else null,
+        else => null,
+    };
+}
+
+test "promptSelVisualLineCsi maps only the default plain cmd-arrow bindings" {
+    const testing = std.testing;
+    const left: input.KeyEvent = .{ .key = .arrow_left, .mods = .{ .super = true } };
+    const right: input.KeyEvent = .{ .key = .arrow_right, .mods = .{ .super = true } };
+    try testing.expectEqualStrings("1;9D", promptSelVisualLineCsi(left, .{ .text = "\\x01" }).?);
+    try testing.expectEqualStrings("1;9C", promptSelVisualLineCsi(right, .{ .text = "\\x05" }).?);
+
+    // Shift, other text, other actions and other keys pass through.
+    const shift_left: input.KeyEvent = .{ .key = .arrow_left, .mods = .{ .super = true, .shift = true } };
+    try testing.expect(promptSelVisualLineCsi(shift_left, .{ .text = "\\x01" }) == null);
+    try testing.expect(promptSelVisualLineCsi(left, .{ .text = "\\x05" }) == null);
+    try testing.expect(promptSelVisualLineCsi(left, .{ .csi = "H" }) == null);
+    const up: input.KeyEvent = .{ .key = .arrow_up, .mods = .{ .super = true } };
+    try testing.expect(promptSelVisualLineCsi(up, .{ .text = "\\x01" }) == null);
 }
 
 /// Shift+click inside the composer goes to `ag` (op 3) so it extends from
@@ -3509,7 +3561,11 @@ fn maybeHandleBinding(
         // Perform each action. We are performed if ANY of the chained
         // actions perform.
         var performed: bool = false;
-        for (actions) |action| {
+        for (actions) |binding_action| {
+            const action = self.promptSelVisualLineAction(
+                event,
+                binding_action,
+            ) orelse binding_action;
             if (self.performBindingAction(action)) |v| {
                 performed = performed or v;
             } else |err| {

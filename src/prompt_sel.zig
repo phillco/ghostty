@@ -52,6 +52,18 @@ pub const Sel = struct {
     ac: u16,
     fr: u16,
     fc: u16,
+
+    /// This selection with its later end moved to the last column, past
+    /// the row's last glyph, so `ag` includes that row's hard newline.
+    pub fn throughLineEnd(self: Sel, cols: u16) Sel {
+        var s = self;
+        if (s.fr > s.ar or (s.fr == s.ar and s.fc >= s.ac)) {
+            s.fc = cols;
+        } else {
+            s.ac = cols;
+        }
+        return s;
+    }
 };
 
 pub const Frame = struct {
@@ -354,6 +366,15 @@ test "parse rejects malformed" {
     try testing.expect(parse("7337;prompt-sel;frame=1;rows=1;col=1;ack=0;ag=0;sel=1,0,1,1") == null);
     try testing.expect(parse("7337;prompt-sel;frame=1;rows=1;col=1;ack=0;ag=0;sel=1,1,1") == null);
     try testing.expect(parse("7337;prompt-sel;frame=1;rows=1;col=1;ack=0;ag=0;sel=1,1,1,1,1") == null);
+}
+
+test "throughLineEnd extends the later end" {
+    const fwd: Sel = .{ .ar = 1, .ac = 1, .fr = 2, .fc = 7 };
+    try testing.expectEqual(Sel{ .ar = 1, .ac = 1, .fr = 2, .fc = 80 }, fwd.throughLineEnd(80));
+    const back: Sel = .{ .ar = 2, .ac = 7, .fr = 1, .fc = 1 };
+    try testing.expectEqual(Sel{ .ar = 2, .ac = 80, .fr = 1, .fc = 1 }, back.throughLineEnd(80));
+    const one: Sel = .{ .ar = 1, .ac = 1, .fr = 1, .fc = 9 };
+    try testing.expectEqual(Sel{ .ar = 1, .ac = 1, .fr = 1, .fc = 80 }, one.throughLineEnd(80));
 }
 
 test "encode" {
