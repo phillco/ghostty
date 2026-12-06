@@ -145,18 +145,18 @@ struct VerticalTabsSidebar: View {
 
     /// The selected row's frame in the list's viewport.
     private struct SelectedRowFrame: PreferenceKey {
-        struct Value: Equatable {
+        struct Selected: Equatable {
             let id: VerticalTabs.RowID
             let frame: CGRect
         }
 
-        static let defaultValue: Value? = nil
-        static func reduce(value: inout Value?, nextValue: () -> Value?) { value = value ?? nextValue() }
+        static let defaultValue: Selected? = nil
+        static func reduce(value: inout Selected?, nextValue: () -> Selected?) { value = value ?? nextValue() }
     }
 
     /// Scrolls a newly selected row into the part of the list nothing covers:
     /// below the sticky bar, when it shows.
-    private func reveal(_ selected: SelectedRowFrame.Value, proxy: ScrollViewProxy) {
+    private func reveal(_ selected: SelectedRowFrame.Selected, proxy: ScrollViewProxy) {
         let top = controlsInFirstHeader && controlsSlotScrolled ? stickyBarHeight : 0
         let frame = selected.frame
         if frame.minY < top {
