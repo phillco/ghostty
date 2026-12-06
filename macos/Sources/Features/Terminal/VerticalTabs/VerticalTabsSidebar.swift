@@ -43,6 +43,9 @@ struct VerticalTabsSidebar: View {
         }
         .padding(.horizontal, Self.controlsTrailingInset)
         .padding(.vertical, 6)
+        // Under Group by Project with no Tabs header, the bar takes Open's
+        // top: a tab floats there as a row of its own.
+        .modifier(OpenTopDropTarget(active: store.groupsByProject && store.pinned.isEmpty, store: store))
     }
 
     private var stickyHeader: some View {
@@ -176,7 +179,7 @@ struct VerticalTabsSidebar: View {
 
                 if store.groupsByProject {
                     let controlsItem = store.pinned.isEmpty && controlsInFirstHeader ? store.openItems.first?.id : nil
-                    ForEach(store.openItems) { item in
+                    ForEach(Array(store.openItems.enumerated()), id: \.element.id) { index, item in
                         switch item {
                         case .project(let project):
                             VerticalTabsProjectSection(
@@ -189,17 +192,36 @@ struct VerticalTabsSidebar: View {
                             }
                         case let .group(id, rows):
                             if let info = store.groups[id] { groupCard(info, rows: rows) }
+                        case .tab(_, let rows):
+                            // Set off from a project's rows above it.
+                            let afterProject = index > 0 && store.openItems[index - 1].isExpandedProject
+                            ForEach(rows) { row in
+                                draggableRow(row, topInset: afterProject && row.id == rows.first?.id
+                                             ? metrics.headerTop + metrics.rowGap / 2 : 0)
+                            }
                         }
                     }
+                    openTail
                 } else {
                     section(store.open)
                 }
             }
             .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
-            .padding(.bottom, 6)
+            .padding(.bottom, store.groupsByProject ? 0 : 6)
+            // The tail area fills whatever the list leaves of the viewport.
+            .frame(minHeight: store.groupsByProject ? viewportHeight : 0, alignment: .top)
         }
         // Row and section changes land in one frame, never animated.
         .transaction { $0.animation = nil }
+    }
+
+    /// Below Open's last item, to the list's end: drops go to Open's tail.
+    private var openTail: some View {
+        Color.clear
+            .frame(minHeight: 24, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .overlay { VerticalTabsTailDropOverlay(drag: store.drag) }
+            .modifier(VerticalTabsDropTarget(target: .tail, store: store))
     }
 
     /// A section header that takes drops: the end of Pinned, the start of Open.
@@ -277,8 +299,10 @@ struct VerticalTabsSidebar: View {
     }
 
     /// `inCard`: drawn inside its group's card, which takes its drops.
-    private func draggableRow(_ row: VerticalTabRow, inCard: Bool = false) -> some View {
+    /// `topInset`: space above it, inside its drop target.
+    private func draggableRow(_ row: VerticalTabRow, inCard: Bool = false, topInset: CGFloat = 0) -> some View {
         self.row(row, inCard: inCard)
+            .padding(.top, topInset)
             .id(row.id)
             .background {
                 if row.isSelected {
@@ -311,6 +335,7 @@ struct VerticalTabsSidebar: View {
                 }
                 Divider()
                 groupItems(for: row)
+                placementItems(for: row)
                 Divider()
                 Button("Copy Title") { store.host?.copyTitle(row.id) }
                 Button("Copy ID") { store.host?.copyID(row.id) }
@@ -348,6 +373,19 @@ struct VerticalTabsSidebar: View {
         }
         if row.groupID != nil {
             Button("Remove from Group") { store.host?.removeFromGroup(row.tabID) }
+        }
+    }
+
+    /// Group by Project: out of a project folder, or back to the detected ones.
+    @ViewBuilder
+    private func placementItems(for row: VerticalTabRow) -> some View {
+        if store.groupsByProject, !row.isPinned, row.groupID == nil {
+            if row.inProjectGroup, let project = store.projectOf[row.id] {
+                Button("Move Out of Project") { store.host?.moveOutOfProject(row.tabID, project: project) }
+            }
+            if let title = store.returnTitles[row.tabID] {
+                Button(title) { store.host?.returnToDetectedProjects(row.tabID) }
+            }
         }
     }
 
@@ -1465,6 +1503,24 @@ private struct MiddleClickCatcher: NSViewRepresentable {
         override func otherMouseUp(with event: NSEvent) {
             guard event.buttonNumber == 2 else { return }
             action?()
+        }
+    }
+}
+
+/// The sidebar's bar as Open's top, while it's the first thing over Open.
+private struct OpenTopDropTarget: ViewModifier {
+    let active: Bool
+    let store: VerticalTabsStore
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content
+                .contentShape(Rectangle())
+                .overlay { VerticalTabsSectionDropOverlay(drag: store.drag, pinned: false) }
+                .modifier(VerticalTabsDropTarget(target: .section(pinned: false), store: store))
+        } else {
+            content
         }
     }
 }

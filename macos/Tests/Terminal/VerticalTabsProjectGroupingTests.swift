@@ -256,4 +256,193 @@ struct VerticalTabsProjectGroupingTests {
         #expect(a.togglingPin(id(3))?.unpinned == ids([2, 4, 5]))
         #expect(a.togglingPin(id(3))?.pinned == ids([3]))
     }
+
+    // MARK: Open placements
+
+    private func splitTab(_ index: Int, _ splits: Int) -> VerticalTabs.Tab {
+        var tab = VerticalTabs.Tab(id: id(index), surfaceIDs: (0..<splits).map { "s\(index).\($0)" }, title: "tab \(index)")
+        tab.panes = (0..<splits).map { split in
+            var pane = VerticalTabs.Pane(
+                id: .surface(UUID()), tabID: id(index), surfaceID: nil, title: "tab \(index).\(split)")
+            pane.isPrimaryPane = split == 0
+            pane.isFocusedInTab = split == 0
+            return pane
+        }
+        return tab
+    }
+
+    /// Open tabs 0…5 as `project()`, tab 6 split across a and b, with
+    /// `placements` keyed by `s<n>` (`s6.0` for the split tab).
+    private func placed(
+        _ placements: [String: VerticalTabs.OpenPlacement], order: [String] = [], collapsed: Set<String> = []
+    ) -> (VerticalTabs.ProjectProjection, [VerticalTabs.Tab]) {
+        let open = (0...5).map { tab($0) } + [splitTab(6, 2)]
+        var byRow: [VerticalTabs.RowID: Identity] = [:]
+        for (tab, identity) in identities { byRow[.tab(tab)] = identity }
+        byRow[open[6].panes[0].id] = project("a")
+        byRow[open[6].panes[1].id] = project("b")
+        let keys = Dictionary(uniqueKeysWithValues: open.map { ($0.id, $0.pinKey!) })
+        let result = VerticalTabs.openProjection(
+            open: open, rowIdentities: byRow, groupOf: [:], placements: placements, placementKeys: keys,
+            savedIdentity: { VerticalTabs.savedProjectIdentity($0, home: self.home) },
+            order: order, collapsed: collapsed, home: home)
+        return (result, open)
+    }
+
+    @Test func aStandaloneTabIsAnOpenItemOfItsOwn() {
+        let (result, _) = placed(["s2": .standalone], order: ["/Users/p/src/b", "tab:s2"])
+        #expect(result.keys == ["/Users/p/src/b", "tab:s2", "/Users/p/src/a", "/Users/p/src/c", ""])
+        #expect(result.items[1] == .tab(id(2), orderKey: "tab:s2"))
+        #expect(result.standaloneKeys == [id(2): "tab:s2"])
+        #expect(result.projectOfRow[.tab(id(2))] == nil)
+        #expect(result.sections.first { $0.id == "/Users/p/src/a" }?.tabIDs == ids([0, 6]))
+        // Cmd+N follows the sidebar; split tab 6 goes where its first split (in a) is.
+        #expect(result.visualOpen.map(\.id) == ids([1, 4, 2, 0, 6, 5, 3]))
+        // Never hidden by a collapsed project; unlisted, it leads.
+        let collapsed = placed(["s2": .standalone], collapsed: ["/Users/p/src/a"]).0
+        #expect(!collapsed.hidden.contains(id(2)))
+        #expect(collapsed.keys.first == "tab:s2")
+    }
+
+    @Test func anAdoptedTabShowsWholeInItsHostProject() {
+        // Tab 5 (c) adopted by a; the split tab 6 (a + b) by b.
+        let (result, open) = placed(["s5": .project("/Users/p/src/a"), "s6.0": .project("/Users/p/src/b")])
+        let a = result.sections.first { $0.id == "/Users/p/src/a" }
+        let b = result.sections.first { $0.id == "/Users/p/src/b" }
+        #expect(a?.tabIDs == ids([0, 2, 5]))
+        #expect(a?.guests == [.tab(id(5))])
+        #expect(a?.nativePanes.map(\.tabID) == ids([0, 2]))
+        #expect(b?.tabIDs == ids([1, 4, 6]))
+        // Only the split detected elsewhere is a guest.
+        #expect(b?.guests == [open[6].panes[0].id])
+        #expect(result.projectOfRow[open[6].panes[0].id] == "/Users/p/src/b")
+        // c has no tabs left.
+        #expect(!result.keys.contains("/Users/p/src/c"))
+    }
+
+    @Test func aProjectOfOnlyGuestsGoesByItsSavedID() {
+        let (result, _) = placed(["s3": .project("/Users/p/src/gone")])
+        let gone = result.sections.first { $0.id == "/Users/p/src/gone" }
+        #expect(gone?.label == "gone")
+        #expect(gone?.tabIDs == ids([3]))
+        #expect(gone?.nativePanes.isEmpty == true)
+        // A native names it when there is one.
+        #expect(placed(["s3": .project("/Users/p/src/c")]).0.sections.first { $0.id == "/Users/p/src/c" }?.label
+            == "c")
+        #expect(VerticalTabs.savedProjectIdentity("", home: home) == .other)
+        #expect(VerticalTabs.savedProjectIdentity("/Users/p", home: home).label == "~")
+    }
+
+    @Test func adoptedRowsKeepTheirOwnIconAndFolder() {
+        let icon = VerticalTabs.ProjectIcon(source: .emoji("🐙"), tint: .none, project: "c")
+        let section = VerticalTabs.ProjectSection(
+            id: "/Users/p/src/a", label: "a", isCollapsed: false, panes: [], guests: [.tab(id(5))])
+        func row(_ index: Int, folder: String) -> VerticalTabRow {
+            VerticalTabRow(id: .tab(id(index)), tabID: id(index), title: "", platform: .terminal, folder: folder,
+                           projectIcon: icon, bell: false, age: nil, shortcut: nil, isSelected: false, isPinned: false)
+        }
+        let rows = VerticalTabsGroupHost.projectRows([row(0, folder: "a"), row(5, folder: "c")], in: section)
+        #expect(rows.map(\.projectLabel) == ["a", "a"])
+        #expect(rows.allSatisfy { $0.inProjectGroup })
+        #expect(rows[0].projectIcon == nil)
+        #expect(rows[1].projectIcon == icon)
+        // Its folder differs from the host's label, so line 2 still shows it.
+        #expect(rows[1].folder != rows[1].projectLabel)
+    }
+
+    @Test func returnTitlesNameTheDetectedProjects() {
+        let labels = ["/a": "a", "/b": "b", "": "Other"]
+        #expect(VerticalTabs.returnTitle(placement: .standalone, detected: ["/a", "/a"], labels: labels)
+            == "Return to a")
+        #expect(VerticalTabs.returnTitle(placement: .project("/b"), detected: ["/a", "/b"], labels: labels)
+            == "Return to Detected Projects")
+        #expect(VerticalTabs.returnTitle(placement: .project("/a"), detected: ["/a"], labels: labels) == nil)
+        #expect(VerticalTabs.returnTitle(placement: .standalone, detected: [""], labels: [:]) == "Return to Other")
+    }
+
+    @Test func standaloneTabsStepAcrossOpenItems() {
+        let keys = ["/a", "tab:s1", "group:x", "/b"]
+        #expect(VerticalTabs.openMoveTarget("tab:s1", by: 1, in: keys)! == ("group:x", true))
+        #expect(VerticalTabs.openMoveTarget("tab:s1", by: -1, in: keys)! == ("/a", false))
+        #expect(VerticalTabs.openMoveTarget("tab:s1", by: 9, in: keys)! == ("/b", true))
+        #expect(VerticalTabs.openMoveTarget("/a", by: -1, in: keys) == nil)
+        #expect(VerticalTabs.movingOpenItem("tab:s1", to: "group:x", after: true, order: [], visible: keys)
+            == ["/a", "group:x", "tab:s1", "/b"])
+    }
+
+    // MARK: Split survival
+
+    @Test func aPlacementFollowsItsTabWhenItsSplitGoes() {
+        var tab = VerticalTabs.Tab(id: id(0), surfaceIDs: ["s2"], title: "")
+        tab.claimedPlacementKey = "s1"
+        // s1 moved to a new tab (1); tab 0 keeps the placement under s2.
+        let promoted = VerticalTabs.Tab(id: id(1), surfaceIDs: ["s1"], title: "")
+        let placements: [String: VerticalTabs.OpenPlacement] = ["s1": .standalone]
+        let rekeys = VerticalTabs.placementRekeys(tabs: [promoted, tab], placements: placements)
+        #expect(rekeys.map { $0.old } == ["s1"] && rekeys.map { $0.new } == ["s2"])
+        #expect(VerticalTabs.placementClaims(tabs: [promoted, tab], placements: ["s2": .standalone]) == [id(0): "s2"])
+        // Before re-keying, the claim keeps the moved split's new tab from taking it.
+        var stays = tab
+        stays.surfaceIDs = ["s1", "s2"]
+        #expect(VerticalTabs.placementClaims(tabs: [promoted, stays], placements: placements) == [id(0): "s1"])
+        // Unclaimed (a relaunch): any split with a placement.
+        #expect(VerticalTabs.placementClaims(tabs: [VerticalTabs.Tab(id: id(2), surfaceIDs: ["x", "s9"], title: "")],
+                                             placements: ["s9": .project("/a")]) == [id(2): "s9"])
+    }
+
+    private func withFreshDefaults(_ body: (UserDefaults) -> Void) {
+        let name = "VerticalTabsProjectGroupingTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        body(defaults)
+    }
+
+    @Test func rekeyingMovesThePlacementItsSlotAndItsSeenTime() {
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.openPlacements = ["s1": .standalone, "s3": .project("/a")]
+            settings.projectOrder = ["/a", "tab:s1", "/b"]
+            settings.rekeyPlacement(old: "s1", new: "s2")
+            #expect(settings.openPlacements == ["s2": .standalone, "s3": .project("/a")])
+            #expect(settings.projectOrder == ["/a", "tab:s2", "/b"])
+            let seen = defaults.dictionary(forKey: "VerticalTabsOpenPlacementsSeen") as? [String: Double]
+            #expect(seen?["s2"] != nil && seen?["s1"] == nil)
+            // Relaunched: all of it persisted.
+            let relaunched = VerticalTabsSettings(defaults: defaults)
+            #expect(relaunched.openPlacements == settings.openPlacements)
+            #expect(relaunched.projectOrder == ["/a", "tab:s2", "/b"])
+        }
+    }
+
+    @Test func placementsPersistExpireAndPruneOpenOrder() {
+        withFreshDefaults { defaults in
+            let settings = VerticalTabsSettings(defaults: defaults)
+            settings.openPlacements = ["s1": .standalone, "s2": .standalone, "s3": .project("")]
+            settings.projectOrder = ["tab:s1", "/a", "tab:s2", "tab:gone"]
+            // A tab no longer standalone (or never placed) leaves Open's order.
+            settings.openPlacements["s2"] = .project("/a")
+            #expect(settings.projectOrder == ["tab:s1", "/a"])
+            // Another process wrote them: reload picks them up.
+            let other = VerticalTabsSettings(defaults: defaults)
+            settings.openPlacements = [:]
+            other.reloadFromDefaults()
+            #expect(other.openPlacements.isEmpty)
+
+            // Unseen for the pin expiry: dropped at launch, with its slot.
+            let old = Date().timeIntervalSince1970 - 15 * 86_400
+            let data = try? JSONEncoder().encode(["s1": VerticalTabs.OpenPlacement.standalone, "s4": .standalone])
+            defaults.set(data, forKey: "VerticalTabsOpenPlacements")
+            defaults.set(["s1": old, "s4": Date().timeIntervalSince1970], forKey: "VerticalTabsOpenPlacementsSeen")
+            defaults.set(["tab:s1", "/a", "tab:s4", "tab:s9"], forKey: "VerticalTabsProjectOrder")
+            let relaunched = VerticalTabsSettings(defaults: defaults)
+            #expect(relaunched.openPlacements == ["s4": .standalone])
+            #expect(relaunched.projectOrder == ["/a", "tab:s4"])
+        }
+    }
+
+    @Test func placementsAreCodable() throws {
+        let placements: [String: VerticalTabs.OpenPlacement] = ["a": .standalone, "b": .project("/x"), "c": .project("")]
+        let data = try JSONEncoder().encode(placements)
+        #expect(try JSONDecoder().decode([String: VerticalTabs.OpenPlacement].self, from: data) == placements)
+    }
 }

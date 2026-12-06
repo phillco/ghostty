@@ -81,7 +81,7 @@ struct VerticalTabsProjectHeader: View {
         .padding(.trailing, trailing == nil
                  ? max(2, metrics.rowPadding - 4)
                  : VerticalTabsSidebar.controlsTrailingInset - VerticalTabsMetrics.sidebarGutter)
-        .padding(.top, trailing == nil ? max(4, (metrics.fontSize * 0.6).rounded()) : VerticalTabsSidebar.controlsTopInset)
+        .padding(.top, topGap)
         .padding(.bottom, 3)
         // Behind the row, so the rest of it (spacer and padding included)
         // collapses and drags too; the buttons on top keep their clicks.
@@ -102,7 +102,13 @@ struct VerticalTabsProjectHeader: View {
                 store.host?.setProjectCollapsed(info.id, !info.isCollapsed)
             }
         }
-        .modifier(VerticalTabsDropTarget(target: .project(info.id), store: store))
+        // Its top gap drops a tab before the project; the rest, into it.
+        .modifier(VerticalTabsDropTarget(target: .project(info.id), store: store, edgeGap: topGap))
+    }
+
+    /// Above the divider: a gap from the previous item, or the controls' inset.
+    private var topGap: CGFloat {
+        trailing == nil ? max(4, (metrics.fontSize * 0.6).rounded()) : VerticalTabsSidebar.controlsTopInset
     }
 
     private var label: some View {

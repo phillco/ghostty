@@ -914,6 +914,8 @@ final class WindowTracker {
 
     /// The pin key this tab matched on the last refresh.
     var claimedPinKey: String?
+    /// The Open placement key this tab matched on the last refresh.
+    var claimedPlacementKey: String?
     /// The tab group (card) this tab was in on the last refresh.
     var claimedGroupID: UUID?
     /// The agent platform seen last, kept across ambiguous spinner frames.

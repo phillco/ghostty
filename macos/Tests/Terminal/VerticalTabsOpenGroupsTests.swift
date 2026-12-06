@@ -253,11 +253,11 @@ struct VerticalTabsOpenGroupsTests {
         ]
         for row in a { store.projectOf[row.id] = "/p/a" }
         for row in b { store.projectOf[row.id] = "/p/b" }
-        store.rowProject = store.projectOf
-        store.rowProject[.tab(id(0))] = "/p/a"
-        store.rowProject[.tab(id(1))] = "/p/b"
-        store.rowProject[.tab(id(5))] = "/p/c"
-        store.rowProject[.tab(id(7))] = "/p/b"
+        store.detectedProjectOfRow = store.projectOf
+        store.detectedProjectOfRow[.tab(id(0))] = "/p/a"
+        store.detectedProjectOfRow[.tab(id(1))] = "/p/b"
+        store.detectedProjectOfRow[.tab(id(5))] = "/p/c"
+        store.detectedProjectOfRow[.tab(id(7))] = "/p/b"
         store.indexRows()
         return store
     }
@@ -311,28 +311,29 @@ struct VerticalTabsOpenGroupsTests {
         // Lower half of the last row.
         let row = resolve(store, .card(g1), y: 90, card: layout(), cardRows: cardRows)
         #expect(row?.drop == .tab(id(2), onto: id(5), zone: .after))
-        // Outside: a loose tab stays in its project folder.
-        #expect(resolve(store, .card(g1), y: 2, card: layout(), cardRows: cardRows) == nil)
+        // Outside: a standalone row just above the card.
+        #expect(resolve(store, .card(g1), y: 2, card: layout(), cardRows: cardRows)?.drop
+            == .tabToOpen(id(2), at: .before(k1)))
         store.drag.endDrag()
     }
 
-    @MainActor @Test func aGroupedTabLeavesForItsProject() {
+    @MainActor @Test func aGroupedTabLeavesRightThere() {
         let store = self.store()
         let cardRows = store.openItems[0].rows
         _ = store.drag.dragTab(id(5), row: .tab(id(5)))
         let outside = resolve(store, .card(g1), y: 98, card: layout(), cardRows: cardRows)
-        #expect(outside?.drop == .tabToSection(id(5), pinned: false))
+        #expect(outside?.drop == .tabToOpen(id(5), at: .after(k1)))
         #expect(outside?.indicator.mark == .groupEdge(g1, after: true))
-        #expect(resolve(store, .section(pinned: false), y: 5)?.drop == .tabToSection(id(5), pinned: false))
+        #expect(resolve(store, .section(pinned: false), y: 5)?.drop == .tabToOpen(id(5), at: .top))
         // Its own row: nothing moves, and the drag isn't refused.
         let own = resolve(store, .card(g1), y: 80, card: layout(), cardRows: cardRows)
         #expect(own != nil && own?.drop == nil)
         store.drag.endDrag()
 
-        // Tab 1 is in b: b's header takes it to b's top, a's doesn't.
+        // Tab 1 is in b: either header takes it to its top, adopted by a.
         _ = store.drag.dragTab(id(1), row: .tab(id(1)))
-        #expect(resolve(store, .project("/p/b"), y: 5)?.drop == .tab(id(1), onto: id(4), zone: .before))
-        #expect(resolve(store, .project("/p/a"), y: 5) == nil)
+        #expect(resolve(store, .project("/p/b"), y: 15)?.drop == .tabToProject(id(1), project: "/p/b", onto: nil, after: false))
+        #expect(resolve(store, .project("/p/a"), y: 15)?.drop == .tabToProject(id(1), project: "/p/a", onto: nil, after: false))
         store.drag.endDrag()
     }
 
@@ -340,14 +341,16 @@ struct VerticalTabsOpenGroupsTests {
         let store = self.store()
         _ = store.drag.dragTab(id(2), row: .tab(id(2)))
         // Same project: reorder at the edges, group in the middle.
-        #expect(resolve(store, .row(.tab(id(6)), tab: id(6)), y: 2)?.drop == .tab(id(2), onto: id(6), zone: .before))
+        #expect(resolve(store, .row(.tab(id(6)), tab: id(6)), y: 2)?.drop
+            == .tabToProject(id(2), project: "/p/a", onto: id(6), after: false))
         #expect(resolve(store, .row(.tab(id(6)), tab: id(6)), y: 15)?.drop == .tab(id(2), onto: id(6), zone: .makeGroup))
-        // Another project: the whole row makes a group.
+        // Another project: the same, adopting it there.
         let across = resolve(store, .row(.tab(id(4)), tab: id(4)), y: 2)
-        #expect(across?.drop == .tab(id(2), onto: id(4), zone: .makeGroup))
-        #expect(across?.indicator.mark == .makeGroup(.tab(id(4))))
-        // A loose tab is already where Open's top puts it.
-        #expect(resolve(store, .section(pinned: false), y: 5) == nil)
+        #expect(across?.drop == .tabToProject(id(2), project: "/p/b", onto: id(4), after: false))
+        #expect(across?.indicator.mark == .line(.tab(id(4)), after: false))
+        #expect(resolve(store, .row(.tab(id(4)), tab: id(4)), y: 15)?.drop == .tab(id(2), onto: id(4), zone: .makeGroup))
+        // Open's top floats it standalone.
+        #expect(resolve(store, .section(pinned: false), y: 5)?.drop == .tabToOpen(id(2), at: .top))
         store.drag.endDrag()
     }
 
@@ -425,6 +428,195 @@ struct VerticalTabsOpenGroupsTests {
         #expect(store.drag.drop != nil)
         store.drag.endDrag()
         #expect(!store.drag.isDragging && !store.drag.isActive && store.drag.drop == nil && store.drag.token == nil)
+    }
+
+    // MARK: Placing Open items
+
+    private func place(
+        _ key: String, _ destination: VerticalTabs.OpenDestination, order: [String], visible: [String]
+    ) -> [String]? {
+        VerticalTabs.placingOpenItem(key, at: destination, order: order, visible: visible)
+    }
+
+    @Test func aTabFloatedToTheTopIsSavedThereEvenUnsaved() {
+        // Nothing saved yet; unlisted groups would otherwise lead it.
+        let order = place("tab:x", .top, order: [], visible: [k1, "/p/a", "/p/b"])
+        #expect(order == ["tab:x", k1, "/p/a", "/p/b"])
+        #expect(place("tab:x", .tail, order: [], visible: [k1, "/p/a", ""]) == [k1, "/p/a", "", "tab:x"])
+        // A missing anchor (closed meanwhile) places nothing.
+        #expect(place("tab:x", .before("/p/gone"), order: [], visible: ["/p/a"]) == nil)
+    }
+
+    @Test func placingKeepsHiddenSlots() {
+        // k2 is another window's (or pinned here): it stays between a and b.
+        #expect(place("tab:x", .before("/p/b"), order: ["/p/a", k2, "/p/b"], visible: ["/p/a", "/p/b"])
+            == ["/p/a", "tab:x", k2, "/p/b"])
+        // A moved standalone tab trades its saved slot.
+        #expect(place("tab:x", .before("/p/a"), order: ["/p/a", k2, "tab:x"], visible: ["/p/a", "tab:x"])
+            == ["tab:x", k2, "/p/a"])
+        // A pinned group unpinned into Open uses its hidden slot, not a second one.
+        #expect(place(k1, .before("/p/a"), order: ["/p/a", k1, "/p/b"], visible: ["/p/a", "/p/b"])
+            == [k1, "/p/a", "/p/b"])
+        // The 9676a912 rule still holds for a new item below b.
+        #expect(place(k1, .after("/p/b"), order: ["/p/a", k2, "/p/b"], visible: [k1, "/p/a", "/p/b"])
+            == ["/p/a", k2, "/p/b", k1])
+    }
+
+    @Test func aGroupMadeFromAStandaloneTabTakesItsSlot() {
+        #expect(place(k1, .replacing("tab:t"), order: ["/p/a", "tab:t", "/p/b"], visible: ["/p/a", "tab:t", "/p/b"])
+            == ["/p/a", k1, "/p/b"])
+        // Never saved: next to its neighbors all the same.
+        #expect(place(k1, .replacing("tab:t"), order: [], visible: ["tab:t", "/p/a"]) == [k1, "/p/a"])
+    }
+
+    @Test func aGroupsOnlyTabFloatedAtItsEdgeTakesItsPlace() {
+        // g1's only tab dropped below its card: g1 then dissolves and its key is pruned.
+        let placed = place("tab:x", .after(k1), order: [], visible: ["/p/a", k1, "/p/b"])
+        #expect(placed == ["/p/a", k1, "tab:x", "/p/b"])
+        let pruned = VerticalTabs.pruningOpenKeys(placed ?? [], groups: [], placements: ["x": .standalone])
+        #expect(pruned == ["/p/a", "tab:x", "/p/b"])
+        // A project's only tab floated above it: the project's saved slot stays for later.
+        #expect(place("tab:x", .before("/p/b"), order: ["/p/a", "/p/b"], visible: ["/p/a", "/p/b"])
+            == ["/p/a", "tab:x", "/p/b"])
+        // A tab key no longer standalone is pruned.
+        #expect(VerticalTabs.pruningOpenKeys(["tab:x", "/p/a"], groups: [], placements: ["x": .project("/p/a")])
+            == ["/p/a"])
+    }
+
+    @Test func explicitOrderLeadsWithStandaloneTabs() {
+        #expect(VerticalTabs.explicitOpenOrder(["/p/a"], visible: ["tab:x", k1, "/p/a", "/p/b"])
+            == ["tab:x", k1, "/p/a", "/p/b"])
+        #expect(VerticalTabs.tabKey(fromOpenSectionKey: "tab:s1") == "s1")
+        #expect(VerticalTabs.tabKey(fromOpenSectionKey: k1) == nil)
+    }
+
+    @Test func projectHeaderZones() {
+        // A 30pt header whose top 8pt is its gap.
+        #expect(VerticalTabs.projectHeaderZone(y: 3, height: 30, gap: 8, collapsed: false) == .before)
+        #expect(VerticalTabs.projectHeaderZone(y: 12, height: 30, gap: 8, collapsed: false) == .header)
+        #expect(VerticalTabs.projectHeaderZone(y: 28, height: 30, gap: 8, collapsed: false) == .header)
+        #expect(VerticalTabs.projectHeaderZone(y: 28, height: 30, gap: 8, collapsed: true) == .after)
+        // A thin gap still gets a strip.
+        #expect(VerticalTabs.projectHeaderZone(y: 5, height: 30, gap: 2, collapsed: false) == .before)
+    }
+
+    // MARK: Placement drops
+
+    /// `store()`, plus a standalone tab 3 (a split: two rows) after b, and
+    /// tab 8 adopted into a from c.
+    private func placedStore() -> VerticalTabsStore {
+        let store = self.store()
+        let split = [row(3, split: 0), row(3, split: 1)]
+        guard case .project(var a) = store.openItems[1] else { return store }
+        a.rows.append(row(8, label: "a"))
+        store.openItems[1] = .project(a)
+        store.openItems.append(.tab("tab:s3", rows: split))
+        store.open = store.openItems.flatMap(\.rows)
+        store.projectOf[.tab(id(8))] = "/p/a"
+        store.detectedProjectOfRow[.tab(id(8))] = "/p/c"
+        store.standaloneKeyOfTab[id(3)] = "tab:s3"
+        store.indexRows()
+        return store
+    }
+
+    @MainActor @Test func projectRowsTakeTabsFromAnyProject() {
+        let store = placedStore()
+        _ = store.drag.dragTab(id(4), row: .tab(id(4)))
+        // b's tab onto a's row: the edges adopt it there, the middle groups.
+        let before = resolve(store, .row(.tab(id(6)), tab: id(6)), y: 2)
+        #expect(before?.drop == .tabToProject(id(4), project: "/p/a", onto: id(6), after: false))
+        #expect(before?.indicator.mark == .line(.tab(id(6)), after: false))
+        #expect(resolve(store, .row(.tab(id(6)), tab: id(6)), y: 28)?.drop
+            == .tabToProject(id(4), project: "/p/a", onto: id(6), after: true))
+        #expect(resolve(store, .row(.tab(id(6)), tab: id(6)), y: 15)?.drop == .tab(id(4), onto: id(6), zone: .makeGroup))
+        // Its header adopts it at the top; its gap floats it above.
+        #expect(resolve(store, .project("/p/a"), y: 15)?.drop == .tabToProject(id(4), project: "/p/a", onto: nil, after: false))
+        #expect(resolve(store, .project("/p/a"), y: 2)?.drop == .tabToOpen(id(4), at: .before("/p/a")))
+        store.drag.endDrag()
+
+        // Already first and all in a: its own header moves nothing.
+        _ = store.drag.dragTab(id(2), row: .tab(id(2)))
+        let own = resolve(store, .project("/p/a"), y: 15)
+        #expect(own != nil && own?.drop == nil)
+        store.drag.endDrag()
+    }
+
+    @MainActor @Test func aSplitAcrossProjectsCanBeAdoptedByEither() {
+        let store = placedStore()
+        // Tab 9: first in a (its first split), second split in b.
+        guard case .project(var a) = store.openItems[1], case .project(var b) = store.openItems[2] else { return }
+        let first = row(9, split: 0, label: "a"), second = row(9, split: 1, label: "b")
+        a.rows.insert(first, at: 0)
+        b.rows.append(second)
+        store.openItems[1] = .project(a)
+        store.openItems[2] = .project(b)
+        store.open = store.openItems.flatMap(\.rows)
+        store.projectOf[first.id] = "/p/a"
+        store.projectOf[second.id] = "/p/b"
+        store.indexRows()
+        _ = store.drag.dragTab(id(9), row: first.id)
+        #expect(resolve(store, .project("/p/a"), y: 15)?.drop == .tabToProject(id(9), project: "/p/a", onto: nil, after: false))
+        store.drag.endDrag()
+    }
+
+    @MainActor @Test func aGroupCardsEdgeFloatsAnyTab() {
+        let store = placedStore()
+        let cardRows = store.openItems[0].rows
+        for tab in [5, 2, 0, 3] {
+            _ = store.drag.dragTab(id(tab), row: .tab(id(tab)))
+            let below = resolve(store, .card(g1), y: 98, card: layout(), cardRows: cardRows)
+            #expect(below?.drop == .tabToOpen(id(tab), at: .after(k1)))
+            #expect(below?.indicator.mark == .groupEdge(g1, after: true))
+            #expect(resolve(store, .card(g1), y: 2, card: layout(), cardRows: cardRows)?.drop
+                == .tabToOpen(id(tab), at: .before(k1)))
+            store.drag.endDrag()
+        }
+    }
+
+    @MainActor @Test func standaloneRowsPlaceBesideThemOrGroup() {
+        let store = placedStore()
+        let top = store.openItems.last!.rows[0].id, bottom = store.openItems.last!.rows[1].id
+        _ = store.drag.dragTab(id(2), row: .tab(id(2)))
+        // Its two rows are one span: top of the first, bottom of the last.
+        #expect(resolve(store, .row(top, tab: id(3)), y: 3)?.drop == .tabToOpen(id(2), at: .before("tab:s3")))
+        #expect(resolve(store, .row(top, tab: id(3)), y: 27)?.drop == .tab(id(2), onto: id(3), zone: .makeGroup))
+        #expect(resolve(store, .row(bottom, tab: id(3)), y: 3)?.drop == .tab(id(2), onto: id(3), zone: .makeGroup))
+        let after = resolve(store, .row(bottom, tab: id(3)), y: 27)
+        #expect(after?.drop == .tabToOpen(id(2), at: .after("tab:s3")))
+        #expect(after?.indicator.mark == .line(bottom, after: true))
+        // Open's top header, and below everything.
+        #expect(resolve(store, .section(pinned: false), y: 5)?.drop == .tabToOpen(id(2), at: .top))
+        #expect(resolve(store, .tail, y: 5)?.drop == .tabToOpen(id(2), at: .tail))
+        store.drag.endDrag()
+
+        // Groups and projects reorder around it.
+        _ = store.drag.dragGroup(g1)
+        #expect(resolve(store, .row(bottom, tab: id(3)), y: 27)?.drop == .openItem(k1, onto: "tab:s3", after: true))
+        #expect(resolve(store, .tail, y: 5)?.drop == .openItem(k1, onto: nil, after: true))
+        store.drag.endDrag()
+        _ = store.drag.dragProject("/p/a")
+        #expect(resolve(store, .row(top, tab: id(3)), y: 3)?.drop == .openItem("/p/a", onto: "tab:s3", after: false))
+        #expect(resolve(store, .section(pinned: false), y: 5)?.drop == .openItem("/p/a", onto: nil, after: false))
+        store.drag.endDrag()
+        _ = store.drag.dragGroup(g2)
+        #expect(resolve(store, .row(top, tab: id(3)), y: 3)?.drop == .unpinGroup(g2, onto: "tab:s3", after: false))
+        store.drag.endDrag()
+    }
+
+    @MainActor @Test func controlsLeaveALeadingStandaloneTabAlone() {
+        let store = placedStore()
+        store.pinned = []
+        store.openItems = [store.openItems.last!] + store.openItems.dropLast()
+        #expect(!store.controlsInFirstHeader)
+    }
+
+    @MainActor @Test func aPinnedTabAdoptsIntoAProjectRow() {
+        // A pinned tab dropped on a project row adopts it there too.
+        let store = placedStore()
+        _ = store.drag.dragTab(id(0), row: .tab(id(0)))
+        #expect(resolve(store, .row(.tab(id(4)), tab: id(4)), y: 2)?.drop
+            == .tabToProject(id(0), project: "/p/b", onto: id(4), after: false))
+        store.drag.endDrag()
     }
 }
 

@@ -27,7 +27,7 @@ final class VerticalTabsSidebarMenu: NSObject {
 
     static let notInSlots = "Not in leading slots"
     static let twoLineOnly = "Two-line rows only"
-    static let pinnedAndGroupedOnly = "Pinned & grouped tabs only"
+    static let outsideProjectFolders = "Outside project folders"
 
     init(store: VerticalTabsStore? = nil) {
         self.store = store
@@ -125,7 +125,7 @@ final class VerticalTabsSidebarMenu: NSObject {
         } else if !slots.contains(.project) {
             Self.annotate(large, Self.notInSlots, disable: true)
         } else if config.groupByProject {
-            Self.annotate(large, Self.pinnedAndGroupedOnly, disable: false)
+            Self.annotate(large, Self.outsideProjectFolders, disable: false)
         }
 
         addToggle("Project Labels", to: menu, key: "vertical-tabs-show-folders", on: config.showFolders, \.showFolders)
