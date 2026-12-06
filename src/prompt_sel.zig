@@ -183,6 +183,9 @@ pub const State = struct {
     /// A 133;A arrived inside a sync with no frame after it yet; if the
     /// sync ends that way, the session ends (crashed `ag`, shell prompt).
     pending_prompt_reset: bool = false,
+    /// The surface was read-only when Ghostty took or cleared a composer
+    /// selection; the op 0 is sent when it unlocks. Ends with the session.
+    pending_clear: bool = false,
     /// Resolve the latest frame against the completed screen, not the grid
     /// at the instant the OSC arrives.
     pending_frame: ?Frame = null,

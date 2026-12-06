@@ -2742,10 +2742,39 @@ fn promptSelOwnsSelection(self: *const Surface) bool {
     return ps.armed and ps.owner == .composer;
 }
 
+/// The seq for a prompt-sel reply. Read-only surfaces drop pty writes, so
+/// they never bump it: `ag` couldn't acknowledge a seq it never received,
+/// and every later frame would be ignored.
+///
+/// This must be called with the renderer mutex held.
+fn promptSelSeq(self: *Surface) u64 {
+    const ps = &self.renderer_state.prompt_sel;
+    return if (self.readonly) ps.term_seq else ps.nextSeq();
+}
+
+/// True if key and mouse input at the composer should go to `ag` rather
+/// than Ghostty's native handling. Never for read-only surfaces, whose
+/// writes to `ag` are dropped.
+///
+/// This must be called with the renderer mutex held.
+fn promptSelRoutesInput(self: *Surface) bool {
+    return !self.readonly and
+        self.renderer_state.prompt_sel.active() and
+        self.io.terminal.cursorIsAtPrompt() and
+        self.io.terminal.screens.active.viewportIsBottom();
+}
+
 /// Send a prompt-sel reply to `ag` on the pty.
 ///
 /// This must be called with the renderer mutex held.
 fn promptSelReply(self: *Surface, reply: prompt_sel.Reply) void {
+    // Read-only drops pty writes. Remember a clear for when the surface
+    // unlocks, so `ag`'s first edit can't replace a stale hidden range.
+    if (self.readonly) {
+        if (reply == .clear) self.renderer_state.prompt_sel.pending_clear = true;
+        return;
+    }
+
     var buf: [prompt_sel.max_reply]u8 = undefined;
     const msg = termio.Message.writeReq(
         self.alloc,
@@ -2768,7 +2797,7 @@ fn promptSelNoteSelection(self: *Surface, has_selection: bool) void {
     const prev = ps.owner;
     ps.owner = if (has_selection) .terminal else .none;
     if (prev == .composer or (has_selection and prev != .terminal)) {
-        self.promptSelReply(.{ .clear = ps.nextSeq() });
+        self.promptSelReply(.{ .clear = self.promptSelSeq() });
     }
 }
 
@@ -2789,7 +2818,7 @@ fn promptSelMouseRelease(self: *Surface) void {
         // A plain click cleared the selection.
         const prev = ps.owner;
         ps.owner = .none;
-        if (prev == .composer) self.promptSelReply(.{ .clear = ps.nextSeq() });
+        if (prev == .composer) self.promptSelReply(.{ .clear = self.promptSelSeq() });
         return;
     };
 
@@ -2802,7 +2831,7 @@ fn promptSelMouseRelease(self: *Surface) void {
                 line_sel;
             ps.owner = .{ .composer = cs };
             self.promptSelReply(.{ .mouse = .{
-                .seq = ps.nextSeq(),
+                .seq = self.promptSelSeq(),
                 .frame = ps.frame_id,
                 .sel = cs,
             } });
@@ -2811,7 +2840,7 @@ fn promptSelMouseRelease(self: *Surface) void {
     }
 
     ps.owner = .terminal;
-    self.promptSelReply(.{ .clear = ps.nextSeq() });
+    self.promptSelReply(.{ .clear = self.promptSelSeq() });
 }
 
 /// At `ag`'s composer, the default macOS ⌘←/⌘→ bindings (`text:\x01` /
@@ -2826,9 +2855,7 @@ fn promptSelVisualLineAction(
     const csi = promptSelVisualLineCsi(event, action) orelse return null;
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
-    if (!self.renderer_state.prompt_sel.active() or
-        !self.io.terminal.cursorIsAtPrompt() or
-        !self.io.terminal.screens.active.viewportIsBottom()) return null;
+    if (!self.promptSelRoutesInput()) return null;
     return .{ .csi = csi };
 }
 
@@ -2869,7 +2896,7 @@ fn promptSelShiftClick(self: *Surface) !bool {
     defer self.renderer_state.mutex.unlock(global.io());
 
     const ps = &self.renderer_state.prompt_sel;
-    if (!ps.active()) return false;
+    if (self.readonly or !ps.active()) return false;
     const t: *terminal.Terminal = self.renderer_state.terminal;
     if (!t.cursorIsAtPrompt()) return false;
     const screen: *terminal.Screen = t.screens.active;
@@ -2883,7 +2910,7 @@ fn promptSelShiftClick(self: *Surface) !bool {
     // mouse selection, and the release must not move the prompt cursor.
     self.mouse.selection_gesture.reset(t);
     self.promptSelReply(.{ .shift_click = .{
-        .seq = ps.nextSeq(),
+        .seq = self.promptSelSeq(),
         .frame = ps.frame_id,
         .row = rel.row,
         .col = rel.col,
@@ -6053,6 +6080,15 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
 
         .toggle_readonly => {
             self.readonly = !self.readonly;
+            if (!self.readonly) {
+                self.renderer_state.mutex.lockUncancelable(global.io());
+                defer self.renderer_state.mutex.unlock(global.io());
+                const ps = &self.renderer_state.prompt_sel;
+                if (ps.pending_clear) {
+                    ps.pending_clear = false;
+                    if (ps.armed) self.promptSelReply(.{ .clear = ps.nextSeq() });
+                }
+            }
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
                 .readonly,
@@ -6136,12 +6172,8 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             defer self.renderer_state.mutex.unlock(global.io());
 
             // At `ag`'s composer, select-all selects the draft (op 2).
-            const ps = &self.renderer_state.prompt_sel;
-            if (ps.active() and
-                self.io.terminal.cursorIsAtPrompt() and
-                self.io.terminal.screens.active.viewportIsBottom())
-            {
-                self.promptSelReply(.{ .select_all = ps.nextSeq() });
+            if (self.promptSelRoutesInput()) {
+                self.promptSelReply(.{ .select_all = self.promptSelSeq() });
                 return true;
             }
 
@@ -6281,12 +6313,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             // At `ag`'s composer, Shift+Arrow is `ag`'s: it extends its own
             // selection, or replaces a terminal one with a newer `ag=` epoch.
             // Scrolled up, it adjusts the terminal selection as usual.
-            if (self.renderer_state.prompt_sel.active() and
-                self.io.terminal.cursorIsAtPrompt() and
-                self.io.terminal.screens.active.viewportIsBottom())
-            {
-                return false;
-            }
+            if (self.promptSelRoutesInput()) return false;
 
             const screen: *terminal.Screen = self.io.terminal.screens.active;
             const sel = if (screen.selection) |*sel| sel else {
@@ -6312,7 +6339,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 if (self.promptSelOwnsSelection()) {
                     const ps = &self.renderer_state.prompt_sel;
                     ps.owner = .terminal;
-                    self.promptSelReply(.{ .clear = ps.nextSeq() });
+                    self.promptSelReply(.{ .clear = self.promptSelSeq() });
                 }
                 self.notifySelectionChanged();
             }
