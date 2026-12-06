@@ -702,6 +702,120 @@ struct VerticalTabsModelTests {
         #expect(VerticalTabsLeadingLayout.showsCompactGlyph(top: .status, bottom: .none))
     }
 
+    @Test func iconTogglesMaskLeadingSlots() {
+        typealias Layout = VerticalTabsLeadingLayout
+        func visible(
+            _ slot: VerticalTabsSettings.LeadingSlot, platform: Bool, project: Bool
+        ) -> VerticalTabsSettings.LeadingSlot {
+            Layout.visible(slot, platformIcons: platform, projectIcons: project)
+        }
+        #expect(visible(.platform, platform: false, project: true) == .none)
+        #expect(visible(.project, platform: true, project: false) == .none)
+        #expect(visible(.status, platform: false, project: false) == .status)
+        #expect(visible(.platform, platform: true, project: false) == .platform)
+
+        // Both off: the default slots leave no rail, and status moves inline.
+        let top = visible(.platform, platform: false, project: false)
+        let bottom = visible(.project, platform: false, project: false)
+        let bare = Layout(top: top, bottom: bottom, hasProject: true, hasStatus: true, hasBell: false)
+        #expect(!bare.showsRail)
+        #expect(bare.showsInlineStatus)
+        #expect(!bare.showsProject)
+
+        // Hidden project icons never fall back to status: an empty slot, not a status column.
+        let noProject = Layout(
+            top: .platform, bottom: visible(.project, platform: true, project: false),
+            hasProject: true, hasStatus: true, hasBell: true)
+        #expect(noProject.showsRail)
+        #expect(noProject.bottom == .none)
+        #expect(noProject.showsInlineStatus)
+
+        // Compact rows drop the glyph column with platform hidden, unless a status slot keeps it.
+        #expect(!Layout.showsCompactGlyph(top: top, bottom: .project))
+        #expect(Layout.showsCompactGlyph(top: visible(.platform, platform: false, project: true), bottom: .status))
+    }
+
+    @MainActor @Test func sidebarMenuIsFlat() {
+        let builder = VerticalTabsSidebarMenu()
+        let menu = builder.sidebarMenu(.init(), hasPinned: false)
+        let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        #expect(titles == [
+            "Group by Project", "Row Style", "Text Size", "Show", "History", "-",
+            "New Tab Position", "Focus History on Close", "-", "Close Idle Tabs", "Open Config…",
+        ])
+        let show = menu.item(withTitle: "Show")?.submenu?.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        #expect(show == [
+            "Platform Icons", "Project Icons", "Large Project Icons", "Project Labels", "Idle Time",
+            "Shortcuts", "Jobs", "Splits", "-", "Activity Indicator", "Unread Style",
+        ])
+        let unread = menu.item(withTitle: "Show")?.submenu?.item(withTitle: "Unread Style")?.submenu
+        #expect(unread?.items.map(\.title) == ["Bar & Wash", "Bar", "Wash", "None"])
+        #expect(unread?.items.first?.state == .on)
+    }
+
+    @MainActor @Test func sidebarMenuGatesIconToggles() {
+        let builder = VerticalTabsSidebarMenu()
+        func show(_ config: VerticalTabsSettings.ConfigValues, pinned: Bool = false) -> NSMenu? {
+            builder.sidebarMenu(config, hasPinned: pinned).item(withTitle: "Show")?.submenu
+        }
+        var config = VerticalTabsSettings.ConfigValues()
+        #expect(show(config)?.item(withTitle: "Platform Icons")?.isEnabled == true)
+        #expect(show(config)?.item(withTitle: "Large Project Icons")?.isEnabled == true)
+
+        config.leadingTop = .status
+        config.leadingBottom = .none
+        #expect(show(config)?.item(withTitle: "Platform Icons")?.isEnabled == false)
+        #expect(show(config)?.item(withTitle: "Project Icons")?.toolTip == VerticalTabsSidebarMenu.notInSlots)
+        #expect(show(config)?.item(withTitle: "Large Project Icons")?.isEnabled == false)
+
+        // Grouped: project headers draw icons, so Project Icons always matters.
+        config.groupByProject = true
+        #expect(show(config)?.item(withTitle: "Project Icons")?.isEnabled == true)
+        // ... and Large Project Icons only reaches pinned tabs.
+        config.leadingBottom = .project
+        #expect(show(config)?.item(withTitle: "Large Project Icons") == nil)
+        let pinnedLarge = show(config, pinned: true)?.item(withTitle: "Large Project Icons")
+        #expect(pinnedLarge?.isEnabled == true)
+        #expect(pinnedLarge?.toolTip == "Pinned tabs only")
+
+        config.groupByProject = false
+        config.showProjectIcons = false
+        #expect(show(config)?.item(withTitle: "Large Project Icons")?.isEnabled == false)
+        config.showProjectIcons = true
+        config.rowStyle = .compact
+        #expect(show(config)?.item(withTitle: "Large Project Icons")?.toolTip == "Two-line rows only")
+    }
+
+    @MainActor @Test func historyMenuOffersSizesAndPromoteDelays() {
+        var config = VerticalTabsSettings.ConfigValues()
+        let builder = VerticalTabsSidebarMenu()
+        func items(_ title: String) -> [NSMenuItem] {
+            builder.historyMenu(config).item(withTitle: title)?.submenu?.items ?? []
+        }
+        let history = builder.historyMenu(config)
+        #expect(history.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
+            "Show History Drawer", "-", "Text Size", "-", "Promote Delay",
+        ])
+        #expect(items("Text Size").map(\.title) == ["Default", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt"])
+        #expect(items("Text Size").first?.state == .on)
+        #expect(items("Promote Delay").map(\.title) == ["Off", "2s", "4s", "8s"])
+        #expect(items("Promote Delay").first { $0.state == .on }?.title == "4s")
+
+        config.historyFontSize = 9
+        config.tabHistorySettleDelay = 0.5
+        #expect(items("Text Size").map(\.title) == ["Default", "9 pt", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt"])
+        #expect(items("Text Size").first { $0.state == .on }?.title == "9 pt")
+        #expect(items("Promote Delay").map(\.title) == ["Off", "0.5s", "2s", "4s", "8s"])
+
+        let change = items("Promote Delay").first?.representedObject as? VerticalTabsSidebarMenu.Change
+        #expect(change?.key == "tab-history-settle-delay" && change?.value == "0")
+        config.tabHistorySettleDelay = 0
+        #expect(change?.took(config) == true)
+
+        config.historyLimit = 0
+        #expect(builder.historyMenu(config).item(withTitle: "Show History Drawer")?.isEnabled == false)
+    }
+
     @Test func trailingSlotsRespectVisibleData() {
         typealias Slot = VerticalTabsSettings.TrailingSlot
         #expect(Slot.age.visible(hasShortcut: false, hasAge: true) == .age)

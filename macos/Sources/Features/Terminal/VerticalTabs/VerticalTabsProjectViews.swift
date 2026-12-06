@@ -7,12 +7,18 @@ struct VerticalTabsProjectSection: View {
     @ObservedObject var store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
     let secondarySize: CGFloat
+    /// `vertical-tabs-show-project-icons`.
+    var showsIcon = true
+    /// The sidebar's `+` and `⋯`, on the first header.
+    var trailing: AnyView?
     /// Builds a member row.
     let row: (VerticalTabRow) -> AnyView
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VerticalTabsProjectHeader(info: info, store: store, metrics: metrics, secondarySize: secondarySize)
+            VerticalTabsProjectHeader(
+                info: info, store: store, metrics: metrics, secondarySize: secondarySize,
+                showsIcon: showsIcon, trailing: trailing)
             if !info.isCollapsed {
                 ForEach(info.rows) { member in row(member) }
             }
@@ -35,13 +41,17 @@ struct VerticalTabsProjectSection: View {
 }
 
 /// A project's divider: chevron, icon, name and count over a hairline rule,
-/// with a `+` on hover. Clicking it collapses or expands the project;
-/// dragging it reorders projects.
+/// with a `+` on hover. Clicking it (anywhere but its buttons) collapses or
+/// expands the project; dragging it reorders projects.
 struct VerticalTabsProjectHeader: View {
     let info: VerticalTabProjectInfo
     @ObservedObject var store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
     let secondarySize: CGFloat
+    /// `vertical-tabs-show-project-icons`.
+    var showsIcon = true
+    /// The sidebar's `+` and `⋯`, when this is the sidebar's first row.
+    var trailing: AnyView?
 
     @State private var hovering = false
 
@@ -59,17 +69,7 @@ struct VerticalTabsProjectHeader: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            label
-                .contentShape(Rectangle())
-                // Not a Button: a button's press would swallow the drag.
-                .onTapGesture { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
-                .onDrag {
-                    store.draggingProjectID = info.id
-                    store.draggingID = nil
-                    store.draggingGroupID = nil
-                    store.beginDrag()
-                    return NSItemProvider(object: store.newDragPayload() as NSString)
-                }
+            collapsible(label)
                 .help(info.path.map { "\(info.label) — \($0)" } ?? info.label)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
@@ -80,14 +80,22 @@ struct VerticalTabsProjectHeader: View {
                 VerticalTabsProjectNewTabButton(size: max(9, secondarySize - 1), help: newTabHelp) {
                     store.host?.newTab(inProject: info.id, repeatClicks: true)
                 }
+                .fixedSize()
                 .opacity(hovering ? 1 : 0)
                 .allowsHitTesting(hovering)
                 .accessibilityHidden(!hovering)
             }
+            // The rest of the row still collapses and drags.
+            collapsible(HStack(spacing: 4) {
+                Spacer(minLength: 4)
+                if info.isCollapsed { rollup }
+            })
+            .accessibilityHidden(true)
+            if let trailing { trailing }
         }
         .padding(.leading, max(2, metrics.rowPadding - 3))
         .padding(.trailing, max(2, metrics.rowPadding - 4))
-        .padding(.top, max(4, (metrics.fontSize * 0.6).rounded()))
+        .padding(.top, trailing == nil ? max(4, (metrics.fontSize * 0.6).rounded()) : VerticalTabsSidebar.controlsTopInset)
         .padding(.bottom, 3)
         .background {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -128,14 +136,30 @@ struct VerticalTabsProjectHeader: View {
                 .font(.system(size: max(9, secondarySize - 1), weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.tertiary)
-            Spacer(minLength: 4)
-            if info.isCollapsed { rollup }
+                .fixedSize()
         }
+    }
+
+    /// Clicking toggles the project; dragging reorders it. Not a Button:
+    /// a button's press would swallow the drag.
+    private func collapsible<Content: View>(_ content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
+            .onDrag {
+                store.draggingProjectID = info.id
+                store.draggingID = nil
+                store.draggingGroupID = nil
+                store.beginDrag()
+                return NSItemProvider(object: store.newDragPayload() as NSString)
+            }
     }
 
     @ViewBuilder
     private var icon: some View {
-        if let icon = info.icon {
+        if !showsIcon {
+            EmptyView()
+        } else if let icon = info.icon {
             VerticalTabsProjectIconView(icon: icon, size: Self.iconSize)
                 .frame(width: Self.iconSize, height: Self.iconSize)
         } else if info.id.isEmpty {
