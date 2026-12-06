@@ -981,16 +981,18 @@ final class VerticalTabsGroupHost {
         let oldOrder = settings.projectOrder
         if let open {
             if open.placements != settings.openPlacements { settings.openPlacements = open.placements }
-            let order = VerticalTabs.pruningOpenKeys(
-                open.order, groups: Set(settings.groups.map(\.id)), placements: settings.openPlacements)
+            // Groups this change makes count as live: their records are saved below.
+            let groups = Set(settings.groups.map(\.id)).union(arrangement.map { Set($0.groupOf.values) } ?? [])
+            let order = VerticalTabs.pruningOpenKeys(open.order, groups: groups, placements: settings.openPlacements)
             if order != settings.projectOrder { settings.projectOrder = order }
         } else if groupsByProject {
             keepOpenOrder()
         }
         if let arrangement {
-            clearPlacements(in: arrangement)
             applyPins(arrangement)
             saveGroups(arrangement, renaming: renaming, prepare: prepare)
+            // After the save: its pruning of Open's order must see new groups.
+            clearPlacements(in: arrangement)
             reorderTabGroup(to: arrangement.native)
         }
         refresh(enforceOrder: false)
