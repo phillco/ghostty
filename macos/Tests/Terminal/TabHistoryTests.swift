@@ -918,6 +918,23 @@ struct TabHistoryTests {
         #expect(run.history.isPromotionPending)
     }
 
+    /// A → B → C, Back to B, glance at D, leave it (focus lost), click B: B still promotes.
+    @Test func returningAfterALostGlanceResumesPromotion() async throws {
+        let run = fresh(["A", "B", "C", "D"], delay: short)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        run.dwell = long
+        run.visit("D")
+        run.history.resigned(run.tab("D"))
+        #expect(!run.history.isPromotionPending)
+        run.visit("B")
+        #expect(run.history.isPromotionPending)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "C", "B"])
+        run.history.back()
+        #expect(run.current == "C")
+    }
+
     @Test func backWithAnUnfocusableCommittedTabStepsFurther() {
         let run = fresh(["A", "B", "C"])
         run.visit("A"); run.visit("B")

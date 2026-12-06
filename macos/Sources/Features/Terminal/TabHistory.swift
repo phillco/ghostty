@@ -104,6 +104,8 @@ final class TabHistory: ObservableObject {
     private var promoteTimer: DispatchWorkItem?
     /// The tab the pending promotion is for.
     private weak var promoteTab: (any TabHistoryTab)?
+    /// A glance away paused the current entry's promotion: returning to it rearms it.
+    private var promotionPaused = false
 
     /// Bumped after every change to the entries or index (prunes included), for observers.
     @Published private(set) var revision = 0
@@ -210,6 +212,7 @@ final class TabHistory: ObservableObject {
         stopped = true
         saving = false
         cancelPromotion()
+        promotionPaused = false
         cancelPendingVisit()
     }
 
@@ -229,11 +232,12 @@ final class TabHistory: ObservableObject {
         prune()
         if index >= 0, entries[index].tab === tab {
             // Back from a glance: rest here as if it never happened, promotion included.
-            if cancelPendingVisit() { armPromotion() }
+            if cancelPendingVisit() || promotionPaused { armPromotion() }
             return
         }
         if settling {
             cancelPendingVisit()
+            promotionPaused = false
             settle(on: tab)
             return
         }
@@ -245,7 +249,9 @@ final class TabHistory: ObservableObject {
             commitVisit(tab)
             return
         }
+        let paused = promoteTimer != nil || promotionPaused
         cancelPromotion()
+        promotionPaused = paused
         cancelPendingVisit(notify: false)
         pendingTab = tab
         pendingSince = Date()
@@ -327,6 +333,7 @@ final class TabHistory: ObservableObject {
     /// entry to the end, so each tab appears once.
     private func commitVisit(_ tab: any TabHistoryTab) {
         cancelPromotion()
+        promotionPaused = false
         entries.removeSubrange((index + 1)...)
         entries.removeAll { $0.tab === tab }
         entries.append(Entry(tab: tab))
@@ -463,6 +470,7 @@ final class TabHistory: ObservableObject {
     /// (restarting it if one was pending) before promoting the current tab.
     private func armPromotion() {
         cancelPromotion()
+        promotionPaused = false
         let delay = promoteDelay()
         guard index >= 0, index < entries.count - 1, delay.isFinite, delay > 0 else { return }
         promoteTab = entries[index].tab
