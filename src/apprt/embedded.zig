@@ -1947,6 +1947,12 @@ pub const CAPI = struct {
         return surface.core_surface.hasSelection();
     }
 
+    /// Like `ghostty_surface_has_selection`, but false when the selection
+    /// belongs to `ag`'s composer (prompt_sel.zig).
+    export fn ghostty_surface_has_terminal_selection(surface: *Surface) bool {
+        return surface.core_surface.hasTerminalSelection();
+    }
+
     /// Returns the selection range as UTF-8 byte offsets into the flattened
     /// screen text. Returns false if there is no selection.
     export fn ghostty_surface_selection_range(

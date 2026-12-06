@@ -68,8 +68,9 @@ enum CopyProvider {
     }
 }
 
-/// ⌘C with nothing selected and ⌘X act on `ag`'s composer draft. `ag` reads them as
-/// CSI u `super+c` / `super+x`, which Ghostty otherwise drops on macOS. They're sent only
+/// ⌘C and ⌘X with nothing selected (or only `ag`'s composer selection) act on `ag`'s
+/// composer draft. `ag` reads them as CSI u `super+c` / `super+x`, which Ghostty
+/// otherwise drops on macOS. They're sent only
 /// when the surface's foreground job is a verified live `ag` with the Kitty keyboard
 /// protocol off, so other programs never see the sequences.
 @MainActor
@@ -81,7 +82,8 @@ enum AgComposerKeys {
               yieldsToComposer(key: key, bindingFlags: bindingFlags, isCopyBinding: isCopyBinding),
               let surface = view.surface, let model = view.surfaceModel else { return false }
         // A terminal selection means the user is copying terminal text, not the draft.
-        guard !ghostty_surface_has_selection(surface),
+        // A composer selection (OSC 7337 prompt-sel) is `ag`'s to copy or cut.
+        guard !ghostty_surface_has_terminal_selection(surface),
               ghostty_surface_kitty_keyboard_flags(surface) == 0,
               let tty = model.ttyName, let pid = ClarcReady.agPID(tty: tty),
               let fg = model.foregroundPID,
