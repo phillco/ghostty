@@ -86,6 +86,9 @@ struct VerticalTabsHistoryDrawer: View {
         .padding(.leading, VerticalTabsMetrics.sidebarGutter + metrics.rowPadding)
         .padding(.trailing, VerticalTabsMetrics.sidebarGutter + 2)
         .frame(height: metrics.headerHeight)
+        .overlay {
+            VerticalTabsContextMenuCatcher { VerticalTabsHistoryMenu.headerMenu(settings.config) }
+        }
     }
 
     private var headerLabel: some View {
@@ -147,11 +150,16 @@ struct VerticalTabsHistoryDrawer: View {
 
     private var list: some View {
         let height = viewport.height(preferred: dragHeight ?? settings.historyHeight)
+        let display = settings.config.historyDisplay
+        let columns = history.columns(display)
+        let layout = RowLayout(metrics: metrics, columns: columns, display: display, width: sidebarSize.width)
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
                     ForEach(history.rows) { row in
-                        HistoryRowView(row: row, metrics: metrics) {
+                        HistoryRowView(
+                            row: row, layout: layout, hasPendingVisit: history.hasPendingVisit
+                        ) {
                             dismissPeek()
                             store.host?.jumpHistory(to: row.id)
                         }
@@ -216,6 +224,46 @@ struct VerticalTabsHistoryDrawer: View {
         var stepButtonWidth: CGFloat { (fontSize * 1.8).rounded() }
         var listBottomPadding: CGFloat { (fontSize * 0.4).rounded() }
         var spacing: CGFloat { (fontSize * 0.45).rounded() }
+        var groupBarWidth: CGFloat { 2.5 }
+        var groupBarHeight: CGFloat { (fontSize * 0.85).rounded() }
+        var glyphWidth: CGFloat { (fontSize * 1.1).rounded() }
+        var projectIconSize: CGFloat { (fontSize * 1.1).rounded() }
+        var otherWindowWidth: CGFloat { fontSize }
+        /// The title never squeezes below this before folders, then ages, give way.
+        var titleFloor: CGFloat { (fontSize * 7).rounded() }
+        var folderMaxWidth: CGFloat { (fontSize * 7).rounded() }
+        /// `now`, `12m`, `23h`, `365d` in the age font.
+        var ageWidth: CGFloat { (fontSize * 2.2).rounded() }
+    }
+
+    /// One layout for every row: shared columns and one width tier, so titles
+    /// and ages line up down the drawer.
+    struct RowLayout: Equatable {
+        let metrics: Metrics
+        let columns: VerticalTabs.HistoryColumns
+        let display: VerticalTabs.HistoryDisplay
+        let tier: VerticalTabs.HistoryWidthTier
+
+        init(metrics: Metrics, columns: VerticalTabs.HistoryColumns, display: VerticalTabs.HistoryDisplay,
+             width: CGFloat) {
+            self.metrics = metrics
+            self.columns = columns
+            self.display = display
+            let spacing = metrics.spacing
+            var fixed = 2 * (VerticalTabsMetrics.sidebarGutter + metrics.rowPadding) + metrics.markerWidth
+            if columns.groupBar { fixed += metrics.groupBarWidth + spacing }
+            if columns.status { fixed += metrics.dotSize + spacing }
+            if columns.platform { fixed += metrics.glyphWidth + spacing }
+            if columns.projectIcon { fixed += metrics.projectIconSize + spacing }
+            if columns.otherWindow { fixed += metrics.otherWindowWidth + spacing }
+            tier = .fitting(
+                width: width, fixed: fixed, titleFloor: metrics.titleFloor,
+                folder: columns.folder ? metrics.folderMaxWidth + spacing : 0,
+                age: columns.age ? metrics.ageWidth + spacing : 0)
+        }
+
+        var showsFolder: Bool { columns.folder && tier >= .full }
+        var showsAge: Bool { columns.age && tier >= .age }
     }
 }
 
@@ -324,30 +372,70 @@ struct HistoryPeekMonitor: NSViewRepresentable {
 
 private struct HistoryRowView: View {
     let row: VerticalTabs.HistoryRow
-    let metrics: VerticalTabsHistoryDrawer.Metrics
+    let layout: VerticalTabsHistoryDrawer.RowLayout
+    /// The current row is the tab glanced away from: clicking it goes back.
+    let hasPendingVisit: Bool
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
 
+    private var metrics: VerticalTabsHistoryDrawer.Metrics { layout.metrics }
+    private var columns: VerticalTabs.HistoryColumns { layout.columns }
+    private var entry: VerticalTabs.HistoryEntry { row.entry }
     private var isCurrent: Bool { row.role == .current }
+    private var isClickable: Bool { !isCurrent || hasPendingVisit }
 
     var body: some View {
         HStack(spacing: metrics.spacing) {
             marker
                 .frame(width: metrics.markerWidth)
-            Circle()
-                .fill(dotColor)
-                .frame(width: metrics.dotSize, height: metrics.dotSize)
-            Text(row.entry.title)
+            if columns.groupBar {
+                groupBar.frame(width: metrics.groupBarWidth)
+            }
+            if columns.status {
+                statusMark.frame(width: metrics.dotSize)
+            }
+            if columns.platform {
+                HistoryPlatformGlyph(platform: entry.platform, fontSize: metrics.fontSize)
+                    .frame(width: metrics.glyphWidth)
+                    .opacity(row.role == .forward ? 0.6 : 1)
+            }
+            if columns.projectIcon {
+                Group {
+                    if let icon = entry.projectIcon {
+                        VerticalTabsProjectIconView(icon: icon, size: metrics.projectIconSize)
+                    }
+                }
+                .frame(width: metrics.projectIconSize, height: metrics.projectIconSize)
+            }
+            Text(entry.title)
                 .font(.system(size: metrics.fontSize, weight: isCurrent ? .semibold : .regular))
+                .italic(entry.isProvisionalTitle)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
+            if layout.showsFolder, let folder = entry.folder {
+                HistoryFolderLabel(folder: folder, metrics: metrics)
+            }
             Spacer(minLength: 0)
-            if row.entry.inOtherWindow {
-                Image(systemName: "macwindow")
-                    .font(.system(size: metrics.fontSize - 2))
+            if columns.otherWindow {
+                Group {
+                    if entry.inOtherWindow {
+                        Image(systemName: "macwindow")
+                            .font(.system(size: metrics.fontSize - 2))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: metrics.otherWindowWidth)
+            }
+            if layout.showsAge {
+                Text(entry.age ?? "")
+                    .font(.system(size: metrics.fontSize - 1).monospacedDigit())
                     .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: metrics.ageWidth, alignment: .trailing)
             }
         }
         .foregroundStyle(Color.primary.opacity(textOpacity))
@@ -356,10 +444,10 @@ private struct HistoryRowView: View {
         .background { highlight }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture { if !isCurrent { action() } }
+        .onTapGesture { if isClickable { action() } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { if !isCurrent { action() } }
+        .accessibilityAction { if isClickable { action() } }
         .help(tooltip)
     }
 
@@ -367,13 +455,55 @@ private struct HistoryRowView: View {
     private var marker: some View {
         switch row.role {
         case .current:
-            Text("▸")
+            // Hollow while you're glancing at another tab not yet recorded.
+            Text(hasPendingVisit ? "▹" : "▸")
                 .font(.system(size: metrics.fontSize + 1.5, weight: .bold))
         case .forward:
             Image(systemName: "arrow.up")
                 .font(.system(size: metrics.fontSize - 3, weight: .semibold))
         case .back:
             Color.clear.frame(width: 1, height: 1)
+        }
+    }
+
+    /// A thin bar, not a dot, so it never reads as the round status mark.
+    @ViewBuilder
+    private var groupBar: some View {
+        if layout.display.showGroupDot, let color = entry.groupColor {
+            Capsule()
+                .fill(VerticalTabsGroupStyle.color(color).opacity(row.role == .forward ? 0.6 : 1))
+                .frame(width: metrics.groupBarWidth, height: metrics.groupBarHeight)
+        }
+    }
+
+    @ViewBuilder
+    private var statusMark: some View {
+        let size = metrics.dotSize
+        switch entry.statusIndicator(layout.display) {
+        case .status(let status)?:
+            Circle()
+                .fill(VerticalTabsAgentBadges.StatusDot.color(status))
+                .frame(width: status == .working ? (size * 0.8).rounded() : size,
+                       height: status == .working ? (size * 0.8).rounded() : size)
+                .accessibilityLabel(VerticalTabsAgentBadges.StatusDot.label(status))
+        case .unread?:
+            Circle()
+                .fill(Color(nsColor: .systemBlue))
+                .frame(width: size, height: size)
+                .accessibilityLabel("Unread")
+        case .bell?:
+            Image(systemName: "bell.fill")
+                .font(.system(size: (metrics.fontSize * 0.75).rounded()))
+                .foregroundStyle(VerticalTabsAgentBadges.amber)
+                .fixedSize()
+                .accessibilityLabel("Bell")
+        case .activity?:
+            Circle()
+                .fill(Color(nsColor: .systemBlue).opacity(VerticalTabsAgentBadges.EdgeBar.opacity(.activity)))
+                .frame(width: (size * 0.8).rounded(), height: (size * 0.8).rounded())
+                .accessibilityLabel("New activity")
+        case nil:
+            EmptyView()
         }
     }
 
@@ -385,27 +515,96 @@ private struct HistoryRowView: View {
         }
     }
 
-    private var dotColor: Color {
-        guard let color = row.entry.groupColor else { return Color.primary.opacity(0.22) }
-        return VerticalTabsGroupStyle.color(color).opacity(row.role == .forward ? 0.6 : 1)
-    }
-
     @ViewBuilder
     private var highlight: some View {
         let shape = RoundedRectangle(cornerRadius: (metrics.fontSize * 0.45).rounded(), style: .continuous)
         let dark = colorScheme == .dark
-        if isCurrent {
-            shape.fill(Color.white.opacity(VerticalTabsRowHighlight.selectedFill(dark: dark) * (dark ? 0.8 : 0.9)))
-                .overlay(shape.strokeBorder(
-                    Color.primary.opacity(VerticalTabsRowHighlight.selectedRim(dark: dark) * 0.8), lineWidth: 1))
-        } else {
-            shape.fill(Color.primary.opacity(hovering ? VerticalTabsRowHighlight.hoverFill * 1.4 : 0))
+        ZStack {
+            if entry.showsUnreadWash(layout.display) {
+                let wash = VerticalTabsRowHighlight.unreadWash(dark: dark)
+                let blue = Color(nsColor: .systemBlue)
+                shape.fill(LinearGradient(
+                    colors: [blue.opacity(wash.leading), blue.opacity(wash.trailing)],
+                    startPoint: .leading, endPoint: .trailing))
+            }
+            if isCurrent {
+                // Dimmer while glancing elsewhere: this tab isn't the focused one.
+                let scale = hasPendingVisit ? 0.5 : 1
+                shape.fill(Color.white.opacity(
+                    VerticalTabsRowHighlight.selectedFill(dark: dark) * (dark ? 0.8 : 0.9) * scale))
+                    .overlay(shape.strokeBorder(
+                        Color.primary.opacity(VerticalTabsRowHighlight.selectedRim(dark: dark) * 0.8 * scale),
+                        lineWidth: 1))
+            }
+            if isClickable {
+                shape.fill(Color.primary.opacity(hovering ? VerticalTabsRowHighlight.hoverFill * 1.4 : 0))
+            }
         }
     }
 
     private var tooltip: String {
-        var lines = [row.entry.title]
-        if row.entry.inOtherWindow { lines.append("In another window") }
+        var lines = [entry.title]
+        if let folder = entry.folder { lines.append(folder) }
+        if let status = entry.status, let text = Self.statusText(status) { lines.append(text) }
+        if let edge = VerticalTabsAgentBadges.edgeText(entry.edge) { lines.append(edge) }
+        if entry.bell { lines.append("Bell") }
+        if let age = entry.age { lines.append("Idle \(age)") }
+        if entry.inOtherWindow { lines.append("In another window") }
+        if isCurrent, hasPendingVisit { lines.append("Click to return; the focused tab isn't in history yet") }
         return lines.joined(separator: "\n")
+    }
+
+    private static func statusText(_ status: VerticalTabs.Agent.Display) -> String? {
+        switch status {
+        case .awaiting: return "Awaiting you"
+        case .working: return "Working"
+        case .error: return "Error"
+        case .unread, .idle: return nil
+        }
+    }
+}
+
+/// The agent that titled a tab, as the sidebar's rail draws it.
+private struct HistoryPlatformGlyph: View {
+    let platform: VerticalTabs.Platform
+    let fontSize: CGFloat
+
+    var body: some View {
+        Group {
+            switch platform {
+            case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
+            case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
+            case .codex:
+                Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.75))
+            case .terminal:
+                Text(">_")
+                    .font(.system(size: (fontSize * 0.75).rounded(), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.secondary.opacity(0.75))
+            }
+        }
+        .font(.system(size: (fontSize * 0.9).rounded(), weight: .medium))
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
+/// A compact, muted project label after the title.
+private struct HistoryFolderLabel: View {
+    let folder: String
+    let metrics: VerticalTabsHistoryDrawer.Metrics
+
+    var body: some View {
+        VerticalTabsWidthLimit(max: metrics.folderMaxWidth) {
+            Text(folder)
+                .font(.system(size: metrics.fontSize - 1.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, (metrics.fontSize * 0.4).rounded())
+                .padding(.vertical, 1)
+                .foregroundStyle(.secondary)
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
