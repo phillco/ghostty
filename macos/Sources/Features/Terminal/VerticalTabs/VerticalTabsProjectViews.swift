@@ -94,7 +94,10 @@ struct VerticalTabsProjectHeader: View {
             if let trailing { trailing }
         }
         .padding(.leading, max(2, metrics.rowPadding - 3))
-        .padding(.trailing, max(2, metrics.rowPadding - 4))
+        // The sidebar's controls line up with its standalone bar's.
+        .padding(.trailing, trailing == nil
+                 ? max(2, metrics.rowPadding - 4)
+                 : VerticalTabsSidebar.controlsTrailingInset - VerticalTabsMetrics.sidebarGutter)
         .padding(.top, trailing == nil ? max(4, (metrics.fontSize * 0.6).rounded()) : VerticalTabsSidebar.controlsTopInset)
         .padding(.bottom, 3)
         .background {

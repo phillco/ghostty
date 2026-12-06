@@ -28,6 +28,7 @@ final class VerticalTabsSidebarMenu: NSObject {
     static let promoteDelays: [TimeInterval] = [2, 4, 8]
 
     static let notInSlots = "Not in leading slots"
+    static let twoLineOnly = "Two-line rows only"
 
     init(store: VerticalTabsStore? = nil) {
         self.store = store
@@ -103,9 +104,13 @@ final class VerticalTabsSidebarMenu: NSObject {
 
         let project = addToggle("Project Icons", to: menu, key: "vertical-tabs-show-project-icons",
                                 on: config.showProjectIcons, \.showProjectIcons)
-        // Group by Project's headers show project icons whatever the slots say.
-        if !config.groupByProject, !slots.contains(.project) {
-            Self.annotate(project, Self.notInSlots, disable: true)
+        // Group by Project's headers show project icons whatever the rows do.
+        if !config.groupByProject {
+            if !slots.contains(.project) {
+                Self.annotate(project, Self.notInSlots, disable: true)
+            } else if config.rowStyle == .compact {
+                Self.annotate(project, Self.twoLineOnly, disable: true)
+            }
         }
 
         // Grouped Open rows never draw it, so with nothing pinned it does nothing.
@@ -113,7 +118,7 @@ final class VerticalTabsSidebarMenu: NSObject {
             let large = addToggle("Large Project Icons", to: menu, key: "vertical-tabs-large-project-icons",
                                   on: config.largeProjectIcons, \.largeProjectIcons)
             if config.rowStyle == .compact {
-                Self.annotate(large, "Two-line rows only", disable: true)
+                Self.annotate(large, Self.twoLineOnly, disable: true)
             } else if !config.showProjectIcons {
                 Self.annotate(large, "Project icons are hidden", disable: true)
             } else if !slots.contains(.project) {

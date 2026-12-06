@@ -9,6 +9,8 @@ struct VerticalTabsSidebar: View {
     @ObservedObject var settings: VerticalTabsSettings
     @State private var dragStartWidth: CGFloat?
     @State private var hoveringDivider = false
+    /// The first header's controls slot has scrolled under the list's top.
+    @State private var controlsSlotScrolled = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -39,7 +41,7 @@ struct VerticalTabsSidebar: View {
             Spacer(minLength: 0)
             controls
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Self.controlsTrailingInset)
         .padding(.vertical, 6)
     }
 
@@ -60,6 +62,40 @@ struct VerticalTabsSidebar: View {
 
     /// The top inset a first header gets beside the controls.
     static let controlsTopInset: CGFloat = 4
+    /// The controls' distance from the sidebar's trailing edge.
+    static let controlsTrailingInset: CGFloat = 8
+    private static let listSpace = "VerticalTabsList"
+
+    /// Reserves the controls' room in the first header. The real controls float
+    /// over it (see `list`), so they stay put when the header scrolls away.
+    private var controlsSlot: some View {
+        controls.hidden()
+            .accessibilityHidden(true)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(
+                    key: ControlsSlotTop.self, value: proxy.frame(in: .named(Self.listSpace)).minY)
+            })
+    }
+
+    private struct ControlsSlotTop: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    }
+
+    /// The floating controls; once their slot scrolls away they get a backing
+    /// so they read over rows.
+    private var floatingControls: some View {
+        controls
+            .padding(2)
+            .background {
+                if controlsSlotScrolled {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.regularMaterial)
+                        .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+                }
+            }
+            .padding(.top, Self.controlsTopInset - 2)
+            .padding(.trailing, Self.controlsTrailingInset - 2)
+    }
 
     // MARK: List
 
@@ -72,6 +108,14 @@ struct VerticalTabsSidebar: View {
                 .onChange(of: selectedID) { id in
                     if let id { proxy.scrollTo(id) }
                 }
+        }
+        .coordinateSpace(name: Self.listSpace)
+        .onPreferenceChange(ControlsSlotTop.self) { top in
+            let scrolled = top < Self.controlsTopInset - 1
+            if scrolled != controlsSlotScrolled { controlsSlotScrolled = scrolled }
+        }
+        .overlay(alignment: .topTrailing) {
+            if controlsInFirstHeader { floatingControls }
         }
         // Pinning by drag needs a target even with no Pinned section, at any
         // scroll offset. Only a tab or group can pin; a project header can't.
@@ -102,7 +146,7 @@ struct VerticalTabsSidebar: View {
                         VerticalTabsProjectSection(
                             info: project, store: store, metrics: metrics, secondarySize: settings.secondaryFontSize,
                             showsIcon: settings.config.showProjectIcons,
-                            trailing: project.id == controlsProject ? AnyView(controls) : nil
+                            trailing: project.id == controlsProject ? AnyView(controlsSlot) : nil
                         ) { row in
                             AnyView(draggableRow(row, first: false, last: false))
                         }
@@ -128,11 +172,12 @@ struct VerticalTabsSidebar: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if showsControls { controls }
+            if showsControls { controlsSlot }
         }
         .padding(.leading, metrics.rowPadding)
         // Lines the controls up with the standalone bar's.
-        .padding(.trailing, showsControls ? 8 - VerticalTabsMetrics.sidebarGutter : metrics.rowPadding)
+        .padding(.trailing, showsControls
+                 ? Self.controlsTrailingInset - VerticalTabsMetrics.sidebarGutter : metrics.rowPadding)
         .padding(.top, showsControls ? Self.controlsTopInset : metrics.headerTop)
         .padding(.bottom, metrics.headerBottom)
         .contentShape(Rectangle())

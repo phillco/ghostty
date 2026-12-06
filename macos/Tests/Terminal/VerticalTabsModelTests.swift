@@ -784,6 +784,10 @@ struct VerticalTabsModelTests {
         config.showProjectIcons = true
         config.rowStyle = .compact
         #expect(show(config)?.item(withTitle: "Large Project Icons")?.toolTip == "Two-line rows only")
+        // Compact rows draw no project icons; grouped headers still do.
+        #expect(show(config)?.item(withTitle: "Project Icons")?.isEnabled == false)
+        config.groupByProject = true
+        #expect(show(config)?.item(withTitle: "Project Icons")?.isEnabled == true)
     }
 
     @MainActor @Test func historyMenuOffersSizesAndPromoteDelays() {
