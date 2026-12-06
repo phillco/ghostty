@@ -4,7 +4,7 @@ import SwiftUI
 /// A Group by Project section: a divider header, then its rows unless collapsed.
 struct VerticalTabsProjectSection: View {
     let info: VerticalTabProjectInfo
-    @ObservedObject var store: VerticalTabsStore
+    let store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
     let secondarySize: CGFloat
     /// `vertical-tabs-show-project-icons`.
@@ -23,20 +23,8 @@ struct VerticalTabsProjectSection: View {
                 ForEach(info.rows) { member in row(member) }
             }
         }
-        .overlay(alignment: .top) { edgeLine(after: false) }
-        .overlay(alignment: .bottom) { edgeLine(after: true) }
-    }
-
-    /// Where a dragged project header would land.
-    @ViewBuilder
-    private func edgeLine(after: Bool) -> some View {
-        if store.drop?.mark == .projectEdge(info.id, after: after) {
-            Capsule()
-                .fill(Color.accentColor)
-                .frame(height: 2)
-                .offset(y: after ? 1 : -1)
-                .allowsHitTesting(false)
-        }
+        // Where a dragged project or group would land.
+        .overlay { VerticalTabsProjectEdgeDropOverlay(drag: store.drag, project: info.id) }
     }
 }
 
@@ -45,7 +33,7 @@ struct VerticalTabsProjectSection: View {
 /// expands the project; dragging it reorders projects.
 struct VerticalTabsProjectHeader: View {
     let info: VerticalTabProjectInfo
-    @ObservedObject var store: VerticalTabsStore
+    let store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
     let secondarySize: CGFloat
     /// `vertical-tabs-show-project-icons`.
@@ -65,7 +53,6 @@ struct VerticalTabsProjectHeader: View {
 
     /// Other has no folder to open a tab in.
     private var canAddTab: Bool { !info.id.isEmpty }
-    private var isDropTarget: Bool { store.drop?.mark == .project(info.id) }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -99,10 +86,7 @@ struct VerticalTabsProjectHeader: View {
         // Behind the row, so the rest of it (spacer and padding included)
         // collapses and drags too; the buttons on top keep their clicks.
         .background { collapsible(Color.clear).accessibilityHidden(true) }
-        .background {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.accentColor.opacity(isDropTarget ? 0.16 : 0))
-        }
+        .background { VerticalTabsProjectHeaderDropOverlay(drag: store.drag, project: info.id) }
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 0.5).allowsHitTesting(false)
         }
@@ -148,13 +132,7 @@ struct VerticalTabsProjectHeader: View {
         content
             .contentShape(Rectangle())
             .onTapGesture { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
-            .onDrag {
-                store.draggingProjectID = info.id
-                store.draggingID = nil
-                store.draggingGroupID = nil
-                store.beginDrag()
-                return NSItemProvider(object: store.newDragPayload() as NSString)
-            }
+            .onDrag { store.drag.dragProject(info.id) }
     }
 
     @ViewBuilder

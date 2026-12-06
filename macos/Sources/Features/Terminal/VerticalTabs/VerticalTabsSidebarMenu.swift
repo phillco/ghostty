@@ -27,6 +27,7 @@ final class VerticalTabsSidebarMenu: NSObject {
 
     static let notInSlots = "Not in leading slots"
     static let twoLineOnly = "Two-line rows only"
+    static let pinnedAndGroupedOnly = "Pinned & grouped tabs only"
 
     init(store: VerticalTabsStore? = nil) {
         self.store = store
@@ -34,15 +35,14 @@ final class VerticalTabsSidebarMenu: NSObject {
 
     // MARK: Menus
 
-    /// The whole `⋯` menu. `hasPinned`: Large Project Icons still reaches
-    /// pinned tabs under Group by Project.
-    func sidebarMenu(_ config: VerticalTabsSettings.ConfigValues, hasPinned: Bool) -> NSMenu {
+    /// The whole `⋯` menu.
+    func sidebarMenu(_ config: VerticalTabsSettings.ConfigValues) -> NSMenu {
         let menu = Self.menu()
         addToggle("Group by Project", to: menu, key: "vertical-tabs-group-by-project",
                   on: config.groupByProject, \.groupByProject)
         addSubmenu("Row Style", rowStyleMenu(config), to: menu)
         addSubmenu("Text Size", textSizeMenu(config), to: menu)
-        addSubmenu("Show", showMenu(config, hasPinned: hasPinned), to: menu)
+        addSubmenu("Show", showMenu(config), to: menu)
         addSubmenu("History", historyMenu(config), to: menu)
         menu.addItem(.separator())
 
@@ -95,7 +95,7 @@ final class VerticalTabsSidebarMenu: NSObject {
             key: "vertical-tabs-font-size", presets: Self.textSizes, current: config.fontSize, \.fontSize))
     }
 
-    private func showMenu(_ config: VerticalTabsSettings.ConfigValues, hasPinned: Bool) -> NSMenu {
+    private func showMenu(_ config: VerticalTabsSettings.ConfigValues) -> NSMenu {
         let menu = Self.menu()
         let slots = [config.leadingTop, config.leadingBottom]
 
@@ -114,19 +114,18 @@ final class VerticalTabsSidebarMenu: NSObject {
             }
         }
 
-        // Grouped Open rows never draw it, so with nothing pinned it does nothing.
-        if !(config.groupByProject && !hasPinned) {
-            let large = addToggle("Large Project Icons", to: menu, key: "vertical-tabs-large-project-icons",
-                                  on: config.largeProjectIcons, \.largeProjectIcons)
-            if config.rowStyle == .compact {
-                Self.annotate(large, Self.twoLineOnly, disable: true)
-            } else if !config.showProjectIcons {
-                Self.annotate(large, "Project icons are hidden", disable: true)
-            } else if !slots.contains(.project) {
-                Self.annotate(large, Self.notInSlots, disable: true)
-            } else if config.groupByProject {
-                Self.annotate(large, "Pinned tabs only", disable: false)
-            }
+        // Rows under a project header never draw it; pinned rows and group
+        // cards' rows still do.
+        let large = addToggle("Large Project Icons", to: menu, key: "vertical-tabs-large-project-icons",
+                              on: config.largeProjectIcons, \.largeProjectIcons)
+        if config.rowStyle == .compact {
+            Self.annotate(large, Self.twoLineOnly, disable: true)
+        } else if !config.showProjectIcons {
+            Self.annotate(large, "Project icons are hidden", disable: true)
+        } else if !slots.contains(.project) {
+            Self.annotate(large, Self.notInSlots, disable: true)
+        } else if config.groupByProject {
+            Self.annotate(large, Self.pinnedAndGroupedOnly, disable: false)
         }
 
         addToggle("Project Labels", to: menu, key: "vertical-tabs-show-folders", on: config.showFolders, \.showFolders)

@@ -525,11 +525,8 @@ final class VerticalTabsManager: NSObject {
         history.pruneClosedTabs()
         // Titles and groups as the sidebars show them, across every window.
         var shown: [ObjectIdentifier: VerticalTabs.Tab] = [:]
-        // Group by Project draws only Pinned's groups, so only they tint entries.
-        var ungroupedOpen = Set<ObjectIdentifier>()
         for host in hosts.values {
             for tab in host.tabs { shown[tab.id] = tab }
-            if settings.config.groupByProject { ungroupedOpen.formUnion(host.sections.open.map(\.id)) }
         }
         let colors = Dictionary(settings.groups.map { ($0.id, $0.color) }, uniquingKeysWith: { a, _ in a })
         let windows: [TerminalWindow?] = history.tabs.map {
@@ -546,7 +543,7 @@ final class VerticalTabsManager: NSObject {
                 id: id,
                 title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
                 isProvisionalTitle: tab?.isProvisionalTitle ?? false,
-                groupColor: ungroupedOpen.contains(id) ? nil : tab?.groupID.flatMap { colors[$0] },
+                groupColor: tab?.groupID.flatMap { colors[$0] },
                 platform: tab?.platform ?? parsed.platform ?? .terminal,
                 projectIcon: tab.flatMap { VerticalTabsProjectIconStore.shared.icon(forPath: $0.path) },
                 folder: tab?.folder,

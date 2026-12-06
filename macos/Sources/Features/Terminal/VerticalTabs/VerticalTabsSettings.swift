@@ -319,11 +319,15 @@ final class VerticalTabsSettings: ObservableObject {
         didSet {
             guard !isLoading, groups != oldValue else { return }
             Self.store(groups, in: defaults)
+            // A group gone everywhere has no slot left in Open's order.
+            let order = VerticalTabs.pruningGroupKeys(projectOrder, groups: Set(groups.map(\.id)))
+            if order != projectOrder { projectOrder = order }
         }
     }
 
-    /// Group by Project's header order, shared by every window. Projects
-    /// never dragged follow in tab order.
+    /// Group by Project's Open order, shared by every window: project ids
+    /// and `group:` keys (`VerticalTabs.openSectionKey`). Projects never
+    /// dragged follow in tab order; groups never placed lead.
     @Published var projectOrder: [String] {
         didSet {
             guard !isLoading, projectOrder != oldValue else { return }
@@ -404,7 +408,7 @@ final class VerticalTabsSettings: ObservableObject {
                 ?? !defaults.bool(forKey: Key.historyCollapsed)
             let height = defaults.double(forKey: Key.historyHeight)
             historyHeight = height.isFinite && height > 0 ? CGFloat(height) : nil
-            projectOrder = defaults.stringArray(forKey: Key.projectOrder) ?? []
+            let storedOrder = defaults.stringArray(forKey: Key.projectOrder) ?? []
             collapsedProjects = Set(defaults.stringArray(forKey: Key.collapsedProjects) ?? [])
             let seen = defaults.dictionary(forKey: Key.pinsSeen) as? [String: Double] ?? [:]
 
@@ -420,6 +424,7 @@ final class VerticalTabsSettings: ObservableObject {
                 .flatMap { try? JSONDecoder().decode([VerticalTabs.Group].self, from: $0) } ?? []
             storedGroupCount = storedGroups.count
             groups = storedGroups.filter { $0.lastSeen == 0 || now - $0.lastSeen < VerticalTabsSettings.pinExpiry }
+            projectOrder = VerticalTabs.pruningGroupKeys(storedOrder, groups: Set(groups.map(\.id)))
         }
 
         func pruneExpiredPins(in defaults: UserDefaults) {

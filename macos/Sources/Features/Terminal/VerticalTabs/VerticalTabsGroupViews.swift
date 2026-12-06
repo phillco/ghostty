@@ -135,10 +135,12 @@ struct VerticalTabsGroupCard: View {
     let gap: CGFloat
     let intensity: Double
     let inactiveIntensity: Double
-    /// Builds a member row: (row, first in group, last in group).
-    let row: (VerticalTabRow, Bool, Bool) -> AnyView
+    /// Builds a member row (the card takes its drops).
+    let row: (VerticalTabRow) -> AnyView
 
     @State private var hovering = false
+    /// Where the header and rows sit, for the card's one drop target.
+    @State private var frames: [VerticalTabsCardFrames.Part: CGRect] = [:]
     @State private var menuOpen = false
     /// The headerless capsule pokes out of the card's hover shape.
     @State private var capsuleHovered = false
@@ -148,7 +150,7 @@ struct VerticalTabsGroupCard: View {
     private var containsSelection: Bool { rows.contains(where: \.isSelected) }
     private var emphasis: VerticalTabsGroupStyle.Emphasis {
         .of(
-            containsSelection: containsSelection, lit: hovering || isDropTarget || menuOpen || capsuleHovered,
+            containsSelection: containsSelection, lit: hovering || menuOpen || capsuleHovered,
             intensity: intensity, inactiveIntensity: inactiveIntensity)
     }
     private var tint: Color { VerticalTabsGroupStyle.color(info.color, saturationScale: emphasis.saturation) }
@@ -160,21 +162,42 @@ struct VerticalTabsGroupCard: View {
     }
     private var isRenaming: Bool { store.renamingGroupID == info.id }
     private var showsHeader: Bool { !info.name.isEmpty || isRenaming }
-    private var isDropTarget: Bool { store.drop?.group == info.id }
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: VerticalTabsGroupStyle.cornerRadius, style: .continuous)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            edgeZone(after: false)
+            edgeZone
             Group {
                 if info.isCollapsed { pill } else { card }
             }
-            .overlay(alignment: .top) { edgeLine(after: false) }
-            .overlay(alignment: .bottom) { edgeLine(after: true) }
-            edgeZone(after: true)
+            .overlay {
+                VerticalTabsGroupDropOverlay(
+                    drag: store.drag, group: info.id,
+                    tint: VerticalTabsGroupStyle.color(info.color, saturationScale: intensity), gap: gap)
+            }
+            edgeZone
         }
+        // One drop target for the whole card and the half gaps around it,
+        // zoned from measured frames: crossing from its header to a row or
+        // its padding never passes between two targets.
+        .coordinateSpace(name: frameSpace)
+        .modifier(VerticalTabsCardFrames.Reporter(part: .whole, space: frameSpace))
+        .onPreferenceChange(VerticalTabsCardFrames.self) { if frames != $0 { frames = $0 } }
+        .contentShape(Rectangle())
+        .onDrop(of: [VerticalTabsDrop.type], delegate: VerticalTabsDrop(
+            target: .card(info.id), card: layout, cardRows: rows, store: store))
+    }
+
+    private var frameSpace: AnyHashable { AnyHashable("VerticalTabsCard-\(info.id)") }
+
+    private var layout: VerticalTabs.CardLayout {
+        func span(_ rect: CGRect) -> VerticalTabs.CardLayout.Span { .init(top: rect.minY, bottom: rect.maxY) }
+        return VerticalTabs.CardLayout(
+            height: frames[.whole].map { Double($0.height) } ?? 0, edge: gap / 2, gap: gap, isCollapsed: info.isCollapsed,
+            header: showsHeader ? frames[.header].map(span) : nil,
+            rows: info.isCollapsed ? [] : rows.map { frames[.row($0.id)].map(span) ?? .init(top: 0, bottom: 0) })
     }
 
     // MARK: Card
@@ -182,21 +205,17 @@ struct VerticalTabsGroupCard: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             if showsHeader { header }
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, member in
-                row(member, index == 0, index == rows.count - 1)
+            ForEach(rows) { member in
+                row(member).modifier(VerticalTabsCardFrames.Reporter(part: .row(member.id), space: frameSpace))
             }
         }
         .padding(VerticalTabsGroupStyle.innerPadding)
         .background(shape.fill(tint.opacity(emphasis.fillOpacity)))
-        .overlay(shape.strokeBorder(
-            tint.opacity(isDropTarget ? 0.75 : emphasis.borderOpacity),
-            lineWidth: isDropTarget ? 1.5 : 1))
+        .overlay(shape.strokeBorder(tint.opacity(emphasis.borderOpacity), lineWidth: 1))
         .contentShape(shape)
         .onHover { hovering = $0 }
         .contextMenu { menuItems }
         .onDrag { dragGroup() }
-        // The tinted padding around the rows: a tab joins the group.
-        .modifier(VerticalTabsDropTarget(target: .card(info.id), store: store))
         // Headerless: the buttons straddle the card's top edge, over the gap;
         // outside the card's content shape, which would clip their upper half.
         .overlay(alignment: .topTrailing) {
@@ -251,7 +270,7 @@ struct VerticalTabsGroupCard: View {
         .padding(.bottom, 3)
         .contentShape(Rectangle())
         .onDrag { dragGroup() }
-        .modifier(VerticalTabsDropTarget(target: .header(info.id), store: store))
+        .modifier(VerticalTabsCardFrames.Reporter(part: .header, space: frameSpace))
     }
 
     private var chevron: some View {
@@ -301,14 +320,11 @@ struct VerticalTabsGroupCard: View {
         // The gaps around the buttons hit the background, which expands too.
         .background(shape.fill(tint.opacity(emphasis.pillFillOpacity))
             .onTapGesture { store.host?.setGroupCollapsed(info.id, false) })
-        .overlay(shape.strokeBorder(
-            tint.opacity(isDropTarget ? 0.75 : emphasis.borderOpacity),
-            lineWidth: isDropTarget ? 1.5 : 1))
+        .overlay(shape.strokeBorder(tint.opacity(emphasis.borderOpacity), lineWidth: 1))
         .contentShape(shape)
         .onHover { hovering = $0 }
         .contextMenu { menuItems }
         .onDrag { dragGroup() }
-        .modifier(VerticalTabsDropTarget(target: .pill(info.id), store: store))
         // The label is the expand button; `+` and `⋯` stay their own.
         .accessibilityElement(children: .contain)
     }
@@ -438,30 +454,14 @@ struct VerticalTabsGroupCard: View {
     // MARK: Drag and drop
 
     private func dragGroup() -> NSItemProvider {
-        store.draggingGroupID = info.id
-        store.draggingID = nil
-        store.draggingProjectID = nil
-        store.beginDrag()
-        return NSItemProvider(object: store.newDragPayload() as NSString)
+        store.drag.dragGroup(info.id)
     }
 
-    /// The gap above or below the card drops just outside it.
-    private func edgeZone(after: Bool) -> some View {
+    /// The half gap above or below the card: drops there land just outside it.
+    private var edgeZone: some View {
         Color.clear
             .frame(height: gap / 2)
             .contentShape(Rectangle())
-            .modifier(VerticalTabsDropTarget(target: .edge(info.id, after: after), store: store))
-    }
-
-    @ViewBuilder
-    private func edgeLine(after: Bool) -> some View {
-        if store.drop?.mark == .groupEdge(info.id, after: after) {
-            Capsule()
-                .fill(Color.accentColor)
-                .frame(height: 2)
-                .offset(y: (after ? 1 : -1) * (gap / 4 + 1))
-                .allowsHitTesting(false)
-        }
     }
 
     private func finishRename(commit: Bool) {

@@ -135,6 +135,69 @@ extension VerticalTabs {
         return .makeGroup
     }
 
+    /// A group card as measured for drops (points from the top of its drop
+    /// area, which includes the half gaps above and below it).
+    struct CardLayout: Equatable {
+        struct Span: Equatable {
+            var top: Double
+            var bottom: Double
+        }
+
+        var height: Double = 0
+        /// Each outer half gap's height.
+        var edge: Double = 0
+        /// `vertical-tabs-group-gap`.
+        var gap: Double = 12
+        var isCollapsed = false
+        /// The named header, if any.
+        var header: Span?
+        /// Member rows, top to bottom.
+        var rows: [Span] = []
+    }
+
+    /// Where a drag is over a group card. Zones run strictly top to bottom
+    /// (outside before, header, rows, outside after), so a drag moving one
+    /// way never flips back to an earlier zone.
+    enum CardZone: Equatable {
+        /// Just outside the card: the gap above or below it, and with a gap
+        /// under 12pt a thin strip of the card's own edge.
+        case outside(after: Bool)
+        /// The named header, and the padding above it.
+        case header
+        /// A member row (the padding above the first and below the last
+        /// count as theirs); `fraction` down it.
+        case row(Int, fraction: Double)
+        /// A collapsed pill's middle.
+        case join
+    }
+
+    /// The outer strip of a card's own edge that still drops outside it when
+    /// the gap is too thin to aim at.
+    static let thinGapStrip: Double = 4
+
+    static func cardZone(y: Double, in layout: CardLayout) -> CardZone {
+        let y = min(max(y, 0), layout.height)
+        let top = layout.edge, bottom = layout.height - layout.edge
+        if layout.isCollapsed {
+            if y < top { return .outside(after: false) }
+            if y > bottom { return .outside(after: true) }
+            let fraction = bottom > top ? (y - top) / (bottom - top) : 0.5
+            if fraction < 0.25 { return .outside(after: false) }
+            if fraction > 0.75 { return .outside(after: true) }
+            return .join
+        }
+        let strip = layout.gap < 12 ? thinGapStrip : 0
+        if y < top + strip { return .outside(after: false) }
+        if y > bottom - strip { return .outside(after: true) }
+        if let header = layout.header, y < header.bottom { return .header }
+        guard let last = layout.rows.indices.last else { return .join }
+        let index = layout.rows.firstIndex { y < $0.bottom } ?? last
+        let row = layout.rows[index]
+        let height = row.bottom - row.top
+        let fraction = height > 0 ? min(max((y - row.top) / height, 0), 1) : 0.5
+        return .row(index, fraction: fraction)
+    }
+
     // MARK: New tab directory
 
     /// Where a group's `+` opens its new tab, from its tabs' working
@@ -258,11 +321,7 @@ extension VerticalTabs {
         /// `previous`: the order before this change, if known. A loose tab
         /// that landed inside a group's run (Move Tab stepping across it) goes
         /// to the side it was heading for rather than back where it was.
-        ///
-        /// `gatherUnpinned`: false under Group by Project, where Open's groups
-        /// aren't drawn and its order follows projects: their tabs stay put
-        /// (and keep their group), and gather again once it's off.
-        func normalized(previous: Arrangement? = nil, gatherUnpinned: Bool = true) -> Arrangement {
+        func normalized(previous: Arrangement? = nil) -> Arrangement {
             var result = self
             for group in groupIDs {
                 let members = self.members(of: group)
@@ -334,7 +393,7 @@ extension VerticalTabs {
                 return out
             }
             result.pinned = gathered(result.pinned)
-            if gatherUnpinned { result.unpinned = gathered(result.unpinned) }
+            result.unpinned = gathered(result.unpinned)
             return result
         }
 
@@ -423,8 +482,7 @@ extension VerticalTabs {
         /// Toggles one tab's pin. A tab in a larger group leaves it first (a
         /// group can't straddle the sections); a group's only tab takes its
         /// group along. Pinning appends to Pinned; unpinning leads Open.
-        /// `gatherUnpinned`: see `normalized`.
-        func togglingPin(_ id: ID, gatherUnpinned: Bool = true) -> Arrangement? {
+        func togglingPin(_ id: ID) -> Arrangement? {
             guard contains(id) else { return nil }
             let pin = !isPinned(id)
             if let group = groupOf[id] {
@@ -433,7 +491,7 @@ extension VerticalTabs {
                 result.groupOf[id] = nil
                 result.remove([id])
                 if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
-                return result.normalized(gatherUnpinned: gatherUnpinned)
+                return result.normalized()
             }
             var result = self
             result.remove([id])

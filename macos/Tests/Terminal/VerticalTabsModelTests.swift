@@ -742,7 +742,7 @@ struct VerticalTabsModelTests {
 
     @MainActor @Test func sidebarMenuIsFlat() {
         let builder = VerticalTabsSidebarMenu()
-        let menu = builder.sidebarMenu(.init(), hasPinned: false)
+        let menu = builder.sidebarMenu(.init())
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
         #expect(titles == [
             "Group by Project", "Row Style", "Text Size", "Show", "History", "-",
@@ -760,8 +760,8 @@ struct VerticalTabsModelTests {
 
     @MainActor @Test func sidebarMenuGatesIconToggles() {
         let builder = VerticalTabsSidebarMenu()
-        func show(_ config: VerticalTabsSettings.ConfigValues, pinned: Bool = false) -> NSMenu? {
-            builder.sidebarMenu(config, hasPinned: pinned).item(withTitle: "Show")?.submenu
+        func show(_ config: VerticalTabsSettings.ConfigValues) -> NSMenu? {
+            builder.sidebarMenu(config).item(withTitle: "Show")?.submenu
         }
         var config = VerticalTabsSettings.ConfigValues()
         #expect(show(config)?.item(withTitle: "Platform Icons")?.isEnabled == true)
@@ -776,12 +776,11 @@ struct VerticalTabsModelTests {
         // Grouped: project headers draw icons, so Project Icons always matters.
         config.groupByProject = true
         #expect(show(config)?.item(withTitle: "Project Icons")?.isEnabled == true)
-        // ... and Large Project Icons only reaches pinned tabs.
+        // ... and Large Project Icons still styles pinned tabs and group cards' rows.
         config.leadingBottom = .project
-        #expect(show(config)?.item(withTitle: "Large Project Icons") == nil)
-        let pinnedLarge = show(config, pinned: true)?.item(withTitle: "Large Project Icons")
-        #expect(pinnedLarge?.isEnabled == true)
-        #expect(pinnedLarge?.toolTip == "Pinned tabs only")
+        let grouped = show(config)?.item(withTitle: "Large Project Icons")
+        #expect(grouped?.isEnabled == true)
+        #expect(grouped?.toolTip == VerticalTabsSidebarMenu.pinnedAndGroupedOnly)
 
         config.groupByProject = false
         config.showProjectIcons = false

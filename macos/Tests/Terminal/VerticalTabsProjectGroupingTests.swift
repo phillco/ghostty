@@ -194,30 +194,30 @@ struct VerticalTabsProjectGroupingTests {
     @Test func movingProjectsKeepsOffscreenSlots() {
         let order = ["/x", "/a", "/y", "/b"]
         // Visible a, b, c (c never placed): drag c before a.
-        let moved = VerticalTabs.movingProject("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])
+        let moved = VerticalTabs.movingOpenItem("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])
         #expect(moved == ["/x", "/c", "/a", "/y", "/b"])
-        #expect(VerticalTabs.movingProject("/a", to: "/b", after: true, order: [], visible: ["/a", "/b"]) == ["/b", "/a"])
-        #expect(VerticalTabs.movingProject("/a", to: "/b", after: false, order: [], visible: ["/a", "/b"]) == nil)
-        #expect(VerticalTabs.movingProject("/a", to: "/a", after: true, order: [], visible: ["/a"]) == nil)
+        #expect(VerticalTabs.movingOpenItem("/a", to: "/b", after: true, order: [], visible: ["/a", "/b"]) == ["/b", "/a"])
+        #expect(VerticalTabs.movingOpenItem("/a", to: "/b", after: false, order: [], visible: ["/a", "/b"]) == nil)
+        #expect(VerticalTabs.movingOpenItem("/a", to: "/a", after: true, order: [], visible: ["/a"]) == nil)
     }
 
     @Test func aDropThatChangesNothingHereSavesNothing() {
-        #expect(VerticalTabs.movingProject(
+        #expect(VerticalTabs.movingOpenItem(
             "/a", to: "/b", after: false, order: ["/a", "/x", "/b"], visible: ["/a", "/b", "/c"]) == nil)
     }
 
     @Test func movingWithAFullOrderSwapsInPlace() {
         let order = ["/a", "/off", "/b", "/c"]
-        let moved = VerticalTabs.movingProject("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])
+        let moved = VerticalTabs.movingOpenItem("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])
         #expect(moved == ["/c", "/a", "/off", "/b"])
     }
 
     @Test func explicitOrderFreezesTheVisibleHeaders() {
-        #expect(VerticalTabs.explicitProjectOrder([], visible: ["/a", "/b"]) == ["/a", "/b"])
-        #expect(VerticalTabs.explicitProjectOrder(["/x", "/b"], visible: ["/b", "/a"]) == ["/x", "/b", "/a"])
-        #expect(VerticalTabs.explicitProjectOrder(["/b", "/x", "/a"], visible: ["/b", "/a"]) == ["/b", "/x", "/a"])
+        #expect(VerticalTabs.explicitOpenOrder([], visible: ["/a", "/b"]) == ["/a", "/b"])
+        #expect(VerticalTabs.explicitOpenOrder(["/x", "/b"], visible: ["/b", "/a"]) == ["/x", "/b", "/a"])
+        #expect(VerticalTabs.explicitOpenOrder(["/b", "/x", "/a"], visible: ["/b", "/a"]) == ["/b", "/x", "/a"])
         // Another window's saved order keeps its slots.
-        #expect(VerticalTabs.explicitProjectOrder(["/a", "/b", "/c"], visible: ["/a", "/c", "/d"]) == ["/a", "/b", "/c", "/d"])
+        #expect(VerticalTabs.explicitOpenOrder(["/a", "/b", "/c"], visible: ["/a", "/c", "/d"]) == ["/a", "/b", "/c", "/d"])
     }
 
     // MARK: Move tab
@@ -236,57 +236,13 @@ struct VerticalTabsProjectGroupingTests {
         #expect(move(0, 5) == "2 after")
     }
 
-    // MARK: Non-destructive arrangement
+    // MARK: Arrangement under Group by Project
 
     private let g1 = UUID()
-    private let g2 = UUID()
-
-    /// Pinned [0, 1] (group g2 = [1]); unpinned [2, 3, 4, 5]; group g1 = [3, 4].
-    private var arrangement: VerticalTabs.Arrangement {
-        .init(pinned: ids([0, 1]), unpinned: ids([2, 3, 4, 5]), groupOf: [id(1): g2, id(3): g1, id(4): g1])
-    }
-
-    @Test func reorderingKeepsGroups() {
-        let moved = arrangement.reordering(id(3), to: id(5), after: true)
-        #expect(moved?.unpinned == ids([2, 4, 5, 3]))
-        #expect(moved?.groupOf[id(3)] == g1)
-    }
-
-    @Test func reorderingAPinnedTabUnpinsIt() {
-        let moved = arrangement.reordering(id(1), to: id(2), after: false)
-        #expect(moved?.pinned == ids([0]))
-        #expect(moved?.unpinned == ids([1, 2, 3, 4, 5]))
-        #expect(moved?.groupOf[id(1)] == nil)
-        // Never onto a pinned tab, or nowhere.
-        #expect(arrangement.reordering(id(2), to: id(0), after: true) == nil)
-        #expect(arrangement.reordering(id(2), to: id(3), after: false) == nil)
-    }
-
-    @Test func groupsSurviveTurningProjectsOffAndOn() {
-        // Grouping by project split g1 apart; nothing gathers it meanwhile.
-        let split = arrangement.reordering(id(4), to: id(5), after: true)!
-        #expect(split.unpinned == ids([2, 3, 5, 4]))
-        #expect(split.normalized(gatherUnpinned: false) == split)
-        // Off again: g1 gathers at its first tab, membership intact.
-        let off = split.normalized()
-        #expect(off.unpinned == ids([2, 3, 4, 5]))
-        #expect(off.members(of: g1) == ids([3, 4]))
-        // Pinned groups still gather either way.
-        var pinnedSplit = split
-        pinnedSplit.pinned = ids([1, 0, 6])
-        pinnedSplit.groupOf[id(6)] = g2
-        #expect(pinnedSplit.normalized(gatherUnpinned: false).pinned == ids([1, 6, 0]))
-    }
 
     /// `grouped-end`: Cmd+T's tab, last natively, lands last in its project,
-    /// even with a split group ahead of it and its project listed first.
+    /// even with its project listed first.
     @Test func newTabAtTheEndStaysLastInItsProject() {
-        let split = arrangement.reordering(id(4), to: id(5), after: true)!
-        var grown = split
-        grown.unpinned.append(id(6))
-        let normalized = grown.normalized(previous: split, gatherUnpinned: false)
-        #expect(normalized.unpinned == ids([2, 3, 5, 4, 6]))
-
         var identities = self.identities
         identities[id(6)] = project("a")
         let result = VerticalTabs.projectSections(
@@ -295,10 +251,9 @@ struct VerticalTabsProjectGroupingTests {
         #expect(result.sections.first?.tabIDs == ids([0, 2, 6]))
     }
 
-    @Test func pinningKeepsAHiddenGroupInterleaved() {
-        // Open [2, 5, 3, 4]: g1 = {2, 3, 4} split by loose 5 under Group by Project.
-        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 5, 3, 4]), groupOf: [id(2): g1, id(3): g1, id(4): g1])
-        #expect(a.togglingPin(id(4), gatherUnpinned: false)?.unpinned == ids([2, 5, 3]))
-        #expect(a.togglingPin(id(4))?.unpinned == ids([2, 3, 5]))
+    @Test func pinningFromAGroupLeavesItGathered() {
+        let a = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4, 5]), groupOf: [id(2): g1, id(3): g1, id(4): g1])
+        #expect(a.togglingPin(id(3))?.unpinned == ids([2, 4, 5]))
+        #expect(a.togglingPin(id(3))?.pinned == ids([3]))
     }
 }
