@@ -2822,7 +2822,9 @@ fn promptSelMouseRelease(self: *Surface) void {
         return;
     };
 
-    if (t.cursorIsAtPrompt()) {
+    // Read-only can't deliver op 1, so a composer drag is the terminal's
+    // there: its op 0 is deferred until unlock (see promptSelReply).
+    if (!self.readonly and t.cursorIsAtPrompt()) {
         if (ps.composerSel(screen, sel)) |line_sel| {
             // A triple-click selects whole lines, newline included.
             const cs = if (self.mouse.selection_gesture.left_click_count == 3)
