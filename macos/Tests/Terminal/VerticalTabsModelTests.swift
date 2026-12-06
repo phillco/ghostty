@@ -593,7 +593,9 @@ struct VerticalTabsModelTests {
         #expect(!fallback.showsProject)
         #expect(!fallback.showsInlineStatus)
 
+        // One slot draws no rail: the mark sits inline before the title.
         let loneProject = layout(.project, .none, project: true)
+        #expect(!loneProject.showsRail)
         #expect(loneProject.top == .project)
         #expect(loneProject.bottom == .none)
         #expect(loneProject.showsInlineStatus)
@@ -615,14 +617,19 @@ struct VerticalTabsModelTests {
                     let railStatusCount = [agent.top, agent.bottom].count { $0 == .status }
                     #expect(railStatusCount + (agent.showsInlineStatus ? 1 : 0) == 1)
                     #expect(!agent.showsBell)
-                    if bottom == .status, top != .status { #expect(agent.bottom == .status) }
+                    if bottom == .status, top != .status {
+                        // In its rail cell, or moved up beside the title when the top cell would be empty.
+                        #expect(agent.bottom == .status || (!agent.showsRail && agent.top == .status))
+                    }
 
                     let shell = VerticalTabsLeadingLayout(
                         top: top, bottom: bottom,
                         hasProject: hasProject, hasStatus: false, hasBell: true)
                     #expect([shell.top, shell.bottom].count { $0 == .bell } <= 1)
                     #expect(!shell.showsInlineStatus)
-                    if bottom == .status, top != .status { #expect(shell.bottom == .bell) }
+                    if bottom == .status, top != .status {
+                        #expect(shell.bottom == .bell || (!shell.showsRail && shell.top == .bell))
+                    }
                 }
             }
         }
@@ -690,15 +697,17 @@ struct VerticalTabsModelTests {
     }
 
     @Test func leadingRailCollapsesOnlyWhenDisabled() {
+        // No slots: status leads the title, and line 2 runs flush.
         let noSlots = VerticalTabsLeadingLayout(
             top: .none, bottom: .none, hasProject: true, hasStatus: true, hasBell: false)
         #expect(!noSlots.showsRail)
-        #expect(noSlots.top == .none && noSlots.bottom == .none)
+        #expect(noSlots.top == .status && noSlots.bottom == .none)
         #expect(!noSlots.showsProject)
-        #expect(noSlots.showsInlineStatus)
+        #expect(!noSlots.showsInlineStatus)
+        // A slot with nothing to draw leaves no rail of empty cells.
         let emptySlot = VerticalTabsLeadingLayout(
             top: .none, bottom: .project, hasProject: false, hasStatus: false, hasBell: false)
-        #expect(emptySlot.showsRail)
+        #expect(!emptySlot.showsRail)
         #expect(emptySlot.top == .none && emptySlot.bottom == .none)
 
         #expect(!VerticalTabsLeadingLayout.showsCompactGlyph(top: .project, bottom: .none))
@@ -719,25 +728,122 @@ struct VerticalTabsModelTests {
         #expect(visible(.status, platform: false, project: false) == .status)
         #expect(visible(.platform, platform: true, project: false) == .platform)
 
-        // Both off: the default slots leave no rail, and status moves inline.
+        // Both off: the default slots leave no rail; status leads the title.
         let top = visible(.platform, platform: false, project: false)
         let bottom = visible(.project, platform: false, project: false)
         let bare = Layout(top: top, bottom: bottom, hasProject: true, hasStatus: true, hasBell: false)
         #expect(!bare.showsRail)
-        #expect(bare.showsInlineStatus)
+        #expect(bare.top == .status)
+        #expect(!bare.showsInlineStatus)
         #expect(!bare.showsProject)
 
-        // Hidden project icons never fall back to status: an empty slot, not a status column.
+        // Hidden project icons never fall back to status: the platform mark
+        // goes inline, line 2 runs flush, and status leads line 2.
         let noProject = Layout(
             top: .platform, bottom: visible(.project, platform: true, project: false),
             hasProject: true, hasStatus: true, hasBell: true)
-        #expect(noProject.showsRail)
-        #expect(noProject.bottom == .none)
+        #expect(!noProject.showsRail)
+        #expect(noProject.top == .platform && noProject.bottom == .none)
         #expect(noProject.showsInlineStatus)
 
         // Compact rows drop the glyph column with platform hidden, unless a status slot keeps it.
         #expect(!Layout.showsCompactGlyph(top: top, bottom: .project))
         #expect(Layout.showsCompactGlyph(top: visible(.platform, platform: false, project: true), bottom: .status))
+    }
+
+    @Test func leadingLayoutNeverLeavesADeadRailCell() {
+        let slots = VerticalTabsSettings.LeadingSlot.allCases
+        for top in slots {
+            for bottom in slots {
+                for hasProject in [true, false] {
+                    for hasStatus in [true, false] {
+                        for hasBell in [true, false] {
+                            let layout = VerticalTabsLeadingLayout(
+                                top: top, bottom: bottom,
+                                hasProject: hasProject, hasStatus: hasStatus, hasBell: hasBell)
+                            let marks = [layout.top, layout.bottom]
+                            let context = "\(top)/\(bottom) project:\(hasProject) status:\(hasStatus) bell:\(hasBell)"
+                            if hasStatus {
+                                let shown = marks.count { $0 == .status } + (layout.showsInlineStatus ? 1 : 0)
+                                #expect(shown == 1, "\(context)")
+                            } else {
+                                #expect(!marks.contains(.status) && !layout.showsInlineStatus, "\(context)")
+                            }
+                            #expect(marks.count { $0 == .bell } <= 1, "\(context)")
+                            if hasStatus { #expect(!marks.contains(.bell), "\(context)") }
+                            if !hasProject { #expect(!marks.contains(.project), "\(context)") }
+                            // A rail always has its top cell; without one, line 2 has no leading mark.
+                            if layout.showsRail { #expect(layout.top != .none, "\(context)") }
+                            if !layout.showsRail { #expect(layout.bottom == .none, "\(context)") }
+                            // A visible platform slot always draws.
+                            if top == .platform || bottom == .platform {
+                                #expect(marks.contains(.platform), "\(context)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func hiddenPlatformSlotLeadsWithStatus() {
+        typealias Layout = VerticalTabsLeadingLayout
+        // Platform off, project on, a row under its own project's header:
+        // status beside the title, line 2 at full width.
+        let native = Layout(top: .none, bottom: .project, hasProject: false, hasStatus: true, hasBell: false)
+        #expect(native.top == .status && native.bottom == .none)
+        #expect(!native.showsRail && !native.showsInlineStatus)
+
+        // An adopted guest keeps its project icon on line 2, under status.
+        let guest = Layout(top: .none, bottom: .project, hasProject: true, hasStatus: true, hasBell: false)
+        #expect(guest.top == .status && guest.bottom == .project)
+        #expect(guest.showsRail && !guest.showsInlineStatus && guest.showsProject)
+        let ringingGuest = Layout(top: .none, bottom: .project, hasProject: true, hasStatus: false, hasBell: true)
+        #expect(ringingGuest.top == .bell && ringingGuest.bottom == .project && ringingGuest.showsRail)
+        let quietGuest = Layout(top: .none, bottom: .project, hasProject: true, hasStatus: false, hasBell: false)
+        #expect(quietGuest.top == .project && quietGuest.bottom == .none && !quietGuest.showsRail)
+
+        // A shell under its project: nothing to lead with, so nothing reserved.
+        let shell = Layout(top: .none, bottom: .project, hasProject: false, hasStatus: false, hasBell: false)
+        #expect(shell.top == .none && !shell.showsRail)
+
+        // Platform on, project off: the platform mark leads; status on line 2.
+        let platformOnly = Layout(top: .platform, bottom: .none, hasProject: false, hasStatus: true, hasBell: false)
+        #expect(platformOnly.top == .platform && platformOnly.bottom == .none)
+        #expect(!platformOnly.showsRail && platformOnly.showsInlineStatus)
+
+        // Both on: the aligned rail, status under the platform mark.
+        let both = Layout(top: .platform, bottom: .project, hasProject: false, hasStatus: true, hasBell: false)
+        #expect(both.showsRail && both.top == .platform && both.bottom == .status)
+    }
+
+    @Test func customLeadingSlotsPromoteAnEmptyTop() {
+        typealias Layout = VerticalTabsLeadingLayout
+        // Project above status on a row without an icon: status moves up.
+        let projectOverStatus = Layout(top: .project, bottom: .status, hasProject: false, hasStatus: true, hasBell: false)
+        #expect(projectOverStatus.top == .status && projectOverStatus.bottom == .none)
+        #expect(!projectOverStatus.showsRail && !projectOverStatus.showsInlineStatus)
+        // …and with an icon, the rail stays.
+        let withIcon = Layout(top: .project, bottom: .status, hasProject: true, hasStatus: true, hasBell: false)
+        #expect(withIcon.showsRail && withIcon.top == .project && withIcon.bottom == .status)
+        // A shell row there: no status, no rail.
+        let projectOverStatusShell = Layout(
+            top: .project, bottom: .status, hasProject: false, hasStatus: false, hasBell: false)
+        #expect(projectOverStatusShell.top == .none && !projectOverStatusShell.showsRail)
+
+        // Nothing above a lower platform mark: it leads the title, status stays inline.
+        let lowerPlatform = Layout(top: .none, bottom: .platform, hasProject: true, hasStatus: true, hasBell: false)
+        #expect(lowerPlatform.top == .platform && lowerPlatform.bottom == .none)
+        #expect(!lowerPlatform.showsRail && lowerPlatform.showsInlineStatus)
+
+        let platformAlone = Layout(top: .platform, bottom: .none, hasProject: true, hasStatus: true, hasBell: true)
+        #expect(platformAlone.top == .platform && !platformAlone.showsRail && platformAlone.showsInlineStatus)
+        #expect(!platformAlone.showsBell)
+
+        // Status above platform on a shell row: the platform mark moves up.
+        let statusOverPlatform = Layout(top: .status, bottom: .platform, hasProject: false, hasStatus: false, hasBell: false)
+        #expect(statusOverPlatform.top == .platform && statusOverPlatform.bottom == .none)
+        #expect(!statusOverPlatform.showsRail)
     }
 
     @MainActor @Test func sidebarMenuIsFlat() {
