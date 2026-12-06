@@ -252,10 +252,11 @@ pub const State = struct {
         self.col = f.col;
 
         if (self.mouse_dragging) return false;
-        if (f.ack != self.term_seq) {
-            // The frame can move the draft even though it can't change
-            // selection intent. Ignore its sel and keep our own endpoints
-            // attached to the newly painted prompt.
+        // A frame that hasn't seen our latest event (or one still held by a
+        // read-only surface, `pending_clear`) can move the draft but can't
+        // change selection intent. Ignore its sel and keep our own
+        // endpoints attached to the newly painted prompt.
+        if (f.ack != self.term_seq or self.pending_clear) {
             return switch (self.owner) {
                 .composer => |s| self.pinSelection(screen, s) orelse false,
                 .none, .terminal => false,
@@ -498,6 +499,30 @@ test "frames clamp to the screen and composer" {
         .sel = .{ .ar = 1, .ac = 500, .fr = 9, .fc = 1 },
     }));
     try expectSel(screen, 9, 3, 0, 5);
+}
+
+test "a pending read-only clear holds off ag's selection" {
+    const alloc = testing.allocator;
+    var t = try testTerminal(alloc);
+    defer t.deinit(alloc);
+    const screen = t.screens.active;
+
+    const sel: Sel = .{ .ar = 1, .ac = 3, .fr = 1, .fc = 5 };
+    var st: State = .{};
+    try testing.expect(st.applyFrame(screen, .{ .frame = 1, .rows = 2, .col = 3, .ack = 0, .ag = 1, .sel = sel }));
+
+    // A click on a read-only surface cleared it locally; op 0 is deferred.
+    screen.clearSelection();
+    st.owner = .none;
+    st.pending_clear = true;
+    try testing.expect(!st.applyFrame(screen, .{ .frame = 2, .rows = 2, .col = 3, .ack = 0, .ag = 1, .sel = sel }));
+    try testing.expect(screen.selection == null);
+
+    // Unlocked: op 0 sent (seq 1); ag's acked frame applies again.
+    st.pending_clear = false;
+    try testing.expectEqual(@as(u64, 1), st.nextSeq());
+    try testing.expect(st.applyFrame(screen, .{ .frame = 3, .rows = 2, .col = 3, .ack = 1, .ag = 2, .sel = sel }));
+    try testing.expect(screen.selection != null);
 }
 
 test "stale acks don't take ownership or change endpoints" {
