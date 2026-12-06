@@ -157,6 +157,10 @@ pub const Message = union(enum) {
     /// Selected search index change
     search_selected: ?usize,
 
+    /// The IO thread changed the selection (prompt_sel.zig); notify the
+    /// apprt (accessibility, Edit menu).
+    selection_changed,
+
     /// Renderer pushed a new frame, redraw this surface.
     redraw,
 

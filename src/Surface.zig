@@ -38,6 +38,7 @@ const internal_os = @import("os/main.zig");
 const inspectorpkg = @import("inspector/main.zig");
 const SurfaceMouse = @import("surface_mouse.zig");
 const copy_nav = @import("copy_nav.zig");
+const prompt_sel = @import("prompt_sel.zig");
 const ProcessInfo = @import("pty.zig").ProcessInfo;
 
 const log = std.log.scoped(.surface);
@@ -1163,6 +1164,14 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
 
         .redraw => self.redraw(),
 
+        .selection_changed => _ = self.rt_app.performAction(
+            .{ .surface = self },
+            .selection_changed,
+            {},
+        ) catch |err| {
+            log.warn("apprt failed selection_changed notification err={}", .{err});
+        },
+
         .renderer_health => |health| self.updateRendererHealth(health),
 
         .scrollbar => |scrollbar| self.updateScrollbar(scrollbar),
@@ -2179,6 +2188,15 @@ pub fn hasSelection(self: *const Surface) bool {
     return self.io.terminal.screens.active.selection != null;
 }
 
+/// Returns true if there's a selection `ag`'s composer doesn't own
+/// (prompt_sel.zig): copy it natively rather than letting `ag` copy.
+pub fn hasTerminalSelection(self: *const Surface) bool {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal.screens.active.selection != null and
+        !self.promptSelOwnsSelection();
+}
+
 /// The active screen's current Kitty keyboard protocol flags (0 when the
 /// running program hasn't enabled the protocol).
 pub fn kittyKeyboardFlags(self: *const Surface) u8 {
@@ -2667,6 +2685,7 @@ fn setSelection(self: *Surface, sel_: ?terminal.Selection) !void {
     try self.io.terminal.screens.active.select(sel_);
 
     if (changed) {
+        self.promptSelNoteSelection(sel_ != null);
         _ = self.rt_app.performAction(
             .{ .surface = self },
             .selection_changed,
@@ -2708,6 +2727,112 @@ fn setSelectionAndCopy(self: *Surface, sel: terminal.Selection) !void {
             .mixed,
         ),
     }
+}
+
+/// True if `ag` owns the current selection (prompt_sel.zig): local
+/// clears are skipped so `ag`'s next synced frame updates it atomically.
+///
+/// This must be called with the renderer mutex held.
+fn promptSelOwnsSelection(self: *const Surface) bool {
+    const ps = &self.renderer_state.prompt_sel;
+    return ps.armed and ps.owner == .composer;
+}
+
+/// Send a prompt-sel reply to `ag` on the pty.
+///
+/// This must be called with the renderer mutex held.
+fn promptSelReply(self: *Surface, reply: prompt_sel.Reply) void {
+    var buf: [prompt_sel.max_reply]u8 = undefined;
+    const msg = termio.Message.writeReq(
+        self.alloc,
+        prompt_sel.encode(&buf, reply),
+    ) catch |err| {
+        log.warn("prompt-sel reply failed err={}", .{err});
+        return;
+    };
+    self.queueIo(msg, .locked);
+}
+
+/// A selection change made by the surface outside a mouse gesture (those
+/// are classified on release by `promptSelMouseRelease`). New selections
+/// are the terminal's; tell `ag` when it loses or clears a composer one.
+///
+/// This must be called with the renderer mutex held.
+fn promptSelNoteSelection(self: *Surface, has_selection: bool) void {
+    const ps = &self.renderer_state.prompt_sel;
+    if (!ps.armed or ps.mouse_dragging) return;
+    const prev = ps.owner;
+    ps.owner = if (has_selection) .terminal else .none;
+    if (prev == .composer or (has_selection and prev != .terminal)) {
+        self.promptSelReply(.{ .clear = ps.nextSeq() });
+    }
+}
+
+/// Classify the selection a left-button gesture settled on: inside the
+/// composer it's `ag`'s (op 1), anywhere else the terminal's (op 0).
+/// Runs before copy-on-select so `ag` hears first.
+///
+/// This must be called with the renderer mutex held.
+fn promptSelMouseRelease(self: *Surface) void {
+    const ps = &self.renderer_state.prompt_sel;
+    if (!ps.mouse_dragging) return;
+    ps.mouse_dragging = false;
+    if (!ps.armed) return;
+
+    const t: *terminal.Terminal = self.renderer_state.terminal;
+    const screen: *terminal.Screen = t.screens.active;
+    const sel = screen.selection orelse {
+        // A plain click cleared the selection.
+        const prev = ps.owner;
+        ps.owner = .none;
+        if (prev == .composer) self.promptSelReply(.{ .clear = ps.nextSeq() });
+        return;
+    };
+
+    if (t.cursorIsAtPrompt()) {
+        if (ps.composerSel(screen, sel)) |cs| {
+            ps.owner = .composer;
+            self.promptSelReply(.{ .mouse = .{
+                .seq = ps.nextSeq(),
+                .frame = ps.frame_id,
+                .sel = cs,
+            } });
+            return;
+        }
+    }
+
+    ps.owner = .terminal;
+    self.promptSelReply(.{ .clear = ps.nextSeq() });
+}
+
+/// Shift+click inside the composer goes to `ag` (op 3) so it extends from
+/// `ag`'s caret or keyboard anchor rather than the last mouse selection.
+/// Returns true if handled.
+fn promptSelShiftClick(self: *Surface) !bool {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+
+    const ps = &self.renderer_state.prompt_sel;
+    if (!ps.active()) return false;
+    const t: *terminal.Terminal = self.renderer_state.terminal;
+    if (!t.cursorIsAtPrompt()) return false;
+    const screen: *terminal.Screen = t.screens.active;
+    const pos = try self.rt_surface.getCursorPos();
+    const vp = self.posToViewport(pos.x, pos.y);
+    const pin = screen.pages.pin(.{ .viewport = .{ .x = vp.x, .y = vp.y } }) orelse
+        return false;
+    const rel = ps.relPoint(screen, pin) orelse return false;
+
+    // No selection gesture: a drag from here must not extend the previous
+    // mouse selection, and the release must not move the prompt cursor.
+    self.mouse.selection_gesture.reset(t);
+    self.promptSelReply(.{ .shift_click = .{
+        .seq = ps.nextSeq(),
+        .frame = ps.frame_id,
+        .row = rel.row,
+        .col = rel.col,
+    } });
+    return true;
 }
 
 /// Change the cell size for the terminal grid. This can happen as
@@ -2887,7 +3012,9 @@ pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
     if (self.renderer_state.preedit != null or
         preedit_ != null)
     {
-        if (self.config.selection_clear_on_typing) {
+        if (self.config.selection_clear_on_typing and
+            !self.promptSelOwnsSelection())
+        {
             self.setSelection(null) catch {};
         }
     }
@@ -3198,8 +3325,9 @@ pub fn keyCallback(
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 
-        if (self.config.selection_clear_on_typing or
-            event.key == .escape)
+        if ((self.config.selection_clear_on_typing or
+            event.key == .escape) and
+            !self.promptSelOwnsSelection())
         {
             try self.setSelection(null);
         }
@@ -4186,6 +4314,10 @@ pub fn mouseButtonCallback(
     // cursorPosCallback will also do a mouse report so we don't need to do any
     // of the logic below.
     if (button == .left and action == .press) {
+        if (mods.shift and !shift_capture and try self.promptSelShiftClick()) {
+            return true;
+        }
+
         // We could do all the conditionals in one but I find it more
         // readable as a human to break this one up.
         if (mods.shift and
@@ -4251,6 +4383,9 @@ pub fn mouseButtonCallback(
                 .locked,
             );
         }
+
+        // Settle composer vs terminal ownership before copy-on-select.
+        self.promptSelMouseRelease();
 
         // The selection clipboard is only updated for left-click drag when
         // the left button is released. This is to avoid the clipboard
@@ -4362,6 +4497,11 @@ pub fn mouseButtonCallback(
 
             break :pin pin;
         };
+
+        // Frames from `ag` leave the selection alone until release.
+        if (self.renderer_state.prompt_sel.armed) {
+            self.renderer_state.prompt_sel.mouse_dragging = true;
+        }
 
         var press_selection = try self.mouse.selection_gesture.press(t, .{
             .time = std.Io.Timestamp.now(global.io(), .awake),
@@ -5935,6 +6075,16 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             self.renderer_state.mutex.lockUncancelable(global.io());
             defer self.renderer_state.mutex.unlock(global.io());
 
+            // At `ag`'s composer, select-all selects the draft (op 2).
+            const ps = &self.renderer_state.prompt_sel;
+            if (ps.active() and
+                self.io.terminal.cursorIsAtPrompt() and
+                self.io.terminal.screens.active.viewportIsBottom())
+            {
+                self.promptSelReply(.{ .select_all = ps.nextSeq() });
+                return true;
+            }
+
             const sel = self.io.terminal.screens.active.selectAll();
             if (sel) |s| {
                 try self.setSelectionAndCopy(s);
@@ -6067,6 +6217,16 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .adjust_selection => |direction| {
             self.renderer_state.mutex.lockUncancelable(global.io());
             defer self.renderer_state.mutex.unlock(global.io());
+
+            // At `ag`'s composer, Shift+Arrow is `ag`'s: it extends its own
+            // selection, or replaces a terminal one with a newer `ag=` epoch.
+            // Scrolled up, it adjusts the terminal selection as usual.
+            if (self.renderer_state.prompt_sel.active() and
+                self.io.terminal.cursorIsAtPrompt() and
+                self.io.terminal.screens.active.viewportIsBottom())
+            {
+                return false;
+            }
 
             const screen: *terminal.Screen = self.io.terminal.screens.active;
             const sel = if (screen.selection) |*sel| sel else {

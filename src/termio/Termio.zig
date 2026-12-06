@@ -597,10 +597,19 @@ fn sizeReportLocked(self: *Termio, td: *ThreadData, style: termio.Message.SizeRe
 /// Reset the synchronized output mode. This is usually called by timer
 /// expiration from the termio thread.
 pub fn resetSynchronizedOutput(self: *Termio) void {
-    self.renderer_state.mutex.lockUncancelable(global.io());
-    defer self.renderer_state.mutex.unlock(global.io());
-    self.terminal.modes.set(.synchronized_output, false);
-    self.renderer_wakeup.notify() catch {};
+    const sel_changed = changed: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        self.terminal.modes.set(.synchronized_output, false);
+        self.renderer_wakeup.notify() catch {};
+
+        // A 133;A in a sync that timed out without an `ag` frame ends
+        // the prompt-sel session, as `2026l` would (stream_handler.zig).
+        const ps = &self.renderer_state.prompt_sel;
+        if (!ps.pending_prompt_reset) break :changed false;
+        break :changed ps.reset(self.terminal.screens.active);
+    };
+    if (sel_changed) _ = self.surface_mailbox.push(.selection_changed, .{ .forever = {} });
 }
 
 /// Clear the screen.

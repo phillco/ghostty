@@ -10,6 +10,7 @@ const terminalpkg = @import("../terminal/main.zig");
 const inputpkg = @import("../input.zig");
 const renderer = @import("../renderer.zig");
 const patch_link = @import("../patch_link.zig");
+const prompt_selpkg = @import("../prompt_sel.zig");
 
 /// The mutex that must be held while reading any of the data in the
 /// members of this state. Note that the state itself is NOT protected
@@ -38,6 +39,11 @@ mouse: Mouse = .{},
 /// Written by the IO thread and read by the renderer, both under `mutex`.
 /// Owned by the surface allocator.
 patch_links: patch_link.Store = .{},
+
+/// `ag` composer selection ownership (OSC 7337 prompt-sel, see
+/// prompt_sel.zig). Written by the IO thread (frames) and the surface
+/// (gestures), both under `mutex`.
+prompt_sel: prompt_selpkg.State = .{},
 
 /// The number of threads currently waiting to acquire `mutex` via
 /// `lockDemand`. This is not protected by the mutex; it is read by

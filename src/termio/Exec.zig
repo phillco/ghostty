@@ -757,6 +757,8 @@ const Subprocess = struct {
 
         // Ghostty Phil: this build honors OSC 7337 patch-link (patch_link.zig).
         try env.put("GHOSTTY_PHIL_PATCH_LINK", "1");
+        // And OSC 7337 prompt-sel (prompt_sel.zig).
+        try env.put("GHOSTTY_PHIL_PROMPT_SEL", "1");
 
         // VTE_VERSION is set by gnome-terminal and other VTE-based terminals.
         // We don't want our child processes to think we're running under VTE.

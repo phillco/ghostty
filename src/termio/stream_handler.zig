@@ -13,6 +13,7 @@ const termio = @import("../termio.zig");
 const terminal = @import("../terminal/main.zig");
 const terminfo = @import("../terminfo/main.zig");
 const patch_link = @import("../patch_link.zig");
+const prompt_sel = @import("../prompt_sel.zig");
 const posix = std.posix;
 
 const log = std.log.scoped(.io_handler);
@@ -395,9 +396,14 @@ pub const StreamHandler = struct {
         }
     }
 
-    /// Ghostty Phil private OSCs. Only patch-link (7337) for now.
+    /// Ghostty Phil private OSCs: patch-link and prompt-sel (7337).
     fn oscUnknown(self: *StreamHandler, v: terminal.osc.Command.Unknown) void {
         if (v.truncated) return;
+        if (prompt_sel.parse(v.content)) |cmd| {
+            const ps = &self.renderer_state.prompt_sel;
+            if (ps.handle(self.terminal.screens.active, cmd)) self.promptSelChanged();
+            return;
+        }
         const cmd = patch_link.parse(v.content) orelse return;
         patch_link.handle(
             &self.renderer_state.patch_links,
@@ -405,6 +411,19 @@ pub const StreamHandler = struct {
             self.terminal.screens.active,
             cmd,
         );
+    }
+
+    /// End the prompt-sel session (prompt_sel.zig), e.g. when the shell
+    /// draws a new prompt after `ag` died without `off`.
+    fn resetPromptSel(self: *StreamHandler) void {
+        if (self.renderer_state.prompt_sel.reset(self.terminal.screens.active)) {
+            self.promptSelChanged();
+        }
+    }
+
+    fn promptSelChanged(self: *StreamHandler) void {
+        self.surfaceMessageWriter(.selection_changed);
+        self.queueRender() catch {};
     }
 
     pub inline fn dcsHook(self: *StreamHandler, dcs: terminal.DCS) !void {
@@ -719,14 +738,17 @@ pub const StreamHandler = struct {
             },
 
             .alt_screen_legacy => {
+                self.resetPromptSel();
                 try self.terminal.switchScreenMode(.@"47", enabled);
             },
 
             .alt_screen => {
+                self.resetPromptSel();
                 try self.terminal.switchScreenMode(.@"1047", enabled);
             },
 
             .alt_screen_save_cursor_clear_enter => {
+                self.resetPromptSel();
                 try self.terminal.switchScreenMode(.@"1049", enabled);
             },
 
@@ -765,6 +787,9 @@ pub const StreamHandler = struct {
             // forever.
             .synchronized_output => {
                 if (enabled) self.messageWriter(.{ .start_synchronized_output = {} });
+                if (!enabled and self.renderer_state.prompt_sel.pending_prompt_reset) {
+                    self.resetPromptSel();
+                }
             },
 
             .linefeed => {
@@ -952,6 +977,7 @@ pub const StreamHandler = struct {
     pub fn fullReset(
         self: *StreamHandler,
     ) !void {
+        self.resetPromptSel();
         self.terminal.fullReset();
         try self.setMouseShape(.text);
 
@@ -1515,11 +1541,24 @@ pub const StreamHandler = struct {
                 self.surfaceMessageWriter(.{ .stop_command = code });
             },
 
+            // A new prompt ends a prompt-sel session unless `ag` is the one
+            // drawing it: `ag` redraws inside a sync and follows every
+            // 133;A with a frame before the sync ends.
+            .fresh_line_new_prompt => {
+                const ps = &self.renderer_state.prompt_sel;
+                if (ps.armed) {
+                    if (self.terminal.modes.get(.synchronized_output)) {
+                        ps.pending_prompt_reset = true;
+                    } else {
+                        self.resetPromptSel();
+                    }
+                }
+            },
+
             // Handled by Terminal, no special handling by us
             .end_prompt_start_input,
             .end_prompt_start_input_terminate_eol,
             .fresh_line,
-            .fresh_line_new_prompt,
             .new_command,
             .prompt_start,
             => {},
