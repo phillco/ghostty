@@ -85,12 +85,8 @@ struct VerticalTabsProjectHeader: View {
                 .allowsHitTesting(hovering)
                 .accessibilityHidden(!hovering)
             }
-            // The rest of the row still collapses and drags.
-            collapsible(HStack(spacing: 4) {
-                Spacer(minLength: 4)
-                if info.isCollapsed { rollup }
-            })
-            .accessibilityHidden(true)
+            Spacer(minLength: 4)
+            if info.isCollapsed { rollup }
             if let trailing { trailing }
         }
         .padding(.leading, max(2, metrics.rowPadding - 3))
@@ -100,6 +96,9 @@ struct VerticalTabsProjectHeader: View {
                  : VerticalTabsSidebar.controlsTrailingInset - VerticalTabsMetrics.sidebarGutter)
         .padding(.top, trailing == nil ? max(4, (metrics.fontSize * 0.6).rounded()) : VerticalTabsSidebar.controlsTopInset)
         .padding(.bottom, 3)
+        // Behind the row, so the rest of it (spacer and padding included)
+        // collapses and drags too; the buttons on top keep their clicks.
+        .background { collapsible(Color.clear).accessibilityHidden(true) }
         .background {
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(Color.accentColor.opacity(isDropTarget ? 0.16 : 0))
