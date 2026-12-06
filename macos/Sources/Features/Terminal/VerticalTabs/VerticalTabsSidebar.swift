@@ -9,13 +9,15 @@ struct VerticalTabsSidebar: View {
     @ObservedObject var settings: VerticalTabsSettings
     @State private var dragStartWidth: CGFloat?
     @State private var hoveringDivider = false
-    /// The first header's controls slot has scrolled under the list's top.
+    /// The first header's controls have scrolled away; the bar shows them.
     @State private var controlsSlotScrolled = false
 
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                if !controlsInFirstHeader { header }
+                // Scrolled past the first header, the controls get their own
+                // bar again rather than covering rows.
+                if !controlsInFirstHeader || controlsSlotScrolled { header }
                 list
                 if settings.config.showHistory, settings.config.historyLimit > 0 {
                     VerticalTabsHistoryDrawer(store: store, settings: settings, sidebarSize: geometry.size)
@@ -66,11 +68,13 @@ struct VerticalTabsSidebar: View {
     static let controlsTrailingInset: CGFloat = 8
     private static let listSpace = "VerticalTabsList"
 
-    /// Reserves the controls' room in the first header. The real controls float
-    /// over it (see `list`), so they stay put when the header scrolls away.
+    /// The controls in the first header. Measured, so they can move to the
+    /// standalone bar once the header scrolls away.
     private var controlsSlot: some View {
-        controls.hidden()
-            .accessibilityHidden(true)
+        controls
+            .opacity(controlsSlotScrolled ? 0 : 1)
+            .allowsHitTesting(!controlsSlotScrolled)
+            .accessibilityHidden(controlsSlotScrolled)
             .background(GeometryReader { proxy in
                 Color.clear.preference(
                     key: ControlsSlotTop.self, value: proxy.frame(in: .named(Self.listSpace)).minY)
@@ -78,23 +82,9 @@ struct VerticalTabsSidebar: View {
     }
 
     private struct ControlsSlotTop: PreferenceKey {
-        static let defaultValue: CGFloat = 0
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-    }
-
-    /// The floating controls; once their slot scrolls away they get a backing
-    /// so they read over rows.
-    private var floatingControls: some View {
-        controls
-            .padding(2)
-            .background {
-                if controlsSlotScrolled {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.regularMaterial)
-                        .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-                }
-            }
-            .padding(.top, Self.controlsTopInset - 2)
-            .padding(.trailing, Self.controlsTrailingInset - 2)
+        /// nil: no first header carries the controls.
+        static let defaultValue: CGFloat? = nil
+        static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
     }
 
     // MARK: List
@@ -110,12 +100,11 @@ struct VerticalTabsSidebar: View {
                 }
         }
         .coordinateSpace(name: Self.listSpace)
+        // Showing the bar shrinks the list but keeps its offset, so the slot's
+        // position (and this state) holds steady.
         .onPreferenceChange(ControlsSlotTop.self) { top in
-            let scrolled = top < Self.controlsTopInset - 1
+            let scrolled = top.map { $0 < Self.controlsTopInset - 1 } ?? false
             if scrolled != controlsSlotScrolled { controlsSlotScrolled = scrolled }
-        }
-        .overlay(alignment: .topTrailing) {
-            if controlsInFirstHeader { floatingControls }
         }
         // Pinning by drag needs a target even with no Pinned section, at any
         // scroll offset. Only a tab or group can pin; a project header can't.
