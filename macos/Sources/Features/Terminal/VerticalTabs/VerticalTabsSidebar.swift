@@ -1592,7 +1592,7 @@ private struct OptionalDropTarget: ViewModifier {
 /// platform symbols in rails, badges, and History.
 struct VerticalTabsCodexMark: View {
     let size: CGFloat
-    var opacity: Double = 0.80
+    var opacity: Double = 0.85
 
     var body: some View {
         Image("CodexIcon")
@@ -1600,6 +1600,6 @@ struct VerticalTabsCodexMark: View {
             .resizable()
             .scaledToFit()
             .frame(width: size, height: size)
-            .foregroundStyle(Color.teal.opacity(opacity))
+            .foregroundStyle(Color.primary.opacity(opacity))
     }
 }
