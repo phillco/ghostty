@@ -813,6 +813,8 @@ class AppDelegate: NSObject,
     @objc private func windowDidBecomeKey(_ notification: Notification) {
         let window = notification.object as? NSWindow
         syncFloatOnTopMenu(window)
+        // A vertical tab reorder moving windows about isn't a visit.
+        if let window, VerticalTabsManager.shared.isReordering(window) { return }
         if let controller = window?.windowController as? TerminalController {
             MainActor.assumeIsolated {
                 TabHistory.shared.visit(controller)
@@ -823,8 +825,9 @@ class AppDelegate: NSObject,
 
     /// Leaving a tab (for another app or a non-terminal window too) ends its pending history visit.
     @objc private func windowDidResignKey(_ notification: Notification) {
-        guard let controller = (notification.object as? NSWindow)?.windowController as? TerminalController
-        else { return }
+        guard let window = notification.object as? NSWindow,
+              let controller = window.windowController as? TerminalController,
+              !VerticalTabsManager.shared.isReordering(window) else { return }
         MainActor.assumeIsolated { TabHistory.shared.resigned(controller) }
     }
 

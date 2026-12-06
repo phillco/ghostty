@@ -231,8 +231,9 @@ final class VerticalTabsGroupHost {
     private let hostingView: NSView
     private var windowsObservation: NSKeyValueObservation?
     private var refreshScheduled = false
-    /// Set while we reorder the tab group, so the windows KVO doesn't re-enter.
-    private var isReordering = false
+    /// Set while we reorder the tab group: its windows' KVO, main/key and
+    /// focus notifications are moves, not changes or picks, and are ignored.
+    private(set) var isReordering = false
 
     /// The latest snapshot, in tab group order.
     private(set) var tabs: [VerticalTabs.Tab] = []
@@ -293,6 +294,8 @@ final class VerticalTabsGroupHost {
         store.host = self
 
         windowsObservation = tabGroup.observe(\.windows, options: [.new]) { [weak self] _, _ in
+            // Our own reorder refreshes once it's done.
+            guard self?.isReordering != true else { return }
             DispatchQueue.main.async { self?.refresh() }
         }
     }
@@ -839,7 +842,7 @@ final class VerticalTabsGroupHost {
         applyPins(arrangement)
         saveGroups(arrangement, renaming: renaming, prepare: prepare)
         reorderTabGroup(to: arrangement.native)
-        refresh()
+        refresh(enforceOrder: false)
     }
 
     /// Pins the headers' current order before tabs move, so a move within
@@ -1637,32 +1640,43 @@ final class VerticalTabsGroupHost {
 
     // MARK: Tab group order
 
+    /// Puts the tab group in `order` with the fewest window moves (see
+    /// `VerticalTabs.minimalMoves`), keeping the selected tab still when it
+    /// can. Window notifications for this group are ignored meanwhile: the
+    /// caller refreshes once afterwards.
     private func reorderTabGroup(to order: [ObjectIdentifier]) {
         guard let tabGroup else { return }
-        let desired = order.compactMap { windowsByID[$0] }
-        guard desired.count == tabGroup.windows.count,
-              tabGroup.windows.map(ObjectIdentifier.init) != order else { return }
+        let current = tabGroup.windows.map(ObjectIdentifier.init)
+        guard order.count == current.count, current != order,
+              order.allSatisfy({ windowsByID[$0] != nil }) else { return }
         let selected = tabGroup.selectedWindow
+        let moves = VerticalTabs.minimalMoves(
+            from: current, to: order, preferStationary: selected.map(ObjectIdentifier.init))
+        guard !moves.isEmpty else { return }
         let wasKey = selected?.isKeyWindow ?? false
         isReordering = true
         defer { isReordering = false }
 
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration = 0
-        // Chain each window directly after its predecessor; once every link holds,
-        // the whole group is in `desired` order.
-        for (index, window) in desired.enumerated() where index > 0 {
-            let current = tabGroup.windows
-            let previous = desired[index - 1]
-            if let at = current.firstIndex(of: window), let before = current.firstIndex(of: previous),
-               at == before + 1 { continue }
+        for move in moves {
+            guard let window = windowsByID[move.element], let anchor = windowsByID[move.anchor],
+                  anchor.tabGroup === tabGroup else { break }
             tabGroup.removeWindow(window)
-            previous.addTabbedWindowSafely(window, ordered: .above)
+            // `.above` puts it after the anchor, `.below` before.
+            if !anchor.addTabbedWindowSafely(window, ordered: move.after ? .above : .below) {
+                // Never leave it out of the group: back at the end, then the
+                // refresh reads whatever order resulted.
+                if let last = tabGroup.windows.last, last !== window {
+                    _ = last.addTabbedWindowSafely(window, ordered: .above)
+                }
+                break
+            }
         }
-        if let selected {
+        if let selected, tabGroup.selectedWindow !== selected {
             tabGroup.selectedWindow = selected
-            if wasKey { selected.makeKeyAndOrderFront(nil) }
         }
+        if let selected, wasKey, !selected.isKeyWindow { selected.makeKeyAndOrderFront(nil) }
         NSAnimationContext.endGrouping()
 
         (selected?.windowController as? TerminalController)?.relabelTabs()

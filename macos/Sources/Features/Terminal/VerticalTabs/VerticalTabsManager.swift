@@ -159,7 +159,8 @@ final class VerticalTabsManager: NSObject {
         // Acknowledging a reply needs to know which split is visibly focused.
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                      NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                if let window = n.object as? NSWindow, self?.isReordering(window) == true { return }
                 self?.evaluateAck()
             })
         }
@@ -404,9 +405,17 @@ final class VerticalTabsManager: NSObject {
         NSApp.windows.compactMap { $0 as? TerminalWindow }
     }
 
+    /// Whether `window`'s tab group is being reordered by its sidebar: its
+    /// windows become main or key only as they move, which is no visit.
+    func isReordering(_ window: NSWindow) -> Bool {
+        guard let group = window.tabGroup else { return false }
+        return hosts[ObjectIdentifier(group)]?.isReordering ?? false
+    }
+
     private func windowDidBecomeMain(_ window: TerminalWindow) {
         guard isEnabled, window.tabbingMode != .disallowed, let tabGroup = window.tabGroup else { return }
         let host = host(for: tabGroup)
+        guard !host.isReordering else { return }
         let now = Date()
         let id = ObjectIdentifier(window)
         let directional = host.directionalTarget == id
@@ -595,6 +604,8 @@ final class VerticalTabsManager: NSObject {
         // Split rows show which split is focused: refresh now, not after the
         // usual coalescing delay.
         tracker.focusObservation = window.observe(\.firstResponder, options: []) { [weak self, weak window] _, _ in
+            // A reorder detaching and re-adding the window moves focus about.
+            if let window, self?.isReordering(window) == true { return }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.evaluateAck()
