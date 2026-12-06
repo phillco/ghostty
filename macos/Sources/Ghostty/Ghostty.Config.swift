@@ -249,6 +249,8 @@ extension Ghostty {
         var verticalTabsGroupByProject: Bool { bool("vertical-tabs-group-by-project") ?? false }
         var verticalTabsLargeProjectIcons: Bool { bool("vertical-tabs-large-project-icons") ?? false }
         var verticalTabsShowSplits: Bool { bool("vertical-tabs-show-splits") ?? true }
+        var verticalTabsShowPlatformIcons: Bool { bool("vertical-tabs-show-platform-icons") ?? true }
+        var verticalTabsShowProjectIcons: Bool { bool("vertical-tabs-show-project-icons") ?? true }
 
         var verticalTabsNewTabPosition: VerticalTabsSettings.NewTabPosition {
             configEnum("vertical-tabs-new-tab-position") ?? .inherit

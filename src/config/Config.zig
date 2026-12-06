@@ -3621,6 +3621,20 @@ keybind: Keybinds = .{},
 /// Changes apply on config reload.
 @"vertical-tabs-large-project-icons": bool = false,
 
+/// macOS only. Show platform icons (Claude, Codex, terminal, …) in the
+/// vertical tabs sidebar's `platform` leading slots and on large project
+/// icons. When false, those slots stay empty without changing
+/// `vertical-tabs-leading-top`/`-bottom`.
+/// Changes apply on config reload.
+@"vertical-tabs-show-platform-icons": bool = true,
+
+/// macOS only. Show project icons in the vertical tabs sidebar's `project`
+/// leading slots and on Group by Project headers. When false, those slots
+/// stay empty (no status fallback), so turning off both platform and
+/// project icons removes the rail and status moves inline.
+/// Changes apply on config reload.
+@"vertical-tabs-show-project-icons": bool = true,
+
 /// macOS only. Show every split of a tab as its own vertical tab row,
 /// with a split icon that maps where the pane sits. When false, a split
 /// tab shows as one row named after its focused split.
@@ -11751,6 +11765,8 @@ test "vertical tabs row slots and visibility" {
         "vertical-tabs-show-shortcuts",
         "vertical-tabs-show-history",
         "vertical-tabs-show-splits",
+        "vertical-tabs-show-platform-icons",
+        "vertical-tabs-show-project-icons",
     };
     inline for (toggles) |key| try testing.expect(@field(cfg, key));
     const opt_ins = .{
@@ -11770,6 +11786,8 @@ test "vertical tabs row slots and visibility" {
         "--vertical-tabs-show-shortcuts=false",
         "--vertical-tabs-show-history=false",
         "--vertical-tabs-show-splits=false",
+        "--vertical-tabs-show-platform-icons=false",
+        "--vertical-tabs-show-project-icons=false",
         "--vertical-tabs-group-by-project",
         "--vertical-tabs-large-project-icons=true",
     } };

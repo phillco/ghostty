@@ -55,12 +55,12 @@ final class VerticalTabsSettings: ObservableObject {
             }
         }
 
-        /// View Options' choices; `inherit` has none of its own.
+        /// New Tab Position's menu choices; `inherit` has none of its own.
         static let menuChoices: [(title: String, position: Self)] = [
             ("Next to Current", .current), ("End of List", .end), ("End When Grouped", .groupedEnd),
         ]
 
-        /// The View Options choice to check: `inherit` shows as whichever
+        /// The menu choice to check: `inherit` shows as whichever
         /// of `current` or `end` it follows.
         func menuChoice(window: String) -> Self {
             self == .inherit ? (window == "end" ? .end : .current) : self
@@ -154,10 +154,16 @@ final class VerticalTabsSettings: ObservableObject {
         var largeProjectIcons = false
         /// Each split of a tab gets its own row.
         var showSplits = true
+        /// Masks `platform` leading slots (and the large icon's badge).
+        var showPlatformIcons = true
+        /// Masks `project` leading slots, large icons and project header icons.
+        var showProjectIcons = true
         var newTabPosition: NewTabPosition = .inherit
         /// `window-new-tab-position`, which `inherit` follows.
         var windowNewTabPosition = "current"
         var closeFocus: CloseFocus = .adjacent
+        /// `tab-history-settle-delay`, clamped.
+        var tabHistorySettleDelay: TimeInterval = TabHistory.defaultPromoteDelay
         var closeIdlePresets = IdlePreset.defaults
         var historyFontSize: CGFloat?
         var historyMaxHeight: CGFloat = 0.35
@@ -446,9 +452,12 @@ extension VerticalTabsSettings.ConfigValues {
             groupByProject: config.verticalTabsGroupByProject,
             largeProjectIcons: config.verticalTabsLargeProjectIcons,
             showSplits: config.verticalTabsShowSplits,
+            showPlatformIcons: config.verticalTabsShowPlatformIcons,
+            showProjectIcons: config.verticalTabsShowProjectIcons,
             newTabPosition: config.verticalTabsNewTabPosition,
             windowNewTabPosition: config.windowNewTabPosition == "end" ? "end" : "current",
             closeFocus: config.tabCloseFocus,
+            tabHistorySettleDelay: config.tabHistorySettleDelay,
             closeIdlePresets: config.verticalTabsCloseIdlePresets,
             historyFontSize: config.verticalTabsHistoryFontSize,
             historyMaxHeight: config.verticalTabsHistoryMaxHeight,
