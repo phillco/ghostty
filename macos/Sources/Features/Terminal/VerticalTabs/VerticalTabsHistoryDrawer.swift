@@ -584,7 +584,7 @@ private struct HistoryPlatformGlyph: View {
             case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
             case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
             case .codex:
-                Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.75))
+                VerticalTabsCodexMark(size: (fontSize * 0.9).rounded(), opacity: 0.80)
             case .terminal:
                 Text(">_")
                     .font(.system(size: (fontSize * 0.75).rounded(), weight: .semibold, design: .monospaced))

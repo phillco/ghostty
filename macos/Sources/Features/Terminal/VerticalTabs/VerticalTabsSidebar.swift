@@ -1010,7 +1010,7 @@ private struct VerticalTabRowView: View {
     }
 
     private var codexMark: some View {
-        Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.75))
+        VerticalTabsCodexMark(size: style.secondarySize, opacity: 0.80)
     }
 
     /// Without a rail, line 2 runs flush from the leading edge.
@@ -1461,7 +1461,7 @@ struct VerticalTabsLargeProjectIcon: View {
             case .agy: Text("✦").foregroundStyle(Color(hue: 0.58, saturation: 0.55, brightness: 0.95))
             case .claude: Text("✳").foregroundStyle(Color(hue: 0.05, saturation: 0.6, brightness: 0.95))
             case .codex:
-                Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.85))
+                VerticalTabsCodexMark(size: badgeSize * 0.62, opacity: 0.85)
             case .terminal:
                 Text(">_")
                     .font(.system(size: badgeSize * 0.42, weight: .bold, design: .monospaced))
@@ -1585,5 +1585,21 @@ private struct OptionalDropTarget: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The OpenAI blossom glyph for Codex sessions, scaled to match the other
+/// platform symbols in rails, badges, and History.
+struct VerticalTabsCodexMark: View {
+    let size: CGFloat
+    var opacity: Double = 0.80
+
+    var body: some View {
+        Image("CodexIcon")
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .foregroundStyle(Color.teal.opacity(opacity))
     }
 }
