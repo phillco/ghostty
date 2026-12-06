@@ -2686,14 +2686,18 @@ fn setSelection(self: *Surface, sel_: ?terminal.Selection) !void {
 
     if (changed) {
         self.promptSelNoteSelection(sel_ != null);
-        _ = self.rt_app.performAction(
-            .{ .surface = self },
-            .selection_changed,
-            {},
-        ) catch |err| {
-            log.warn("apprt failed selection_changed notification err={}", .{err});
-        };
+        self.notifySelectionChanged();
     }
+}
+
+fn notifySelectionChanged(self: *Surface) void {
+    _ = self.rt_app.performAction(
+        .{ .surface = self },
+        .selection_changed,
+        {},
+    ) catch |err| {
+        log.warn("apprt failed selection_changed notification err={}", .{err});
+    };
 }
 
 /// Set a selection and, per `copy_on_select`, copy it to the clipboard.
@@ -6235,6 +6239,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 // terminal.
                 return false;
             };
+            const prev_end = sel.end();
             sel.adjust(screen, switch (direction) {
                 .left => .left,
                 .right => .right,
@@ -6247,6 +6252,14 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 .beginning_of_line => .beginning_of_line,
                 .end_of_line => .end_of_line,
             });
+            if (!sel.end().eql(prev_end)) {
+                if (self.promptSelOwnsSelection()) {
+                    const ps = &self.renderer_state.prompt_sel;
+                    ps.owner = .terminal;
+                    self.promptSelReply(.{ .clear = ps.nextSeq() });
+                }
+                self.notifySelectionChanged();
+            }
 
             // If the selection endpoint is outside of the current viewpoint,
             // scroll it in to view. Note we always specifically use sel.end
