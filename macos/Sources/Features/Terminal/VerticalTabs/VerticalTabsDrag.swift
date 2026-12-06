@@ -322,7 +322,8 @@ struct VerticalTabsDrop: DropDelegate {
             guard cardRows.indices.contains(index) else { return nil }
             let row = cardRows[index]
             guard row.tabID != id else { return Resolved(nil, .none, group: group) }
-            let after = fraction >= 0.5
+            // A split tab's rows are one span: down it, before then after the tab.
+            let after = tabFraction(index, fraction: fraction) >= 0.5
             return Resolved(.tab(id, onto: row.tabID, zone: after ? .after : .before), line(row.id, after: after),
                             group: group)
 
@@ -331,6 +332,19 @@ struct VerticalTabsDrop: DropDelegate {
             guard let last = tabs.last else { return nil }
             return Resolved(.tab(id, onto: last, zone: .after), .none, group: group)
         }
+    }
+
+    /// How far down its tab's run of split rows the pointer is, from row
+    /// `index`'s own `fraction`.
+    private func tabFraction(_ index: Int, fraction: Double) -> Double {
+        let tab = cardRows[index].tabID
+        var first = index, last = index
+        while first > 0, cardRows[first - 1].tabID == tab { first -= 1 }
+        while last + 1 < cardRows.count, cardRows[last + 1].tabID == tab { last += 1 }
+        guard first != last, card.rows.indices.contains(last) else { return fraction }
+        let top = card.rows[first].top, bottom = card.rows[last].bottom
+        let y = card.rows[index].top + fraction * (card.rows[index].bottom - card.rows[index].top)
+        return bottom > top ? (y - top) / (bottom - top) : fraction
     }
 
     // MARK: Groups

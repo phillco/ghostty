@@ -364,6 +364,25 @@ struct VerticalTabsOpenGroupsTests {
         store.drag.endDrag()
     }
 
+    /// sc#7f2a: a split tab's two rows are one span, so a drag moving down
+    /// never jumps back before it.
+    @MainActor @Test func aSplitTabInACardIsOneSpan() {
+        let store = VerticalTabsStore()
+        store.open = [row(1, split: 0, group: g1), row(1, split: 1, group: g1), row(5, group: g1)]
+        store.indexRows()
+        let card = VerticalTabs.CardLayout(
+            height: 140, edge: 6, gap: 12,
+            rows: [.init(top: 10, bottom: 50), .init(top: 50, bottom: 90), .init(top: 90, bottom: 130)])
+        _ = store.drag.dragTab(id(2), row: .tab(id(2)))
+        func drop(_ y: CGFloat) -> Drop? {
+            resolve(store, .card(g1), y: y, card: card, cardRows: store.open)?.drop
+        }
+        #expect(drop(45) == .tab(id(2), onto: id(1), zone: .before))
+        #expect(drop(55) == .tab(id(2), onto: id(1), zone: .after))
+        #expect(drop(85) == .tab(id(2), onto: id(1), zone: .after))
+        store.drag.endDrag()
+    }
+
     @MainActor @Test func groupDragsResolveAHeaderToBefore() {
         let store = VerticalTabsStore()
         store.open = [row(1, group: g1), row(5, group: g1), row(2, group: g2), row(3, group: g2)]
