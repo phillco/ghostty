@@ -755,6 +755,9 @@ const Subprocess = struct {
         try env.put("TERM_PROGRAM", "ghostty");
         try env.put("TERM_PROGRAM_VERSION", build_config.version_string);
 
+        // Ghostty Phil: this build honors OSC 7337 patch-link (patch_link.zig).
+        try env.put("GHOSTTY_PHIL_PATCH_LINK", "1");
+
         // VTE_VERSION is set by gnome-terminal and other VTE-based terminals.
         // We don't want our child processes to think we're running under VTE.
         // This is not apprt-specific, so we do it here.

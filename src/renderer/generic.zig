@@ -13,6 +13,7 @@ const renderer = @import("../renderer.zig");
 const math = @import("../math.zig");
 const Surface = @import("../Surface.zig");
 const link = @import("link.zig");
+const patch_link = @import("../patch_link.zig");
 const cellpkg = @import("cell.zig");
 const noMinContrast = cellpkg.noMinContrast;
 const constraintWidth = cellpkg.constraintWidth;
@@ -1404,6 +1405,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Data we extract out of the critical area.
             const Critical = struct {
                 links: link.CellMap,
+                patches: []const patch_link.Resolved,
                 mouse: renderer.State.Mouse,
                 preedit: ?renderer.State.Preedit,
                 scrollbar: terminal.Scrollbar,
@@ -1542,6 +1544,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     break :links link.CellMap.empty;
                 };
 
+                // tty-action link patches resolve link URIs, so this also
+                // needs the terminal pages locked. Empty store: no work.
+                const patches = patch_link.collect(
+                    arena_alloc,
+                    &self.terminal_state,
+                    &state.patch_links,
+                ) catch |err| patches: {
+                    log.warn("error resolving link patches err={}", .{err});
+                    break :patches &.{};
+                };
+
                 const overlay_features: []const Overlay.Feature = overlay: {
                     const insp = state.inspector orelse break :overlay &.{};
                     const renderer_info = insp.rendererInfo();
@@ -1552,6 +1565,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 break :critical .{
                     .links = links,
+                    .patches = patches,
                     .mouse = state.mouse,
                     .preedit = preedit,
                     .scrollbar = scrollbar,
@@ -1563,6 +1577,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // within it. This must be done before anything reads the
             // render state (e.g. rebuildCells).
             self.terminal_state.endUpdate();
+
+            // Overlay tty-action link patches onto the rows just rebuilt.
+            // This must follow endUpdate, which fills cell styles.
+            patch_link.apply(&self.terminal_state, critical.patches);
 
             // Outside the critical area we can update our links to contain
             // our regex results.
@@ -3107,6 +3125,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     break :selected .false;
                 };
 
+                const link_highlight = links.get(.{
+                    .x = @intCast(x),
+                    .y = @intCast(y),
+                });
+
+                // A hovered tty-action link (checkbox, chip) gets a soft
+                // tint and full opacity instead of an underline.
+                const action_hover = selected == .false and
+                    link_highlight == .action_hover;
+
                 // The `_style` suffixed values are the colors based on
                 // the cell style (SGR), before applying any additional
                 // configuration, inversions, selections, etc.
@@ -3197,11 +3225,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 };
 
                 // Foreground alpha for this cell.
-                const alpha: u8 = if (style.flags.faint) self.config.faint_opacity else 255;
+                const alpha: u8 = if (style.flags.faint and !action_hover)
+                    self.config.faint_opacity
+                else
+                    255;
 
                 // Set the cell's background color.
                 {
-                    const rgb = bg orelse state.colors.background;
+                    const rgb = if (action_hover)
+                        link.actionHoverTint(bg orelse state.colors.background, fg)
+                    else
+                        bg orelse state.colors.background;
 
                     // Determine our background alpha. If we have transparency configured
                     // then this is dynamic depending on some situations. This is all
@@ -3212,6 +3246,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                         // Cells that are selected should be fully opaque.
                         if (selected != .false) break :bg_alpha default;
+
+                        // So is the hover tint.
+                        if (action_hover) break :bg_alpha default;
 
                         // Cells that are reversed should be fully opaque.
                         if (style.flags.inverse) break :bg_alpha default;
@@ -3249,10 +3286,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     continue;
                 }
 
-                const underline: terminal.Attribute.Underline = if (links.get(.{
-                    .x = @intCast(x),
-                    .y = @intCast(y),
-                })) |highlight|
+                const underline: terminal.Attribute.Underline = if (link_highlight) |highlight|
                     highlight.underline(style.flags.underline, self.config.links.always)
                 else
                     style.flags.underline;

@@ -881,6 +881,7 @@ pub fn deinit(self: *Surface) void {
 
     // Clean up our render state
     if (self.renderer_state.preedit) |p| self.alloc.free(p.codepoints);
+    self.renderer_state.patch_links.deinit(self.alloc);
     self.alloc.destroy(self.renderer_state.mutex);
     self.config.deinit();
 
