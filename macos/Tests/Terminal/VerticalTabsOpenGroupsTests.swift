@@ -105,7 +105,15 @@ struct VerticalTabsOpenGroupsTests {
         // k2 lives in another window (or is pinned here): its slot survives.
         let order = ["/p/a", k2, "/p/b"]
         let moved = VerticalTabs.movingOpenItem("/p/b", to: "/p/a", after: false, order: order, visible: ["/p/a", "/p/b"])
-        #expect(moved == ["/p/b", "/p/a", k2])
+        #expect(moved == ["/p/b", k2, "/p/a"])
+    }
+
+    /// commit-scout: Open was a, g1, b; g1 pinned for now; b moved above a;
+    /// unpinned, g1 comes back between them, not at the end.
+    @Test func aPinnedGroupKeepsItsSlotWhileOthersMove() {
+        let moved = VerticalTabs.movingOpenItem("/p/b", to: "/p/a", after: false, order: ["/p/a", k1, "/p/b"],
+                                                visible: ["/p/a", "/p/b"])
+        #expect(moved == ["/p/b", k1, "/p/a"])
     }
 
     /// Pinning a group in one window keeps its key (another window may still

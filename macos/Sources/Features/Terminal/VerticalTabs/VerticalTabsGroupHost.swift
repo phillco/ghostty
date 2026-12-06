@@ -292,6 +292,9 @@ final class VerticalTabsGroupHost {
     private var expandedForSelection: ObjectIdentifier?
     /// That selection's project then: a `cd` into a collapsed project expands it too.
     private var expandedForProject: String?
+    /// And its group then: moving it into a collapsed group expands that.
+    private var expandedForGroup: UUID?
+    private var groupSeeded = false
     /// Catches a quick repeat click on a group's `+` (see `newTab(inGroup:)`).
     private var repeatClickMonitor: Any?
     /// Group by Project's sections as of the last refresh; empty while off.
@@ -830,10 +833,18 @@ final class VerticalTabsGroupHost {
         // A reorder moves windows through the group, briefly making them
         // main; those aren't selections.
         // Also when the selected tab's shell moved it into a collapsed project.
+        // The selection's group as the sidebar first saw it isn't a move.
+        if !groupSeeded, let selected, selected == expandedForSelection {
+            groupSeeded = true
+            expandedForGroup = arrangement.groupOf[selected]
+        }
+        // And when a drop or command moved it into another (collapsed) group.
         guard !isReordering, let selected,
-              selected != expandedForSelection || focusedProjectOfTab[selected] != expandedForProject else { return }
+              selected != expandedForSelection || focusedProjectOfTab[selected] != expandedForProject
+                || arrangement.groupOf[selected] != expandedForGroup else { return }
         expandedForSelection = selected
         expandedForProject = focusedProjectOfTab[selected]
+        expandedForGroup = arrangement.groupOf[selected]
         if expandProject(of: selected) { return }
         guard let group = arrangement.groupOf[selected] else { return }
         updateGroup(group, refresh: false) { $0.isCollapsed = false }

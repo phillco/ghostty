@@ -159,7 +159,8 @@ extension VerticalTabs {
     /// `order` with `dragged` (a project or `group:` key) moved before or
     /// after `target`, or to the top of Open when `target` is nil. Items
     /// not in `order` yet take their place from `visible` (the sidebar's
-    /// order), and saved items not shown in this window keep their slots.
+    /// order). Only the visible items trade slots: saved items not shown in
+    /// this window stay where they are.
     /// Nil when this window's order wouldn't change.
     static func movingOpenItem(
         _ dragged: String, to target: String?, after: Bool, order: [String], visible: [String]
@@ -167,16 +168,21 @@ extension VerticalTabs {
         guard dragged != target, visible.contains(dragged), target.map(visible.contains) ?? true else { return nil }
         let explicit = explicitOpenOrder(order, visible: visible)
         let visibleSet = Set(visible)
-        var result = explicit
-        result.removeAll { $0 == dragged }
+        // This window's items in their new order...
+        var shown = explicit.filter(visibleSet.contains)
+        shown.removeAll { $0 == dragged }
         let index: Int
         if let target {
-            guard let at = result.firstIndex(of: target) else { return nil }
+            guard let at = shown.firstIndex(of: target) else { return nil }
             index = after ? at + 1 : at
         } else {
-            index = result.firstIndex(where: visibleSet.contains) ?? result.count
+            index = 0
         }
-        result.insert(dragged, at: index)
+        shown.insert(dragged, at: index)
+        // ...in the slots they held, so keys hidden here (another window's,
+        // or a group pinned for now) keep their place between them.
+        var next = shown.makeIterator()
+        let result = explicit.map { visibleSet.contains($0) ? next.next()! : $0 }
         // A drop that leaves this window's items as they were changes
         // nothing (and mustn't reshuffle another window's).
         return result == explicit || result.filter(visibleSet.contains) == visible ? nil : result
