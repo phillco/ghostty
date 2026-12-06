@@ -382,6 +382,12 @@ pub const Action = union(Key) {
     /// Go forward through tab focus history. macOS only.
     tab_history_forward,
 
+    /// The user wrote input to the pty: a typed key, a paste, dictated or
+    /// injected text, or a text/csi/esc binding. Sent after read-only
+    /// filtering, so only for bytes that were actually queued. macOS uses it
+    /// to record a pending tab history visit at once.
+    user_input,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -460,6 +466,7 @@ pub const Action = union(Key) {
         move_split_to_new_window_background,
         tab_history_back,
         tab_history_forward,
+        user_input,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");

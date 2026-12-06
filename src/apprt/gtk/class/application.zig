@@ -740,6 +740,7 @@ pub const Application = extern struct {
             .move_split_to_new_window_background,
             .tab_history_back,
             .tab_history_forward,
+            .user_input,
             => return false,
 
             .new_split => return Action.newSplit(target, value),
