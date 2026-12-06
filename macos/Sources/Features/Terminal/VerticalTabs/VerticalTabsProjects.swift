@@ -157,19 +157,18 @@ extension VerticalTabs {
     }
 
     /// `order` with `dragged` (a project or `group:` key) moved before or
-    /// after `target`, or to the top of Open when `target` is nil. Items
-    /// not in `order` yet take their place from `visible` (the sidebar's
-    /// order). Only the visible items trade slots: saved items not shown in
-    /// this window stay where they are.
+    /// after `target`, or to the top of Open when `target` is nil, given
+    /// `visible` (the sidebar's order). Saved visible items trade the slots
+    /// they hold, items never saved go next to their neighbors, and saved
+    /// items not shown in this window stay where they are.
     /// Nil when this window's order wouldn't change.
     static func movingOpenItem(
         _ dragged: String, to target: String?, after: Bool, order: [String], visible: [String]
     ) -> [String]? {
         guard dragged != target, visible.contains(dragged), target.map(visible.contains) ?? true else { return nil }
-        let explicit = explicitOpenOrder(order, visible: visible)
         let visibleSet = Set(visible)
-        // This window's items in their new order...
-        var shown = explicit.filter(visibleSet.contains)
+        // This window's items in their new order.
+        var shown = visible
         shown.removeAll { $0 == dragged }
         let index: Int
         if let target {
@@ -179,13 +178,24 @@ extension VerticalTabs {
             index = 0
         }
         shown.insert(dragged, at: index)
-        // ...in the slots they held, so keys hidden here (another window's,
-        // or a group pinned for now) keep their place between them.
-        var next = shown.makeIterator()
-        let result = explicit.map { visibleSet.contains($0) ? next.next()! : $0 }
-        // A drop that leaves this window's items as they were changes
-        // nothing (and mustn't reshuffle another window's).
-        return result == explicit || result.filter(visibleSet.contains) == visible ? nil : result
+        guard shown != visible else { return nil }
+        // Saved items trade the slots they held, so keys hidden here
+        // (another window's, or a group pinned for now) keep their place
+        // between them...
+        let listed = Set(order)
+        var saved = shown.filter(listed.contains).makeIterator()
+        var result = order.map { visibleSet.contains($0) ? saved.next()! : $0 }
+        // ...and items never saved go next to their neighbors, taking no slot.
+        for (position, key) in shown.enumerated() where !listed.contains(key) {
+            if position > 0, let before = result.firstIndex(of: shown[position - 1]) {
+                result.insert(key, at: before + 1)
+            } else if let next = shown[(position + 1)...].lazy.compactMap({ result.firstIndex(of: $0) }).first {
+                result.insert(key, at: next)
+            } else {
+                result.append(key)
+            }
+        }
+        return result
     }
 
     /// `order` with every `visible` item listed, in the sidebar's order, so

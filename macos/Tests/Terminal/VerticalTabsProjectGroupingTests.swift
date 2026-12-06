@@ -195,7 +195,7 @@ struct VerticalTabsProjectGroupingTests {
         let order = ["/x", "/a", "/y", "/b"]
         // Visible a, b, c (c never placed): drag c before a.
         let moved = VerticalTabs.movingOpenItem("/c", to: "/a", after: false, order: order, visible: ["/a", "/b", "/c"])
-        #expect(moved == ["/x", "/c", "/y", "/a", "/b"])
+        #expect(moved == ["/x", "/c", "/a", "/y", "/b"])
         #expect(VerticalTabs.movingOpenItem("/a", to: "/b", after: true, order: [], visible: ["/a", "/b"]) == ["/b", "/a"])
         #expect(VerticalTabs.movingOpenItem("/a", to: "/b", after: false, order: [], visible: ["/a", "/b"]) == nil)
         #expect(VerticalTabs.movingOpenItem("/a", to: "/a", after: true, order: [], visible: ["/a"]) == nil)

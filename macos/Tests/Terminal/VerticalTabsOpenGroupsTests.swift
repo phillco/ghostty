@@ -110,6 +110,14 @@ struct VerticalTabsOpenGroupsTests {
 
     /// commit-scout: Open was a, g1, b; g1 pinned for now; b moved above a;
     /// unpinned, g1 comes back between them, not at the end.
+    /// commit-scout: saved a, h (pinned here), b; a new group g dropped
+    /// below b takes no slot, so h stays between a and b.
+    @Test func aNewItemTakesNoSlotFromAHiddenOne() {
+        let moved = VerticalTabs.movingOpenItem(k1, to: "/p/b", after: true, order: ["/p/a", k2, "/p/b"],
+                                                visible: [k1, "/p/a", "/p/b"])
+        #expect(moved == ["/p/a", k2, "/p/b", k1])
+    }
+
     @Test func aPinnedGroupKeepsItsSlotWhileOthersMove() {
         let moved = VerticalTabs.movingOpenItem("/p/b", to: "/p/a", after: false, order: ["/p/a", k1, "/p/b"],
                                                 visible: ["/p/a", "/p/b"])
