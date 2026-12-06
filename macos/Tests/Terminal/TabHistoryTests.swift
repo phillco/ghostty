@@ -4,17 +4,18 @@ import Testing
 
 @MainActor
 struct TabHistoryTests {
-    /// A tab whose focus is reported back as a visit, like didBecomeKey.
+    /// A tab whose focus is reported back as a visit, like didBecomeKey: only
+    /// when it wasn't already key, as AppKit does.
     private final class FakeTab: TabHistoryTab {
         let name: String
         var tabHistorySurfaceIDs: [String]
         var tabHistoryCanFocus = true
-        weak var history: TabHistory?
+        weak var run: Run?
         init(_ name: String, surfaces: [String]? = nil) {
             self.name = name
             tabHistorySurfaceIDs = surfaces ?? ["\(name)-surface"]
         }
-        func tabHistoryFocus() { history?.visit(self) }
+        func tabHistoryFocus() { run?.focus(self) }
     }
 
     /// The live tabs of one fake app run.
@@ -26,22 +27,45 @@ struct TabHistoryTests {
         var persistAllowed = true
         /// `tab-history-settle-delay`, read at each navigation.
         var delay: TimeInterval
-        init(url: URL?, tabs: [FakeTab], delay: TimeInterval = TabHistory.defaultPromoteDelay) {
+        /// `tab-history-visit-dwell`; `0` (most tests) records each visit at once.
+        var dwell: TimeInterval
+        var commitOnInput = true
+        var commitOnScroll = false
+        init(url: URL?, tabs: [FakeTab], delay: TimeInterval = TabHistory.defaultPromoteDelay,
+             dwell: TimeInterval = 0) {
             self.tabs = tabs
             self.delay = delay
+            self.dwell = dwell
             var live: () -> [FakeTab] = { [] }
             var allowed: () -> Bool = { true }
             var promoteDelay: () -> TimeInterval = { 0 }
+            var visitDwell: () -> TimeInterval = { 0 }
+            var onInput: () -> Bool = { true }
+            var onScroll: () -> Bool = { false }
             history = TabHistory(
                 storageURL: url, liveTabs: { live() }, persistAllowed: { allowed() },
-                promoteDelay: { promoteDelay() })
+                promoteDelay: { promoteDelay() }, visitDwell: { visitDwell() },
+                commitOnInput: { onInput() }, commitOnScroll: { onScroll() })
             allowed = { [unowned self] in self.persistAllowed }
             live = { [unowned self] in self.tabs }
             promoteDelay = { [unowned self] in self.delay }
-            for tab in tabs { tab.history = history }
+            visitDwell = { [unowned self] in self.dwell }
+            onInput = { [unowned self] in self.commitOnInput }
+            onScroll = { [unowned self] in self.commitOnScroll }
+            for tab in tabs { tab.run = self }
         }
         func tab(_ name: String) -> FakeTab { tabs.first { $0.name == name }! }
-        func visit(_ name: String) { history.visit(tab(name)) }
+        /// The user (or AppKit) makes `name` key.
+        func visit(_ name: String) {
+            focused = tab(name)
+            history.visit(tab(name))
+        }
+        /// A focus request: no didBecomeKey for the tab already key.
+        func focus(_ tab: FakeTab) {
+            guard focused !== tab else { return }
+            focused = tab
+            history.visit(tab)
+        }
         func close(_ name: String) { tabs.removeAll { $0.name == name } }
         var names: [String] { history.tabs.map { ($0 as? FakeTab)?.name ?? "nil" } }
         var current: String? { history.index >= 0 ? names[history.index] : nil }
@@ -61,13 +85,17 @@ struct TabHistoryTests {
         delay: TimeInterval = TabHistory.defaultPromoteDelay
     ) -> Run {
         let run = Run(url: url, tabs: names.map { FakeTab($0, surfaces: surfaces[$0]) }, delay: delay)
+        run.focused = focused.map(run.tab)
         run.history.start(focused: focused.map(run.tab))
         return run
     }
 
     /// A launch whose restore settling is over, so visits are real ones.
-    private func fresh(_ names: [String], delay: TimeInterval = TabHistory.defaultPromoteDelay) -> Run {
+    private func fresh(
+        _ names: [String], delay: TimeInterval = TabHistory.defaultPromoteDelay, dwell: TimeInterval = 0
+    ) -> Run {
         let run = relaunch(names, delay: delay)
+        run.dwell = dwell
         run.history.finishSettling()
         return run
     }
@@ -202,7 +230,7 @@ struct TabHistoryTests {
         try write(#"{"version":1,"index":2,"entries":[{"surfaces":["A"]},{"surfaces":["B"]},{"surfaces":["A"]}]}"#)
         let a = FakeTab("A", surfaces: ["A"])
         third.tabs = [a]
-        a.history = third.history
+        a.run = third
         third.history.start(focused: nil)
         #expect(third.names == ["A"])
         #expect(third.current == "A")
@@ -789,11 +817,269 @@ struct TabHistoryTests {
         for name in ["A", "B", "C"] { run.visit(name) }
         closeSelected("C", in: run, window: ["A", "B", "C"])
         let restored = FakeTab("C2")
-        restored.history = run.history
+        restored.run = run
         run.tabs.append(restored)
         run.visit("C2")
         #expect(run.names == ["A", "B", "C2"])
         run.history.back()
         #expect(run.current == "B")
+    }
+
+    // MARK: Visit dwell
+
+    /// Long enough never to fire during a test.
+    private let long: TimeInterval = 30
+
+    @Test func dwellExpiryCommits() async throws {
+        let run = fresh(["A", "B"], dwell: short)
+        run.visit("A")
+        run.visit("B")
+        #expect(run.names == ["A"])
+        #expect(run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "B")
+        #expect(!run.history.hasPendingVisit)
+        #expect(try saved().index == 1)
+    }
+
+    @Test func theFirstVisitCommitsAtOnce() {
+        let run = fresh(["A"], dwell: long)
+        run.visit("A")
+        #expect(run.names == ["A"])
+        #expect(!run.history.hasPendingVisit)
+    }
+
+    @Test func zeroDwellCommitsAtOnce() {
+        let run = fresh(["A", "B"], dwell: 0)
+        run.visit("A"); run.visit("B")
+        #expect(run.names == ["A", "B"])
+        #expect(!run.history.hasPendingVisit)
+    }
+
+    @Test func glancesAreSkippedAndKeepForwardHistory() async throws {
+        let run = fresh(["A", "B", "C", "D", "E"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        #expect(run.current == "B")
+        run.dwell = short
+        run.visit("D")
+        run.visit("E")
+        run.visit("B")  // back where we started
+        #expect(!run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B", "C"])
+        #expect(run.current == "B")
+        #expect(run.history.canGoForward)
+    }
+
+    @Test func onlyTheTabYouStayOnIsRecorded() async throws {
+        let run = fresh(["A", "B", "C"], dwell: short)
+        run.visit("A")
+        run.visit("B")
+        run.visit("C")
+        try await rest(short * 4)
+        #expect(run.names == ["A", "C"])
+    }
+
+    @Test func aPendingVisitBumpsTheRevisionAndEnablesBack() {
+        let run = fresh(["A", "B"], dwell: long)
+        run.visit("A")
+        #expect(!run.history.canGoBack)
+        let revision = run.history.revision
+        run.visit("B")
+        #expect(run.history.revision != revision)
+        #expect(run.history.canGoBack)
+    }
+
+    @Test func backWhilePendingReturnsToTheCommittedTab() {
+        let run = fresh(["A", "B"], dwell: long)
+        run.visit("A")
+        run.visit("B")
+        #expect(run.history.back())
+        #expect(run.focused?.name == "A")
+        #expect(run.current == "A")
+        #expect(run.names == ["A"])
+        #expect(!run.history.hasPendingVisit)
+        #expect(!run.history.isPromotionPending)  // A is the newest entry
+    }
+
+    @Test func backFromAGlanceAtAnOlderEntryRearmsPromotion() {
+        let run = fresh(["A", "B", "C", "D"], delay: long)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        #expect(run.history.isPromotionPending)
+        run.dwell = long
+        run.visit("D")
+        #expect(!run.history.isPromotionPending)
+        run.history.back()
+        #expect(run.current == "B")
+        #expect(run.focused?.name == "B")
+        #expect(run.history.isPromotionPending)
+    }
+
+    @Test func backWithAnUnfocusableCommittedTabStepsFurther() {
+        let run = fresh(["A", "B", "C"])
+        run.visit("A"); run.visit("B")
+        run.dwell = long
+        run.visit("C")
+        run.tab("B").tabHistoryCanFocus = false
+        #expect(run.history.canGoBack)
+        #expect(run.history.back())
+        #expect(run.current == "A")
+        #expect(!run.history.hasPendingVisit)
+    }
+
+    @Test func anUnavailableForwardLeavesTheDwellRunning() async throws {
+        let run = fresh(["A", "B"], dwell: short)
+        run.visit("A")
+        run.visit("B")
+        #expect(!run.history.forward())
+        #expect(run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+    }
+
+    @Test func forwardToThePendingTabNeedsNoFocusEvent() {
+        let run = fresh(["A", "B", "C"])
+        run.visit("A"); run.visit("B")
+        run.history.back()
+        run.dwell = long
+        run.visit("B")  // B is Forward's entry, and now key
+        #expect(run.history.hasPendingVisit)
+        #expect(run.history.forward())
+        #expect(run.current == "B")
+        #expect(!run.history.hasPendingVisit)
+        // Nothing waits on a didBecomeKey: the next visit is a real one.
+        run.dwell = 0
+        run.visit("C")
+        #expect(run.names == ["A", "B", "C"])
+    }
+
+    @Test func jumpToThePendingTabNeedsNoFocusEvent() {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.dwell = long
+        run.visit("A")  // A has an old entry
+        run.history.jump(to: 0)
+        #expect(run.current == "A")
+        #expect(run.names == ["A", "B", "C"])
+        #expect(!run.history.hasPendingVisit)
+        run.dwell = 0
+        run.visit("B")
+        #expect(run.names == ["A", "B"])
+    }
+
+    @Test func jumpToTheCurrentEntryWhilePendingReturnsToIt() {
+        let run = fresh(["A", "B", "C"])
+        run.visit("A"); run.visit("B")
+        run.dwell = long
+        run.visit("C")
+        run.history.jump(to: 1)
+        #expect(run.focused?.name == "B")
+        #expect(run.current == "B")
+        #expect(run.names == ["A", "B"])
+        #expect(!run.history.hasPendingVisit)
+        // Without a pending visit, the current row isn't a destination.
+        let revision = run.history.revision
+        run.history.jump(to: 1)
+        #expect(run.history.revision == revision)
+    }
+
+    @Test func closingAPendingTabWithAnOlderEntryReturnsToTheCommittedTab() {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.dwell = long
+        run.visit("A")
+        #expect(closeSelected("A", in: run, window: ["A", "B", "C"]) == "C")
+        #expect(run.names == ["B", "C"])
+        #expect(run.current == "C")
+    }
+
+    @Test func closingAPendingTabWithANewerEntryReturnsToTheCommittedTab() {
+        let run = fresh(["A", "B", "C"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back(); run.history.back()
+        #expect(run.current == "A")
+        run.dwell = long
+        run.visit("C")
+        #expect(closeSelected("C", in: run, window: ["A", "B", "C"]) == "A")
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "A")
+        #expect(!run.history.hasPendingVisit)
+    }
+
+    @Test func inputCommitsAtOnceWhenEnabled() {
+        let run = fresh(["A", "B"], dwell: long)
+        run.visit("A"); run.visit("B")
+        run.commitOnInput = false
+        run.history.noteInput(in: run.tab("B"))
+        #expect(run.history.hasPendingVisit)
+        run.commitOnInput = true
+        run.history.noteInput(in: run.tab("A"))  // not the pending tab
+        #expect(run.history.hasPendingVisit)
+        run.history.noteInput(in: run.tab("B"))
+        #expect(!run.history.hasPendingVisit)
+        #expect(run.names == ["A", "B"])
+        #expect(run.current == "B")
+    }
+
+    @Test func scrollCommitsOnlyWhenEnabled() {
+        let run = fresh(["A", "B"], dwell: long)
+        run.visit("A"); run.visit("B")
+        run.history.noteScroll(in: run.tab("B"))
+        #expect(run.history.hasPendingVisit)
+        run.commitOnScroll = true
+        run.history.noteScroll(in: run.tab("B"))
+        #expect(run.names == ["A", "B"])
+    }
+
+    @Test func reloadingTheDwellToZeroCommits() {
+        let run = fresh(["A", "B"], dwell: long)
+        run.visit("A"); run.visit("B")
+        run.dwell = 0
+        run.history.visitDwellChanged(to: 0)
+        #expect(run.names == ["A", "B"])
+        #expect(!run.history.hasPendingVisit)
+    }
+
+    @Test func shorteningTheDwellCountsTimeAlreadySpent() async throws {
+        let run = fresh(["A", "B"], dwell: long)
+        run.visit("A"); run.visit("B")
+        run.dwell = short
+        run.history.visitDwellChanged(to: short)
+        #expect(run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B"])
+    }
+
+    @Test func aClosedPendingTabIsNeverRecorded() async throws {
+        let run = fresh(["A", "B"], dwell: short)
+        run.visit("A"); run.visit("B")
+        run.close("B")
+        run.history.pruneClosedTabs()
+        #expect(!run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A"])
+    }
+
+    @Test func aPendingTabClosedWithoutAPruneIsNeverRecorded() async throws {
+        let run = fresh(["A", "B"], dwell: short)
+        run.visit("A"); run.visit("B")
+        run.close("B")
+        try await rest(short * 4)
+        #expect(run.names == ["A"])
+        #expect(!run.history.hasPendingVisit)
+    }
+
+    @Test func stopCancelsThePendingVisitButWillQuitDoesnt() async throws {
+        let run = fresh(["A", "B"], dwell: short)
+        run.visit("A"); run.visit("B")
+        run.history.willQuit()
+        #expect(run.history.hasPendingVisit)
+        run.history.stop()
+        #expect(!run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A"])
     }
 }

@@ -22,6 +22,10 @@ extension TerminalController: TabHistoryTab {
 /// Spans windows, so going back can return to a tab in another window. Saved to
 /// tab-history.json as each tab's surface UUIDs, so it survives a restart.
 ///
+/// A newly focused tab is pending until it stays focused for `tab-history-visit-dwell`
+/// seconds (or you type into it, `tab-history-commit-on-input`), so glancing through
+/// tabs doesn't record them. While pending, Back returns to the tab you glanced away from.
+///
 /// Each tab appears at most once, so Back never ping-pongs between two tabs.
 /// Resting on a tab reached by Back, Forward or `jump(to:)` for
 /// `tab-history-settle-delay` seconds promotes it to the newest entry: Back then
@@ -32,6 +36,7 @@ final class TabHistory: ObservableObject {
 
     static let limit = 100
     nonisolated static let defaultPromoteDelay: TimeInterval = 4
+    nonisolated static let defaultVisitDwell: TimeInterval = 2
 
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.mitchellh.ghostty",
@@ -80,7 +85,18 @@ final class TabHistory: ObservableObject {
     private var lastWritten: Data?
 
     /// Set while back/forward focuses a tab, so that focus isn't recorded as a new visit.
-    private var navigating: (any TabHistoryTab)?
+    private weak var navigating: (any TabHistoryTab)?
+
+    /// Seconds a focused tab waits before it's recorded; `0` records at once.
+    private var visitDwell: () -> TimeInterval
+    /// Typing into (or scrolling) the pending tab records it at once.
+    private var commitOnInput: () -> Bool
+    private var commitOnScroll: () -> Bool
+    /// The focused tab not yet recorded: `entries[index]` is still the tab before it.
+    private weak var pendingTab: (any TabHistoryTab)?
+    private var visitTimer: DispatchWorkItem?
+    /// When the pending visit started, to reschedule it when the dwell changes.
+    private var pendingSince: Date?
 
     /// Seconds of rest after a navigation before its tab is promoted; `0` never
     /// promotes. Read at each navigation, so a config reload applies to the next one.
@@ -95,22 +111,35 @@ final class TabHistory: ObservableObject {
     init(
         storageURL: URL?, liveTabs: @escaping () -> [any TabHistoryTab],
         persistAllowed: @escaping () -> Bool = { true },
-        promoteDelay: @escaping () -> TimeInterval = { TabHistory.defaultPromoteDelay }
+        promoteDelay: @escaping () -> TimeInterval = { TabHistory.defaultPromoteDelay },
+        visitDwell: @escaping () -> TimeInterval = { TabHistory.defaultVisitDwell },
+        commitOnInput: @escaping () -> Bool = { true },
+        commitOnScroll: @escaping () -> Bool = { false }
     ) {
         self.storageURL = storageURL
         self.liveTabs = liveTabs
         self.persistAllowed = persistAllowed
         self.promoteDelay = promoteDelay
+        self.visitDwell = visitDwell
+        self.commitOnInput = commitOnInput
+        self.commitOnScroll = commitOnScroll
     }
 
     /// Tabs in history order, oldest first. A closed tab reads nil until the next prune.
     var tabs: [(any TabHistoryTab)?] { entries.map(\.tab) }
 
-    var canGoBack: Bool { focusableEntry(from: index, by: -1) != nil }
+    /// While a visit is pending, Back returns to the current entry, the tab you glanced away from.
+    var canGoBack: Bool {
+        if pendingTab != nil, index >= 0, entries[index].tab?.tabHistoryCanFocus == true { return true }
+        return focusableEntry(from: index, by: -1) != nil
+    }
     var canGoForward: Bool { focusableEntry(from: index, by: 1) != nil }
 
     /// A navigation's promotion is waiting out the delay.
     var isPromotionPending: Bool { promoteTimer != nil }
+
+    /// A focused tab is waiting out `tab-history-visit-dwell`.
+    var hasPendingVisit: Bool { pendingTab != nil }
 
     // MARK: Lifecycle
 
@@ -119,6 +148,9 @@ final class TabHistory: ObservableObject {
     func start(_ ghostty: Ghostty.App) {
         persistAllowed = { [weak ghostty] in ghostty?.config.windowSaveState != "never" }
         promoteDelay = { [weak ghostty] in ghostty?.config.tabHistorySettleDelay ?? Self.defaultPromoteDelay }
+        visitDwell = { [weak ghostty] in ghostty?.config.tabHistoryVisitDwell ?? Self.defaultVisitDwell }
+        commitOnInput = { [weak ghostty] in ghostty?.config.tabHistoryCommitOnInput ?? true }
+        commitOnScroll = { [weak ghostty] in ghostty?.config.tabHistoryCommitOnScroll ?? false }
         // Turning settling off drops a pending promotion, even if it's turned back on before it fires.
         configObserver = NotificationCenter.default.addObserver(
             forName: .ghosttyConfigDidChange, object: nil, queue: .main
@@ -128,7 +160,11 @@ final class TabHistory: ObservableObject {
                   let config = notification.userInfo?[Notification.Name.GhosttyConfigChangeKey] as? Ghostty.Config
             else { return }
             let delay = config.tabHistorySettleDelay
-            MainActor.assumeIsolated { TabHistory.shared.settleDelayChanged(to: delay) }
+            let dwell = config.tabHistoryVisitDwell
+            MainActor.assumeIsolated {
+                TabHistory.shared.settleDelayChanged(to: delay)
+                TabHistory.shared.visitDwellChanged(to: dwell)
+            }
         }
         start(focused: NSApp.keyWindow?.windowController as? TerminalController)
         guard settling else { return }
@@ -174,12 +210,14 @@ final class TabHistory: ObservableObject {
         stopped = true
         saving = false
         cancelPromotion()
+        cancelPendingVisit()
     }
 
     // MARK: Navigation
 
-    /// Records a tab becoming key. Drops any forward entries, like a browser, and
-    /// moves the tab's earlier entry to the end, so each tab appears once.
+    /// Records a tab becoming key, once it has stayed key for the visit dwell
+    /// (see `commitVisit`). Returning to the current entry's tab first drops the
+    /// pending visit, so a glance leaves no trace.
     func visit(_ tab: any TabHistoryTab) {
         guard !stopped else { return }
         if navigating === tab {
@@ -189,12 +227,98 @@ final class TabHistory: ObservableObject {
         navigating = nil
 
         prune()
-        if index >= 0, entries[index].tab === tab { return }
+        if index >= 0, entries[index].tab === tab {
+            // Back from a glance: rest here as if it never happened, promotion included.
+            if cancelPendingVisit() { armPromotion() }
+            return
+        }
         if settling {
+            cancelPendingVisit()
             settle(on: tab)
             return
         }
+        if pendingTab === tab { return }
 
+        let dwell = visitDwell()
+        guard index >= 0, dwell.isFinite, dwell > 0 else {
+            cancelPendingVisit()
+            commitVisit(tab)
+            return
+        }
+        cancelPromotion()
+        cancelPendingVisit(notify: false)
+        pendingTab = tab
+        pendingSince = Date()
+        armVisitTimer(after: dwell)
+        changed()
+    }
+
+    /// The user typed, pasted or dictated into `tab`: records its pending visit now.
+    func noteInput(in tab: any TabHistoryTab) {
+        guard !stopped, pendingTab === tab, commitOnInput() else { return }
+        commitPending()
+    }
+
+    /// The user scrolled `tab`'s terminal: records its pending visit now, if configured.
+    func noteScroll(in tab: any TabHistoryTab) {
+        guard !stopped, pendingTab === tab, commitOnScroll() else { return }
+        commitPending()
+    }
+
+    /// A config reload set the dwell to `delay`: disabled records the pending
+    /// visit now; otherwise its deadline moves, counting time already spent.
+    func visitDwellChanged(to delay: TimeInterval) {
+        guard !stopped, pendingTab != nil else { return }
+        guard delay.isFinite, delay > 0 else {
+            commitPending()
+            return
+        }
+        let elapsed = pendingSince.map { Date().timeIntervalSince($0) } ?? 0
+        armVisitTimer(after: max(0, delay - elapsed))
+    }
+
+    private func armVisitTimer(after delay: TimeInterval) {
+        visitTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.commitPending() }
+        }
+        visitTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Drops the pending visit. Returns whether there was one.
+    @discardableResult
+    private func cancelPendingVisit(notify: Bool = true) -> Bool {
+        visitTimer?.cancel()
+        visitTimer = nil
+        pendingSince = nil
+        guard pendingTab != nil else { return false }
+        pendingTab = nil
+        if notify { changed() }
+        return true
+    }
+
+    /// Records the pending tab, if it's still open and focusable.
+    private func commitPending() {
+        let target = pendingTab
+        visitTimer?.cancel()
+        visitTimer = nil
+        pendingSince = nil
+        pendingTab = nil
+        guard !stopped, let target else { return }
+        prune()
+        guard liveTabs().contains(where: { $0 === target }), target.tabHistoryCanFocus,
+              index < 0 || entries[index].tab !== target
+        else {
+            changed()
+            return
+        }
+        commitVisit(target)
+    }
+
+    /// Drops any forward entries, like a browser, and moves the tab's earlier
+    /// entry to the end, so each tab appears once.
+    private func commitVisit(_ tab: any TabHistoryTab) {
         cancelPromotion()
         entries.removeSubrange((index + 1)...)
         entries.removeAll { $0.tab === tab }
@@ -229,8 +353,20 @@ final class TabHistory: ObservableObject {
         entries.indices.filter { entries[$0].tab === tab }.min { abs($0 - index) < abs($1 - index) }
     }
 
+    /// While a visit is pending, returns to the current entry (the tab glanced
+    /// away from) instead of stepping back past it.
     @discardableResult
-    func back() -> Bool { move(by: -1) }
+    func back() -> Bool {
+        guard !stopped else { return false }
+        if pendingTab != nil {
+            prune()
+            if pendingTab != nil, index >= 0, entries[index].tab?.tabHistoryCanFocus == true {
+                navigate(to: index)
+                return true
+            }
+        }
+        return move(by: -1)
+    }
 
     @discardableResult
     func forward() -> Bool { move(by: 1) }
@@ -249,7 +385,8 @@ final class TabHistory: ObservableObject {
         guard !stopped, entries.indices.contains(entryIndex),
               let target = entries[entryIndex].tab else { return }
         prune()
-        guard let i = entries.firstIndex(where: { $0.tab === target }), i != index,
+        // The current entry is a destination only while glancing elsewhere.
+        guard let i = entries.firstIndex(where: { $0.tab === target }), i != index || pendingTab != nil,
               target.tabHistoryCanFocus else { return }
         navigate(to: i)
     }
@@ -275,7 +412,10 @@ final class TabHistory: ObservableObject {
     ) -> (any TabHistoryTab)? {
         guard !stopped else { return nil }
         prune()
-        let start = entries.firstIndex { $0.tab === closing } ?? (index + 1)
+        // A pending tab's own entry is stale: it closes back to the tab it was glanced from.
+        let start = closing === pendingTab
+            ? index + 1
+            : entries.firstIndex { $0.tab === closing } ?? (index + 1)
         var i = start - 1
         while i >= 0 {
             if let tab = entries[i].tab, tab !== closing, tab.tabHistoryCanFocus, eligible(tab) { return tab }
@@ -289,20 +429,25 @@ final class TabHistory: ObservableObject {
     /// The focus isn't a new visit, so closing never records AppKit's neighbor.
     func focusBeforeClosing(_ closing: any TabHistoryTab, on target: any TabHistoryTab) {
         guard !stopped, target !== closing else { return }
+        cancelPendingVisit()
         entries.removeAll { $0.tab === closing }
         prune()
         guard let i = entries.firstIndex(where: { $0.tab === target }) else { return }
         navigate(to: i)
     }
 
+    /// Makes entry `i` current and focuses its tab, ending any pending visit. The
+    /// pending tab is already key: it gets no didBecomeKey to swallow.
     private func navigate(to i: Int) {
         guard let tab = entries[i].tab else { return }
+        let alreadyKey = pendingTab === tab
+        cancelPendingVisit(notify: false)
         index = i
         save()
-        navigating = tab
+        navigating = alreadyKey ? nil : tab
         armPromotion()
         changed()
-        tab.tabHistoryFocus()
+        if !alreadyKey { tab.tabHistoryFocus() }
     }
 
     // MARK: Promotion
@@ -367,6 +512,11 @@ final class TabHistory: ObservableObject {
             open.contains(ObjectIdentifier($0))
         }
         if promoteTimer != nil, index >= entries.count - 1 { cancelPromotion() }
+        if let pendingTab, !open.contains(ObjectIdentifier(pendingTab)) {
+            cancelPendingVisit()
+        } else if pendingTab == nil, visitTimer != nil {
+            cancelPendingVisit()
+        }
         if index != oldIndex || entries.map({ $0.tab.map(ObjectIdentifier.init) }) != before { changed() }
     }
 
