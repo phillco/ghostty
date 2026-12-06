@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Pure, AppKit-free logic behind the vertical tab sidebar. Everything here is
 /// unit tested; the AppKit glue lives in `VerticalTabsManager`.
@@ -155,6 +156,86 @@ enum VerticalTabs {
             return title.hasPrefix("🔔 ") ? String(title.dropFirst(2)) : title
         }
         return strip(old) != strip(new)
+    }
+
+    /// A terminal (OSC 2) title with `ag`'s placeholder marker decoded.
+    /// `ag` embeds U+2063 (Invisible Separator) in a frame-0 stand-in title
+    /// (`New Session in <dir>`, `Resuming …`) for the sidebar to italicize.
+    /// Only that marker is stripped: U+2060 (Word Joiner) marks agent titles
+    /// for Hammerspoon and Talon, so it must reach `AXTitle` intact.
+    struct TerminalTitle: Equatable {
+        static let placeholderMarker: Unicode.Scalar = "\u{2063}"
+
+        var text: String
+        var isPlaceholder = false
+
+        init(text: String, isPlaceholder: Bool = false) {
+            self.text = text
+            self.isPlaceholder = isPlaceholder
+        }
+
+        init(raw: String) {
+            guard raw.unicodeScalars.contains(Self.placeholderMarker) else {
+                self.init(text: raw)
+                return
+            }
+            var scalars = String.UnicodeScalarView()
+            scalars.append(contentsOf: raw.unicodeScalars.filter { $0 != Self.placeholderMarker })
+            self.init(text: String(scalars), isPlaceholder: true)
+        }
+    }
+
+    /// A surface's title: the terminal's, or the user's override over it.
+    struct SurfaceTitleState: Equatable {
+        /// What the surface shows (`surface.title`, the window title, `AXTitle`).
+        private(set) var shown = TerminalTitle(text: "")
+        /// The terminal's latest title while an override hides it; nil
+        /// without an override.
+        private(set) var underOverride: TerminalTitle?
+
+        var override: String? { underOverride != nil ? shown.text : nil }
+
+        /// A title from the terminal: shown unless overridden, and then kept
+        /// (placeholder flag and all) for when the override clears.
+        mutating func receive(_ title: TerminalTitle) {
+            if underOverride != nil {
+                underOverride = title
+            } else {
+                shown = title
+            }
+        }
+
+        /// Sets (non-empty) or clears the override. An override is never a
+        /// placeholder; clearing restores the terminal's title and its flag.
+        mutating func setOverride(_ newValue: String?) {
+            if let newValue, !newValue.isEmpty {
+                if underOverride == nil { underOverride = shown }
+                shown = TerminalTitle(text: newValue)
+                return
+            }
+            guard let previous = underOverride else { return }
+            underOverride = nil
+            shown = previous
+        }
+
+        /// A saved title restored at launch; a user-set one stays an override.
+        mutating func restore(_ title: String, isUserSet: Bool) {
+            shown = TerminalTitle(text: title)
+            underOverride = isUserSet ? shown : nil
+        }
+    }
+
+    /// A split's title as the sidebar watches it: style-only changes (the
+    /// same text gaining or losing the placeholder italic) still count.
+    static func surfaceTitleChanges<T: Publisher, P: Publisher>(
+        title: T, isPlaceholder: P
+    ) -> AnyPublisher<TerminalTitle, Never>
+    where T.Output == String, T.Failure == Never, P.Output == Bool, P.Failure == Never {
+        title.combineLatest(isPlaceholder)
+            .map { TerminalTitle(text: $0, isPlaceholder: $1) }
+            .dropFirst()
+            .removeDuplicates()
+            .eraseToAnyPublisher()
     }
 
     /// Compact relative age: `now` under a minute, then `2m`, `3h`, `4d`.

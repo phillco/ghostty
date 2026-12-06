@@ -308,6 +308,46 @@ struct VerticalTabsAgentTests {
             == .init(text: "zsh"))
     }
 
+    // MARK: Frame-0 placeholder titles
+
+    @Test func aPlaceholderBeforeAgentdKnowsTheSessionIsItalic() {
+        let title = Agent.tabTitle(
+            terminalTitle: "New Session in ghostty", hasCustomTitle: false, session: nil, isTerminalPlaceholder: true)
+        #expect(title == .init(text: "New Session in ghostty", isProvisional: true))
+    }
+
+    @Test func aPlaceholderWithASessionButNoAutoTitleIsItalicAndKeepsItsSuggestion() {
+        let title = Agent.tabTitle(
+            terminalTitle: "Resuming gem-1…", hasCustomTitle: false, session: titled(suggested: "Pivot"),
+            isTerminalPlaceholder: true)
+        #expect(title == .init(
+            text: "Resuming gem-1…", isProvisional: true, suggestion: .init(sessionKey: "k", title: "Pivot")))
+    }
+
+    @Test func aGhosttyRenameIsNeverAPlaceholder() {
+        #expect(Agent.tabTitle(
+            terminalTitle: "My Rename", hasCustomTitle: true, session: nil, isTerminalPlaceholder: true)
+            == .init(text: "My Rename"))
+    }
+
+    @Test func aManuallyNamedSessionIsNeverAPlaceholder() {
+        #expect(Agent.tabTitle(
+            terminalTitle: "Named", hasCustomTitle: false, session: titled(manual: true), isTerminalPlaceholder: true)
+            == .init(text: "Named"))
+    }
+
+    @Test(arguments: [("provisional", true), ("locked", false)])
+    func anAutoTitleReplacesThePlaceholder(state: String, italic: Bool) {
+        let title = Agent.tabTitle(
+            terminalTitle: "New Session in ghostty", hasCustomTitle: false, session: titled(auto: "Auto", state: state),
+            isTerminalPlaceholder: true)
+        #expect(title == .init(text: "Auto", isProvisional: italic))
+    }
+
+    @Test func anUnmarkedTerminalTitleIsUpright() {
+        #expect(!Agent.tabTitle(terminalTitle: "zsh", hasCustomTitle: false, session: nil).isProvisional)
+    }
+
     @Test func autoTitleIsOneLine() {
         let title = Agent.tabTitle(
             terminalTitle: "t", hasCustomTitle: false, session: titled(auto: "Two\n  Lines", state: "locked"))

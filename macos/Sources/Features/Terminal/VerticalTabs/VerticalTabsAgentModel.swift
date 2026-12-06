@@ -696,13 +696,17 @@ extension VerticalTabs.Agent {
     /// `session` (the focused split's, else the first matched split's).
     /// Highest first: Ghostty's own rename (`hasCustomTitle`), a session
     /// Phil named (`manualTitle`), `autoTitle` (italic while provisional),
-    /// then the terminal title.
-    static func tabTitle(terminalTitle: String, hasCustomTitle: Bool, session: Session?) -> TabTitle {
-        guard !hasCustomTitle, let session, !session.manualTitle else { return .init(text: terminalTitle) }
-        let suggested = oneLine(session.suggestedTitle)
-        let suggestion = suggested.map { TitleSuggestion(sessionKey: session.key, title: $0) }
-        guard let auto = oneLine(session.autoTitle) else {
-            return .init(text: terminalTitle, suggestion: suggestion)
+    /// then the terminal title, italic when `ag` marked it a placeholder
+    /// (`isTerminalPlaceholder`; frame 0, before `agentd` knows the session).
+    static func tabTitle(
+        terminalTitle: String, hasCustomTitle: Bool, session: Session?, isTerminalPlaceholder: Bool = false
+    ) -> TabTitle {
+        guard !hasCustomTitle, session?.manualTitle != true else { return .init(text: terminalTitle) }
+        let suggestion = session.flatMap { session in
+            oneLine(session.suggestedTitle).map { TitleSuggestion(sessionKey: session.key, title: $0) }
+        }
+        guard let session, let auto = oneLine(session.autoTitle) else {
+            return .init(text: terminalTitle, isProvisional: isTerminalPlaceholder, suggestion: suggestion)
         }
         return .init(
             text: auto,
