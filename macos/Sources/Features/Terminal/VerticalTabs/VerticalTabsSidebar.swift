@@ -224,34 +224,9 @@ struct VerticalTabsSidebar: View {
         .modifier(VerticalTabsDropTarget(target: .section(pinned: pinned), store: store))
     }
 
-    private var metrics: VerticalTabsMetrics {
-        VerticalTabsMetrics(
-            fontSize: settings.fontSize, secondarySize: settings.secondaryFontSize,
-            verticalPadding: settings.config.rowPadding, rowGapOverride: settings.config.rowGap)
-    }
+    private var metrics: VerticalTabsMetrics { VerticalTabsMetrics(settings: settings) }
 
-    private var rowStyle: VerticalTabRowStyle {
-        VerticalTabRowStyle(
-            rowStyle: settings.config.rowStyle,
-            metrics: metrics,
-            pillMaxChars: settings.config.pillMaxChars,
-            pillMaxWidth: settings.width * 0.4,
-            showFolders: settings.config.showFolders,
-            showIdleTime: settings.config.showIdleTime,
-            showShortcuts: settings.config.showShortcuts,
-            leadingTop: settings.config.leadingTop,
-            leadingBottom: settings.config.leadingBottom,
-            trailingTop: settings.config.trailingTop,
-            trailingBottom: settings.config.trailingBottom,
-            showJobs: settings.config.showJobs,
-            activityIndicator: settings.config.activityIndicator,
-            unreadStyle: settings.config.unreadStyle,
-            readTitleOpacity: settings.config.readTitleOpacity,
-            largeProjectIcons: settings.config.largeProjectIcons
-                && settings.width >= VerticalTabsMetrics.largeProjectIconMinWidth,
-            showPlatformIcons: settings.config.showPlatformIcons,
-            showProjectIcons: settings.config.showProjectIcons)
-    }
+    private var rowStyle: VerticalTabRowStyle { VerticalTabRowStyle(settings: settings) }
 
     /// A draggable section: loose rows and group cards, in order.
     private func section(_ rows: [VerticalTabRow]) -> some View {
@@ -486,6 +461,14 @@ struct VerticalTabsMetrics: Equatable {
     var headerBottom: CGFloat { max(1, (fontSize * 0.2).rounded() - rowGap / 2) }
 }
 
+extension VerticalTabsMetrics {
+    init(settings: VerticalTabsSettings) {
+        self.init(
+            fontSize: settings.fontSize, secondarySize: settings.secondaryFontSize,
+            verticalPadding: settings.config.rowPadding, rowGapOverride: settings.config.rowGap)
+    }
+}
+
 /// A row's backgrounds: the selected tab's raised pill, the hover tint, and
 /// an unread reply's blue wash, tuned per appearance.
 enum VerticalTabsRowHighlight {
@@ -557,7 +540,6 @@ struct VerticalTabsLeadingLayout {
             showsProject = hasProject
             return
         }
-        showsRail = top != .none || bottom != .none
         let status: Mark = hasStatus ? .status : (hasBell ? .bell : .none)
 
         func mark(_ slot: VerticalTabsSettings.LeadingSlot, showsStatus: Bool) -> Mark {
@@ -571,9 +553,23 @@ struct VerticalTabsLeadingLayout {
 
         // An explicitly assigned status wins over a project fallback. Otherwise
         // the top slot gets first pick, including when both ask for status.
-        let topMark = showsRail ? mark(top, showsStatus: top == .status || bottom != .status) : .none
-        let statusInTop = topMark == .status || topMark == .bell
-        let bottomMark = showsRail ? mark(bottom, showsStatus: !statusInTop) : .none
+        let rawTop = mark(top, showsStatus: top == .status || bottom != .status)
+        let statusInTop = rawTop == .status || rawTop == .bell
+        let rawBottom = mark(bottom, showsStatus: !statusInTop)
+
+        // A rail needs a filled top cell: an empty one above a mark is a dead
+        // hole, so a lone mark moves up beside the title and line 2 runs flush.
+        let topMark: Mark, bottomMark: Mark
+        if top != .none, bottom != .none, rawTop != .none {
+            // Two configured slots keep the aligned rail.
+            (topMark, bottomMark, showsRail) = (rawTop, rawBottom, true)
+        } else if top == .none, rawBottom == .project, status != .none {
+            // Status leads line 1, the guest's project icon sits under it.
+            (topMark, bottomMark, showsRail) = (status, .project, true)
+        } else {
+            let lone = top == .none || bottom != .none ? rawBottom : rawTop
+            (topMark, bottomMark, showsRail) = (lone != .none ? lone : status, .none, false)
+        }
         self.top = topMark
         self.bottom = bottomMark
         showsInlineStatus = hasStatus && topMark != .status && bottomMark != .status
@@ -617,6 +613,43 @@ private struct VerticalTabRowStyle: Equatable {
 
     var showsPlatformSlot: Bool { visibleTop == .platform || visibleBottom == .platform }
     var showsProjectSlot: Bool { visibleTop == .project || visibleBottom == .project }
+}
+
+extension VerticalTabRowStyle {
+    init(settings: VerticalTabsSettings) {
+        let config = settings.config
+        self.init(
+            rowStyle: config.rowStyle,
+            metrics: VerticalTabsMetrics(settings: settings),
+            pillMaxChars: config.pillMaxChars,
+            pillMaxWidth: settings.width * 0.4,
+            showFolders: config.showFolders,
+            showIdleTime: config.showIdleTime,
+            showShortcuts: config.showShortcuts,
+            leadingTop: config.leadingTop,
+            leadingBottom: config.leadingBottom,
+            trailingTop: config.trailingTop,
+            trailingBottom: config.trailingBottom,
+            showJobs: config.showJobs,
+            activityIndicator: config.activityIndicator,
+            unreadStyle: config.unreadStyle,
+            readTitleOpacity: config.readTitleOpacity,
+            largeProjectIcons: config.largeProjectIcons && settings.width >= VerticalTabsMetrics.largeProjectIconMinWidth,
+            showPlatformIcons: config.showPlatformIcons,
+            showProjectIcons: config.showProjectIcons)
+    }
+}
+
+/// One row exactly as the sidebar draws it, without the list around it
+/// (drag and context menu). For layout tests and visual contact sheets.
+struct VerticalTabsRowPreview: View {
+    let row: VerticalTabRow
+    let store: VerticalTabsStore
+    @ObservedObject var settings: VerticalTabsSettings
+
+    var body: some View {
+        VerticalTabRowView(row: row, store: store, style: VerticalTabRowStyle(settings: settings))
+    }
 }
 
 private struct VerticalTabRowView: View {
@@ -824,25 +857,38 @@ private struct VerticalTabRowView: View {
         .padding(.vertical, style.metrics.twoLineVerticalPadding)
     }
 
-    /// Either slot can be empty while the rail remains aligned across rows.
+    /// Line 1's leading mark: a rail cell, which keeps rows aligned even
+    /// when empty, or without a rail the lone mark inline before the title.
     @ViewBuilder
+    private func leading(_ layout: VerticalTabsLeadingLayout) -> some View {
+        if layout.showsRail {
+            rail(layout.top)
+        } else if layout.top != .none {
+            leadingMark(layout.top).fixedSize()
+        }
+    }
+
+    /// Either slot can be empty while the rail remains aligned across rows.
     private func rail(_ slot: VerticalTabsLeadingLayout.Mark) -> some View {
-        if leadingLayout.showsRail {
-            ZStack {
-                Text(" ").hidden()
-                switch slot {
-                case .platform: platformMark
-                case .project:
-                    if let icon = row.projectIcon {
-                        VerticalTabsProjectIconView(icon: icon, metrics: style.metrics)
-                    }
-                case .status:
-                    if let status = row.status { statusMark(status) }
-                case .bell: bell
-                case .none: EmptyView()
-                }
+        ZStack {
+            Text(" ").hidden()
+            leadingMark(slot)
+        }
+        .frame(width: style.metrics.railWidth)
+    }
+
+    @ViewBuilder
+    private func leadingMark(_ slot: VerticalTabsLeadingLayout.Mark) -> some View {
+        switch slot {
+        case .platform: platformMark
+        case .project:
+            if let icon = row.projectIcon {
+                VerticalTabsProjectIconView(icon: icon, metrics: style.metrics)
             }
-            .frame(width: style.metrics.railWidth)
+        case .status:
+            if let status = row.status { statusMark(status) }
+        case .bell: bell
+        case .none: EmptyView()
         }
     }
 
@@ -851,7 +897,7 @@ private struct VerticalTabRowView: View {
         if store.renamingID == row.id {
             // One editor: a `ViewThatFits` would hold two and reset the draft.
             HStack(spacing: style.metrics.railSpacing) {
-                rail(leadingLayout.top)
+                leading(leadingLayout)
                 title(minWidth: 0).layoutPriority(1)
             }
         } else if trailingTop == .none {
@@ -871,7 +917,7 @@ private struct VerticalTabRowView: View {
         let reserved = trailing != .none
         let overlayClose = hovering && !reserved
         return HStack(spacing: style.metrics.railSpacing) {
-            rail(leadingLayout.top)
+            leading(leadingLayout)
             title(minWidth: 0, measuredWidth: measured)
             Spacer(minLength: style.metrics.spacerMin)
             // The split icon keeps its place; hovering never reflows the title.
@@ -929,11 +975,13 @@ private struct VerticalTabRowView: View {
         Image(systemName: "circle.hexagongrid.fill").foregroundStyle(Color.teal.opacity(0.75))
     }
 
+    /// Without a rail, line 2 runs flush from the leading edge.
     private var lineTwo: some View {
-        HStack(spacing: style.metrics.railSpacing) {
-            rail(leadingLayout.bottom)
+        let layout = leadingLayout
+        return HStack(spacing: style.metrics.railSpacing) {
+            if layout.showsRail { rail(layout.bottom) }
             ZStack(alignment: .leading) {
-                if !leadingLayout.showsRail {
+                if !layout.showsRail {
                     Text(" ").hidden() // Keep line 2's height even when empty.
                 }
                 if let status = row.status {
