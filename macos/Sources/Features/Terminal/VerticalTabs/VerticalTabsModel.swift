@@ -277,6 +277,9 @@ enum VerticalTabs {
         /// matching this tab even after its surface moves to another tab (split
         /// promoted to a new tab); the manager then re-keys the pin.
         var claimedPinKey: String?
+        /// The `openPlacements` key this tab matched last refresh: like
+        /// `claimedPinKey`, it follows the tab when its keyed split goes.
+        var claimedPlacementKey: String?
         /// Live agent state from `agentd` across this tab's splits; nil without one.
         var agent: Agent.Summary?
         /// The unread/activity bar, apart from `agent`: it survives an

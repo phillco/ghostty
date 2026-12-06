@@ -191,8 +191,9 @@ final class VerticalTabsSettings: ObservableObject {
     static let defaultWidth: CGFloat = 240
     static let defaultWidthRange: ClosedRange<CGFloat> = 160...420
 
-    /// Pins not seen on any live tab for this long are dropped at launch.
-    private static let pinExpiry: TimeInterval = 14 * 86_400
+    /// Pins (and Open placements) not seen on any live tab for this long
+    /// are dropped at launch.
+    static let pinExpiry: TimeInterval = 14 * 86_400
 
     private enum Key {
         static let enabled = "VerticalTabsEnabled"
@@ -210,6 +211,9 @@ final class VerticalTabsSettings: ObservableObject {
         /// Group by Project's header order: `ProjectIdentity.id`s.
         static let projectOrder = "VerticalTabsProjectOrder"
         static let collapsedProjects = "VerticalTabsCollapsedProjects"
+        /// JSON `[String: VerticalTabs.OpenPlacement]`, by pin key.
+        static let openPlacements = "VerticalTabsOpenPlacements"
+        static let openPlacementsSeen = "VerticalTabsOpenPlacementsSeen"
     }
 
     private let defaults: UserDefaults
@@ -319,10 +323,60 @@ final class VerticalTabsSettings: ObservableObject {
         didSet {
             guard !isLoading, groups != oldValue else { return }
             Self.store(groups, in: defaults)
-            // A group gone everywhere has no slot left in Open's order.
-            let order = VerticalTabs.pruningGroupKeys(projectOrder, groups: Set(groups.map(\.id)))
-            if order != projectOrder { projectOrder = order }
+            pruneProjectOrder()
         }
+    }
+
+    /// Group by Project's per-tab overrides, by pin key (see
+    /// `VerticalTabs.OpenPlacement`), in every window.
+    @Published var openPlacements: [String: VerticalTabs.OpenPlacement] {
+        didSet {
+            guard !isLoading, openPlacements != oldValue else { return }
+            Self.store(openPlacements, in: defaults)
+            markPlacementsSeen(openPlacements.keys.filter { oldValue[$0] == nil })
+            pruneProjectOrder()
+        }
+    }
+
+    /// Last time each placement key matched a live tab. Apart from
+    /// `openPlacements`, so a refresh marking it rewrites no JSON and
+    /// publishes nothing.
+    private var openPlacementsSeen: [String: Double]
+
+    /// A group gone everywhere, or a tab no longer standalone, has no slot
+    /// left in Open's order.
+    private func pruneProjectOrder() {
+        let order = VerticalTabs.pruningOpenKeys(
+            projectOrder, groups: Set(groups.map(\.id)), placements: openPlacements)
+        if order != projectOrder { projectOrder = order }
+    }
+
+    /// Moves a placement (and its Open slot) to the key its tab now goes
+    /// by: its keyed split closed or moved to another tab.
+    func rekeyPlacement(old: String, new: String) {
+        guard old != new, let placement = openPlacements[old], openPlacements[new] == nil else { return }
+        let oldSlot = VerticalTabs.openSectionKey(tab: old), newSlot = VerticalTabs.openSectionKey(tab: new)
+        // The slot first: the placement's didSet would prune the old key.
+        if placement == .standalone, projectOrder.contains(oldSlot) {
+            projectOrder = projectOrder.map { $0 == oldSlot ? newSlot : $0 }
+        }
+        if let seen = openPlacementsSeen.removeValue(forKey: old) { openPlacementsSeen[new] = seen }
+        var placements = openPlacements
+        placements[old] = nil
+        placements[new] = placement
+        openPlacements = placements
+        defaults.set(openPlacementsSeen, forKey: Key.openPlacementsSeen)
+    }
+
+    /// Records that these placement keys matched live tabs; at most once a day per key.
+    func markPlacementsSeen(_ keys: [String]) {
+        let now = Date().timeIntervalSince1970
+        var changed = false
+        for key in keys where now - (openPlacementsSeen[key] ?? 0) > 86_400 {
+            openPlacementsSeen[key] = now
+            changed = true
+        }
+        if changed { defaults.set(openPlacementsSeen, forKey: Key.openPlacementsSeen) }
     }
 
     /// Group by Project's Open order, shared by every window: project ids
@@ -340,6 +394,14 @@ final class VerticalTabsSettings: ObservableObject {
         didSet {
             guard !isLoading, collapsedProjects != oldValue else { return }
             defaults.set(collapsedProjects.sorted(), forKey: Key.collapsedProjects)
+        }
+    }
+
+    private static func store(_ placements: [String: VerticalTabs.OpenPlacement], in defaults: UserDefaults) {
+        if placements.isEmpty {
+            defaults.removeObject(forKey: Key.openPlacements)
+        } else if let data = try? JSONEncoder().encode(placements) {
+            defaults.set(data, forKey: Key.openPlacements)
         }
     }
 
@@ -364,6 +426,8 @@ final class VerticalTabsSettings: ObservableObject {
         groups = stored.groups
         projectOrder = stored.projectOrder
         collapsedProjects = stored.collapsedProjects
+        openPlacements = stored.openPlacements
+        openPlacementsSeen = stored.openPlacementsSeen
         stored.pruneExpiredPins(in: defaults)
         defaults.removeObject(forKey: Key.density)
     }
@@ -384,7 +448,9 @@ final class VerticalTabsSettings: ObservableObject {
         if groups != stored.groups { groups = stored.groups }
         if projectOrder != stored.projectOrder { projectOrder = stored.projectOrder }
         if collapsedProjects != stored.collapsedProjects { collapsedProjects = stored.collapsedProjects }
+        if openPlacements != stored.openPlacements { openPlacements = stored.openPlacements }
         pinsSeen = stored.pinsSeen
+        openPlacementsSeen = stored.openPlacementsSeen
         stored.pruneExpiredPins(in: defaults)
     }
 
@@ -398,9 +464,12 @@ final class VerticalTabsSettings: ObservableObject {
         let groups: [VerticalTabs.Group]
         let projectOrder: [String]
         let collapsedProjects: Set<String>
+        let openPlacements: [String: VerticalTabs.OpenPlacement]
+        let openPlacementsSeen: [String: Double]
         /// Stored pin keys, before expiry.
         private let storedPins: [String]
         private let storedGroupCount: Int
+        private let storedPlacementCount: Int
 
         init(defaults: UserDefaults) {
             enabled = defaults.bool(forKey: Key.enabled)
@@ -424,12 +493,29 @@ final class VerticalTabsSettings: ObservableObject {
                 .flatMap { try? JSONDecoder().decode([VerticalTabs.Group].self, from: $0) } ?? []
             storedGroupCount = storedGroups.count
             groups = storedGroups.filter { $0.lastSeen == 0 || now - $0.lastSeen < VerticalTabsSettings.pinExpiry }
-            projectOrder = VerticalTabs.pruningGroupKeys(storedOrder, groups: Set(groups.map(\.id)))
+
+            // Placements expire like pins: unseen for the pin expiry.
+            let storedPlacements = defaults.data(forKey: Key.openPlacements)
+                .flatMap { try? JSONDecoder().decode([String: VerticalTabs.OpenPlacement].self, from: $0) } ?? [:]
+            storedPlacementCount = storedPlacements.count
+            let placementsSeen = defaults.dictionary(forKey: Key.openPlacementsSeen) as? [String: Double] ?? [:]
+            let livePlacements = storedPlacements.filter {
+                now - (placementsSeen[$0.key] ?? now) < VerticalTabsSettings.pinExpiry
+            }
+            openPlacements = livePlacements
+            openPlacementsSeen = placementsSeen.filter { livePlacements[$0.key] != nil }
+
+            let liveGroups = Set(groups.map(\.id))
+            projectOrder = VerticalTabs.pruningOpenKeys(storedOrder, groups: liveGroups, placements: livePlacements)
         }
 
         func pruneExpiredPins(in defaults: UserDefaults) {
             if pins.keys != storedPins { defaults.set(pins.keys, forKey: Key.pins) }
             if groups.count != storedGroupCount { VerticalTabsSettings.store(groups, in: defaults) }
+            if openPlacements.count != storedPlacementCount {
+                VerticalTabsSettings.store(openPlacements, in: defaults)
+                defaults.set(openPlacementsSeen, forKey: Key.openPlacementsSeen)
+            }
         }
     }
 

@@ -886,7 +886,7 @@ struct VerticalTabsModelTests {
         config.leadingBottom = .project
         let grouped = show(config)?.item(withTitle: "Large Project Icons")
         #expect(grouped?.isEnabled == true)
-        #expect(grouped?.toolTip == VerticalTabsSidebarMenu.pinnedAndGroupedOnly)
+        #expect(grouped?.toolTip == VerticalTabsSidebarMenu.outsideProjectFolders)
 
         config.groupByProject = false
         config.showProjectIcons = false

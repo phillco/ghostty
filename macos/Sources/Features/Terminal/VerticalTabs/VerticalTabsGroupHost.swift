@@ -46,7 +46,8 @@ struct VerticalTabRow: Identifiable, Equatable {
     /// The tab group (card) this row is in.
     var groupID: UUID?
     /// Under a Group by Project header: that project's name, so line 2
-    /// doesn't repeat it, and the row draws no project icon of its own.
+    /// doesn't repeat it, and the row draws no project icon of its own
+    /// (an adopted row from another project still does).
     var projectLabel: String?
 
     var inProjectGroup: Bool { projectLabel != nil }
@@ -79,23 +80,42 @@ struct VerticalTabGroupInfo: Identifiable, Equatable {
     var count: Int
 }
 
-/// One item in Open under Group by Project: a project section, or a
-/// manual group's card.
+/// One item in Open under Group by Project: a project section, a manual
+/// group's card, or a standalone tab's rows.
 enum VerticalTabOpenItem: Identifiable, Equatable {
     case project(VerticalTabProjectInfo)
     case group(UUID, rows: [VerticalTabRow])
+    /// Its `tab:` key, and its rows (several for a split tab).
+    case tab(String, rows: [VerticalTabRow])
 
     var id: String {
         switch self {
         case .project(let info): return info.id
         case .group(let id, _): return VerticalTabs.openSectionKey(group: id)
+        case .tab(let key, _): return key
         }
     }
 
     var rows: [VerticalTabRow] {
         switch self {
         case .project(let info): return info.rows
-        case .group(_, let rows): return rows
+        case .group(_, let rows), .tab(_, let rows): return rows
+        }
+    }
+
+    /// A project section showing its rows.
+    var isExpandedProject: Bool {
+        if case .project(let info) = self { return !info.isCollapsed }
+        return false
+    }
+
+    func with(rows transform: ([VerticalTabRow]) -> [VerticalTabRow]) -> Self {
+        switch self {
+        case .project(var info):
+            info.rows = transform(info.rows)
+            return .project(info)
+        case let .group(id, rows): return .group(id, rows: transform(rows))
+        case let .tab(key, rows): return .tab(key, rows: transform(rows))
         }
     }
 }
@@ -123,10 +143,18 @@ final class VerticalTabsStore: ObservableObject {
 
     // Lookups for drops, rebuilt each refresh (never published).
 
-    /// Each loose Open row's project section, while grouping by project.
+    /// Each loose Open row's project section (after placements), while
+    /// grouping by project.
     var projectOf: [VerticalTabs.RowID: String] = [:]
-    /// Every row's project (pinned and grouped rows too), while grouping by project.
-    var rowProject: [VerticalTabs.RowID: String] = [:]
+    /// Every row's detected project (pinned, grouped and placed rows too),
+    /// while grouping by project.
+    var detectedProjectOfRow: [VerticalTabs.RowID: String] = [:]
+    /// Each standalone tab's `tab:` key in Open's order.
+    var standaloneKeyOfTab: [ObjectIdentifier: String] = [:]
+    /// A placed tab's way back to its detected projects: the menu item's title.
+    @Published var returnTitles: [ObjectIdentifier: String] = [:]
+    /// Each row's place in its tab's run of split rows (index, count).
+    var splitRunIndex: [VerticalTabs.RowID: (index: Int, count: Int)] = [:]
     var projectInfo: [String: VerticalTabProjectInfo] = [:]
     /// Each group's tabs, in order (a split tab once).
     var groupTabIDs: [UUID: [ObjectIdentifier]] = [:]
@@ -152,8 +180,10 @@ final class VerticalTabsStore: ObservableObject {
             case section(pinned: Bool)
             /// A line before or after a project's header and rows.
             case projectEdge(String, after: Bool)
-            /// A project header lights: the tab goes to the top of its project.
+            /// A project header lights: the tab goes to the top of that project.
             case project(String)
+            /// Below Open's last item.
+            case tail
         }
 
         var mark: Mark
@@ -181,7 +211,7 @@ final class VerticalTabsStore: ObservableObject {
     /// The first section header (Pinned, else the first project) carries
     /// the sidebar's `+` and `⋯`. A plain list keeps a bar of its own, and
     /// so does Open led by a group card, whose own `+` and `⋯` would sit
-    /// beside them.
+    /// beside them, or by a standalone tab, which has no header.
     var controlsInFirstHeader: Bool {
         if !pinned.isEmpty { return true }
         guard groupsByProject, case .project? = openItems.first else { return false }
@@ -209,16 +239,21 @@ final class VerticalTabsStore: ObservableObject {
         // The lists rows are drawn in: a split tab's run never spans two.
         let lists = groupsByProject ? [pinned] + openItems.map(\.rows) : [pinned, open]
         var bounds: [VerticalTabs.RowID: (first: VerticalTabs.RowID, last: VerticalTabs.RowID)] = [:]
+        var runIndex: [VerticalTabs.RowID: (index: Int, count: Int)] = [:]
         for list in lists {
             var start = 0
             while start < list.count {
                 var end = start
                 while end + 1 < list.count, list[end + 1].tabID == list[start].tabID { end += 1 }
-                for index in start...end { bounds[list[index].id] = (list[start].id, list[end].id) }
+                for index in start...end {
+                    bounds[list[index].id] = (list[start].id, list[end].id)
+                    runIndex[list[index].id] = (index - start, end - start + 1)
+                }
                 start = end + 1
             }
         }
         splitRunBounds = bounds
+        splitRunIndex = runIndex
     }
 
     /// Moves the selection highlight now, before the window switch catches up:
@@ -240,15 +275,7 @@ final class VerticalTabsStore: ObservableObject {
         let (p, o) = (mark(pinned), mark(open))
         if p != pinned { pinned = p }
         if o != open { open = o }
-        let marked = openItems.map { item -> VerticalTabOpenItem in
-            switch item {
-            case .project(var info):
-                info.rows = mark(info.rows)
-                return .project(info)
-            case let .group(id, rows):
-                return .group(id, rows: mark(rows))
-            }
-        }
+        let marked = openItems.map { $0.with(rows: mark) }
         if marked != openItems { openItems = marked }
     }
 }
@@ -299,8 +326,13 @@ final class VerticalTabsGroupHost {
     private var repeatClickMonitor: Any?
     /// Group by Project's sections as of the last refresh; empty while off.
     private(set) var projection = VerticalTabs.ProjectProjection()
-    /// Each Open row's project as of the last refresh.
+    /// Each loose Open row's project section as of the last refresh
+    /// (after placements; standalone tabs have none).
     private var projectOfRow: [VerticalTabs.RowID: String] = [:]
+    /// Every row's detected project, placements aside.
+    private var detectedProjectOfRow: [VerticalTabs.RowID: String] = [:]
+    /// Labels of the detected projects, for Return to….
+    private var detectedLabels: [String: String] = [:]
     /// Each Open tab's focused split's project: what selecting it expands.
     private var focusedProjectOfTab: [ObjectIdentifier: String] = [:]
     /// Every project an Open tab has a row in.
@@ -454,6 +486,7 @@ final class VerticalTabsGroupHost {
                 lastActive: tracker.shownActive,
                 idleSince: [tracker.idleSince, agentLastActive].compactMap { $0 }.max(),
                 claimedPinKey: tracker.claimedPinKey,
+                claimedPlacementKey: tracker.claimedPlacementKey,
                 agent: agent,
                 agentEdge: agentEdge,
                 groupID: tracker.claimedGroupID
@@ -480,6 +513,7 @@ final class VerticalTabsGroupHost {
         paneRefs = refs
 
         updatePinKeys()
+        updatePlacementKeys()
 
         let pins = manager.settings.pins.keys
         let pinnedOrder = VerticalTabs.sections(tabs: tabs, pins: pins).pinned.map(\.id)
@@ -502,36 +536,41 @@ final class VerticalTabsGroupHost {
                 tabs.flatMap(\.shownPanes).map { ($0.id, icons.identity(forPath: $0.path)) },
                 uniquingKeysWith: { a, _ in a })
             : [:]
-        // Open's loose tabs file under projects; grouped ones are in their card.
-        let looseOpen = sections.open.filter { arrangement.groupOf[$0.id] == nil }
-        var placed: [VerticalTabs.RowID: String] = [:]
-        var focusedProjects: [ObjectIdentifier: String] = [:]
-        var tabProjects: [ObjectIdentifier: Set<String>] = [:]
-        if byProject {
-            for tab in looseOpen {
-                for pane in tab.shownPanes { placed[pane.id] = identities[pane.id]?.id ?? "" }
-                focusedProjects[tab.id] = placed[tab.focusedRowID]
-                tabProjects[tab.id] = Set(tab.shownPanes.compactMap { placed[$0.id] })
-            }
-        }
-        projectOfRow = placed
-        focusedProjectOfTab = focusedProjects
-        projectsOfTab = tabProjects
-        expandForNewSelection(selectedID)
+        detectedProjectOfRow = identities.mapValues(\.id)
+        detectedLabels = Dictionary(identities.values.map { ($0.id, $0.label) }, uniquingKeysWith: { a, _ in a })
         let groupRecords = Dictionary(settings.groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let collapsedGroupTabs = Set(arrangement.groupOf.filter { groupRecords[$0.value]?.isCollapsed ?? false }.keys)
+        let openGroups = arrangement.groupOf.filter { !arrangement.isPinned($0.key) }
+        let placementKeys = Dictionary(
+            tabs.compactMap { tab in tab.claimedPlacementKey.map { (tab.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        // One resolver places every loose Open row (Group by Project's
+        // sections, collapsing, selection, Cmd+N, drops): this projection.
+        func project(collapsed: Set<String>) -> VerticalTabs.ProjectProjection {
+            VerticalTabs.openProjection(
+                open: sections.open, rowIdentities: identities, groupOf: openGroups,
+                placements: settings.openPlacements, placementKeys: placementKeys,
+                savedIdentity: { VerticalTabs.savedProjectIdentity($0, icon: icons.icon(forPath: $0)) },
+                order: settings.projectOrder, collapsed: collapsed)
+        }
+        let firstCollapsed = settings.collapsedProjects
+        projection = byProject ? project(collapsed: firstCollapsed) : .init()
+        projectOfRow = projection.projectOfRow
+        focusedProjectOfTab = [:]
+        projectsOfTab = [:]
+        for tab in sections.open where projection.standaloneKeys[tab.id] == nil {
+            let rows = tab.shownPanes.compactMap { projectOfRow[$0.id] }
+            guard !rows.isEmpty else { continue }
+            focusedProjectOfTab[tab.id] = projectOfRow[tab.focusedRowID]
+            projectsOfTab[tab.id] = Set(rows)
+        }
+        expandForNewSelection(selectedID)
         if byProject {
             // Never hide this window's own selection: another window may
             // have collapsed its project.
             var collapsed = settings.collapsedProjects
             if let selectedID, let project = focusedProjectOfTab[selectedID] { collapsed.remove(project) }
-            let openGroups = arrangement.groupOf.filter { !arrangement.isPinned($0.key) }
-            projection = VerticalTabs.openProjection(
-                open: sections.open, rowIdentities: identities, groupOf: openGroups,
-                order: settings.projectOrder, collapsed: collapsed)
+            if collapsed != firstCollapsed { projection = project(collapsed: collapsed) }
             sections.open = projection.visualOpen
-        } else {
-            projection = .init()
         }
         sections.hidden = collapsedGroupTabs.union(projection.hidden)
         let now = Date()
@@ -539,8 +578,6 @@ final class VerticalTabsGroupHost {
         func rows(_ list: [VerticalTabs.Tab], pinned: Bool) -> [VerticalTabRow] {
             list.flatMap { tab in
                 let group = arrangement.groupOf[tab.id]
-                // Under a project header: no group card, no project icon of its own.
-                let inProject = byProject && !pinned && group == nil
                 return tab.shownPanes.map { pane in
                     if let since = pane.agent?.turnSince {
                         let tick = VerticalTabs.Agent.nextElapsedTick(since: since, now: now)
@@ -556,7 +593,7 @@ final class VerticalTabsGroupHost {
                         platform: pane.platform,
                         folder: pane.folder,
                         path: VerticalTabs.abbreviatedPath(pane.path),
-                        projectIcon: inProject ? nil : icons.icon(forPath: pane.path),
+                        projectIcon: icons.icon(forPath: pane.path),
                         bell: pane.bell,
                         age: VerticalTabs.Agent.ageText(
                             summary: pane.agent, fallback: pane.lastActive, now: now),
@@ -574,8 +611,7 @@ final class VerticalTabsGroupHost {
                         edge: pane.agentEdge,
                         badge: pane.agent?.badge ?? .init(),
                         details: pane.agent?.details ?? [],
-                        groupID: inProject ? nil : group,
-                        projectLabel: inProject ? identities[pane.id]?.label : nil
+                        groupID: group
                     )
                 }
             }
@@ -591,14 +627,18 @@ final class VerticalTabsGroupHost {
             for item in projection.items {
                 switch item {
                 case .project(let section):
+                    let rows = Self.projectRows(section.panes.compactMap { built[$0.id] }, in: section)
                     openItems.append(.project(VerticalTabProjectInfo(
                         id: section.id, label: section.label, icon: section.icon,
                         path: VerticalTabs.abbreviatedPath(section.id.isEmpty ? nil : section.id),
-                        isCollapsed: section.isCollapsed, rows: section.panes.compactMap { built[$0.id] },
+                        isCollapsed: section.isCollapsed, rows: rows,
                         tabCount: section.tabIDs.count)))
                 case let .group(group, tabIDs):
                     let rows = tabIDs.compactMap { byID[$0] }.flatMap(\.shownPanes).compactMap { built[$0.id] }
                     openItems.append(.group(group, rows: rows))
+                case let .tab(id, key):
+                    // Top level, like a grouped row: its own (large) project icon.
+                    openItems.append(.tab(key, rows: byID[id]?.shownPanes.compactMap { built[$0.id] } ?? []))
                 }
             }
             openRows = openItems.flatMap(\.rows)
@@ -610,7 +650,10 @@ final class VerticalTabsGroupHost {
         if store.groupsByProject != byProject { store.groupsByProject = byProject }
         if store.openItems != openItems { store.openItems = openItems }
         store.projectOf = projectOfRow
-        store.rowProject = identities.mapValues(\.id)
+        store.detectedProjectOfRow = detectedProjectOfRow
+        store.standaloneKeyOfTab = projection.standaloneKeys
+        let returns = byProject ? returnTitles() : [:]
+        if store.returnTitles != returns { store.returnTitles = returns }
         if let renaming = store.renamingID, paneRefs[renaming] == nil { store.renamingID = nil }
         var infos: [UUID: VerticalTabGroupInfo] = [:]
         for id in arrangement.groupIDs {
@@ -783,6 +826,45 @@ final class VerticalTabsGroupHost {
         manager.settings.markSeen(matches.map(\.key))
     }
 
+    /// Keeps Open placements on their tab, as `updatePinKeys` does pins: a
+    /// placement whose split left the tab (closed, or moved to a new tab)
+    /// moves to a split the tab still has, with its Open slot. Placements of
+    /// tabs not here (another window's) are left to expire.
+    private func updatePlacementKeys() {
+        let settings = manager.settings
+        for (old, new) in VerticalTabs.placementRekeys(tabs: tabs, placements: settings.openPlacements) {
+            settings.rekeyPlacement(old: old, new: new)
+        }
+        let claims = VerticalTabs.placementClaims(tabs: tabs, placements: settings.openPlacements)
+        for index in tabs.indices {
+            let key = claims[tabs[index].id]
+            tabs[index].claimedPlacementKey = key
+            if let window = windowsByID[tabs[index].id] { manager.tracker(for: window).claimedPlacementKey = key }
+        }
+        if !claims.isEmpty { settings.markPlacementsSeen(Array(claims.values)) }
+    }
+
+    /// The key a placement for `id` is stored under: the one it holds, else
+    /// its pin key.
+    private func placementKey(of id: ObjectIdentifier) -> String? {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return nil }
+        return tab.claimedPlacementKey ?? tab.pinKey
+    }
+
+    /// Return to…'s title for each placed tab (adopted or standalone): its
+    /// detected project, or all of them for a split tab across several.
+    private func returnTitles() -> [ObjectIdentifier: String] {
+        var titles: [ObjectIdentifier: String] = [:]
+        for tab in sections.open {
+            guard let key = tab.claimedPlacementKey, let placement = manager.settings.openPlacements[key],
+                  arrangement.groupOf[tab.id] == nil else { continue }
+            titles[tab.id] = VerticalTabs.returnTitle(
+                placement: placement, detected: tab.shownPanes.map { detectedProjectOfRow[$0.id] ?? "" },
+                labels: detectedLabels)
+        }
+        return titles
+    }
+
     // MARK: Groups
 
     /// Resolves each tab's group, restores the group invariants and brings
@@ -885,17 +967,78 @@ final class VerticalTabsGroupHost {
         if again { refresh() }
     }
 
-    /// Makes `arrangement` real: pins, group records, claims and tab order.
+    /// Open's placements and order after a change, applied with it.
+    struct OpenEdit: Equatable {
+        var placements: [String: VerticalTabs.OpenPlacement]
+        var order: [String]
+    }
+
+    /// Makes `arrangement` real: pins, group records, claims and tab order,
+    /// and `open`'s placements and Open order, in one step. A tab pinned or
+    /// grouped leaves its placement (even with Group by Project off, so it
+    /// can't jump later).
     private func commit(
         _ arrangement: VerticalTabs.Arrangement?, renaming: Set<UUID> = [],
-        prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil
+        prepare: ((inout [VerticalTabs.Group]) -> Void)? = nil, open: OpenEdit? = nil
     ) {
-        guard let arrangement else { return }
-        if groupsByProject { keepOpenOrder() }
-        applyPins(arrangement)
-        saveGroups(arrangement, renaming: renaming, prepare: prepare)
-        reorderTabGroup(to: arrangement.native)
+        guard arrangement != nil || open != nil else { return }
+        let settings = manager.settings
+        let oldOrder = settings.projectOrder
+        if let open {
+            if open.placements != settings.openPlacements { settings.openPlacements = open.placements }
+            // Groups this change makes count as live: their records are saved below.
+            let groups = Set(settings.groups.map(\.id)).union(arrangement.map { Set($0.groupOf.values) } ?? [])
+            let order = VerticalTabs.pruningOpenKeys(open.order, groups: groups, placements: settings.openPlacements)
+            if order != settings.projectOrder { settings.projectOrder = order }
+        } else if groupsByProject {
+            keepOpenOrder()
+        }
+        if let arrangement {
+            applyPins(arrangement)
+            saveGroups(arrangement, renaming: renaming, prepare: prepare)
+            // After the save: its pruning of Open's order must see new groups.
+            clearPlacements(in: arrangement)
+            reorderTabGroup(to: arrangement.native)
+        }
         refresh(enforceOrder: false)
+        // Every window shares Open's order.
+        if settings.projectOrder != oldOrder { manager.refreshAll() }
+    }
+
+    /// Drops the placements of tabs `arrangement` pins or groups.
+    private func clearPlacements(in arrangement: VerticalTabs.Arrangement) {
+        let settings = manager.settings
+        var placements = settings.openPlacements
+        for tab in tabs where arrangement.isPinned(tab.id) || arrangement.groupOf[tab.id] != nil {
+            if let key = tab.claimedPlacementKey { placements[key] = nil }
+        }
+        if placements != settings.openPlacements { settings.openPlacements = placements }
+    }
+
+    /// Open's placements changed by `change`, with `placing` put at its
+    /// destination, from this window's Open as it shows now. Tabs that stop
+    /// being standalone leave Open's order. Nil when `placing`'s anchor is gone.
+    private func openEdit(
+        placing: (key: String, at: VerticalTabs.OpenDestination)? = nil,
+        _ change: (inout [String: VerticalTabs.OpenPlacement]) -> Void = { _ in }
+    ) -> OpenEdit? {
+        let settings = manager.settings
+        var placements = settings.openPlacements
+        change(&placements)
+        var order = settings.projectOrder
+        var visible = projection.keys
+        if let placing {
+            guard let placed = VerticalTabs.placingOpenItem(
+                placing.key, at: placing.at, order: order, visible: visible) else { return nil }
+            order = placed
+            visible = VerticalTabs.placingOpenItem(placing.key, at: placing.at, order: visible, visible: visible)
+                ?? visible
+        }
+        func keeps(_ key: String) -> Bool {
+            VerticalTabs.tabKey(fromOpenSectionKey: key).map { placements[$0] == .standalone } ?? true
+        }
+        order = VerticalTabs.explicitOpenOrder(order.filter(keeps), visible: visible.filter(keeps))
+        return OpenEdit(placements: placements, order: order)
     }
 
     /// Lists Open's items in their current order before tabs move, so a
@@ -934,14 +1077,30 @@ final class VerticalTabsGroupHost {
         case openItem(String, onto: String?, after: Bool)
         /// Group by Project: a pinned group unpinned, then placed like `openItem`.
         case unpinGroup(UUID, onto: String?, after: Bool)
+        /// Group by Project: the whole tab into `project`'s folder, before or
+        /// after its tab `onto` (nil: the project's top), whatever projects
+        /// its splits are in. Pinned or grouped, it leaves for there.
+        case tabToProject(ObjectIdentifier, project: String, onto: ObjectIdentifier?, after: Bool)
+        /// Group by Project: the tab as a standalone row of Open's own.
+        case tabToOpen(ObjectIdentifier, at: VerticalTabs.OpenDestination)
     }
 
     func perform(_ drop: Drop) {
-        // A tab that opened, closed or moved during the drag: catch up first.
-        if let tabGroup, tabGroup.windows.map(ObjectIdentifier.init) != tabs.map(\.id) { refresh() }
+        // Catch up first: a tab may have opened, closed, moved or changed
+        // project while the drag's token loaded. Every move below rechecks
+        // its target against this refresh.
+        refresh()
         let old = arrangement
         let new: VerticalTabs.Arrangement?
+        var open: OpenEdit?
         switch drop {
+        case let .tab(id, target, .makeGroup):
+            let group = UUID()
+            new = old.movingTab(id, to: target, zone: .makeGroup, newGroup: group)
+            // From a standalone row, the group takes the row's slot.
+            if new != nil, let key = projection.standaloneKeys[target] {
+                open = openEdit(placing: (VerticalTabs.openSectionKey(group: group), .replacing(key)))
+            }
         case let .tab(id, target, zone): new = old.movingTab(id, to: target, zone: zone)
         case let .group(group, target, after): new = old.movingGroup(group, to: target, after: after)
         case let .tabToSection(id, pinned): new = old.movingTab(id, intoSection: pinned)
@@ -950,16 +1109,105 @@ final class VerticalTabsGroupHost {
             moveOpenItem(key, to: target, after: after)
             return
         case let .unpinGroup(group, target, after):
-            commit(old.settingGroup(group, pinned: false))
-            moveOpenItem(VerticalTabs.openSectionKey(group: group), to: target, after: after)
-            return
+            guard groupsByProject else { return }
+            new = old.settingGroup(group, pinned: false)
+            let destination: VerticalTabs.OpenDestination = target.map { after ? .after($0) : .before($0) }
+                ?? (after ? .tail : .top)
+            guard new != nil, let edit = openEdit(placing: (VerticalTabs.openSectionKey(group: group), destination))
+            else { return }
+            open = edit
+        case let .tabToProject(id, project, target, after):
+            guard let (moved, edit) = adopting(id, into: project, onto: target, after: after) else { return }
+            new = moved
+            open = edit
+        case let .tabToOpen(id, destination):
+            guard let (moved, edit) = floating(id, to: destination) else { return }
+            new = moved
+            open = edit
         }
-        commit(new, renaming: changedGroups(old, new))
+        commit(new, renaming: changedGroups(old, new), open: open)
+    }
+
+    /// Tab `id` adopted whole into `project`, before or after its tab
+    /// `target` (nil: at the project's top). Rechecked against this
+    /// refresh: a target that closed or changed project meanwhile cancels.
+    private func adopting(
+        _ id: ObjectIdentifier, into project: String, onto target: ObjectIdentifier?, after: Bool
+    ) -> (VerticalTabs.Arrangement?, OpenEdit)? {
+        guard groupsByProject, arrangement.contains(id), let key = placementKey(of: id),
+              let tab = tabs.first(where: { $0.id == id }),
+              let section = projection.sections.first(where: { $0.id == project }) else { return nil }
+        let anchor: ObjectIdentifier?
+        var after = after
+        if let target {
+            guard target != id, projectsOfTab[target]?.contains(project) ?? false,
+                  arrangement.groupOf[target] == nil, !arrangement.isPinned(target) else { return nil }
+            anchor = target
+        } else {
+            anchor = section.tabIDs.first { $0 != id }
+            after = false
+        }
+        var new: VerticalTabs.Arrangement?
+        if let anchor {
+            new = arrangement.movingTab(id, to: anchor, zone: after ? .after : .before)
+        } else if arrangement.isPinned(id) || arrangement.groupOf[id] != nil {
+            new = arrangement.movingTab(id, intoSection: false)
+        }
+        // Where its splits all are anyway, it needs no override.
+        let native = tab.shownPanes.allSatisfy { (detectedProjectOfRow[$0.id] ?? "") == project }
+        guard let edit = openEdit({ $0[key] = native ? nil : .project(project) }) else { return nil }
+        guard new != nil || edit.placements != manager.settings.openPlacements else { return nil }
+        return (new, edit)
+    }
+
+    /// Tab `id` as a standalone row at `destination`, out of Pinned or its group.
+    private func floating(
+        _ id: ObjectIdentifier, to destination: VerticalTabs.OpenDestination
+    ) -> (VerticalTabs.Arrangement?, OpenEdit)? {
+        guard groupsByProject, arrangement.contains(id), let key = placementKey(of: id) else { return nil }
+        let new = arrangement.isPinned(id) || arrangement.groupOf[id] != nil
+            ? arrangement.movingTab(id, intoSection: false) : nil
+        guard let edit = openEdit(placing: (VerticalTabs.openSectionKey(tab: key), destination), {
+            $0[key] = .standalone
+        }) else { return nil }
+        let settings = manager.settings
+        guard new != nil || edit.placements != settings.openPlacements || edit.order != settings.projectOrder
+        else { return nil }
+        return (new, edit)
+    }
+
+    // MARK: Placement actions
+
+    /// Move Out of Project: the tab as a standalone row just above `project`.
+    func moveOutOfProject(_ id: ObjectIdentifier, project: String) {
+        refresh()
+        perform(.tabToOpen(id, at: projection.keys.contains(project) ? .before(project) : .top))
+    }
+
+    /// Return to…: drops the tab's placement, back to its detected projects.
+    func returnToDetectedProjects(_ id: ObjectIdentifier) {
+        refresh()
+        guard let key = tabs.first(where: { $0.id == id })?.claimedPlacementKey,
+              let edit = openEdit({ $0[key] = nil }) else { return }
+        commit(nil, open: edit)
     }
 
     // MARK: Projects
 
     func projectOf(_ id: VerticalTabs.RowID) -> String? { projectOfRow[id] }
+
+    /// Rows under a project header: the project's name, so line 2 doesn't
+    /// repeat it (an adopted row's own folder still shows), and no project
+    /// icon but an adopted row's own.
+    static func projectRows(_ rows: [VerticalTabRow], in section: VerticalTabs.ProjectSection) -> [VerticalTabRow] {
+        rows.map { row in
+            var row = row
+            row.projectLabel = section.label
+            row.groupID = nil
+            if !section.guests.contains(row.id) { row.projectIcon = nil }
+            return row
+        }
+    }
 
     /// Moves a project or Open group in Open's shared order (every window's).
     private func moveOpenItem(_ dragged: String, to target: String?, after: Bool) {
@@ -1006,12 +1254,18 @@ final class VerticalTabsGroupHost {
 
     /// `move_tab` under Group by Project: steps a tab within its group's
     /// card, its own project, or Pinned, stopping at their ends (never
-    /// falling through to AppKit's move across them). Returns false to
-    /// leave the move to AppKit (off).
+    /// falling through to AppKit's move across them); a standalone tab
+    /// steps past Open's items. Returns false to leave the move to AppKit (off).
     func moveTab(_ id: ObjectIdentifier, by amount: Int) -> Bool {
         guard groupsByProject else { return false }
         refresh()
         guard arrangement.contains(id) else { return true }
+        if let key = projection.standaloneKeys[id] {
+            if let (target, after) = VerticalTabs.openMoveTarget(key, by: amount, in: projection.keys) {
+                moveOpenItem(key, to: target, after: after)
+            }
+            return true
+        }
         if arrangement.groupOf[id] != nil || !arrangement.isPinned(id) {
             // A grouped tab within its card; a loose one within its focused
             // split's project (a split tab's rows count once).
@@ -1035,11 +1289,12 @@ final class VerticalTabsGroupHost {
         return true
     }
 
-    /// Where a project's `+` opens: the directory its tabs share (see
-    /// `VerticalTabs.groupWorkingDirectory`), else the project folder.
+    /// Where a project's `+` opens: the directory its own tabs share (see
+    /// `VerticalTabs.groupWorkingDirectory`; tabs adopted from elsewhere
+    /// don't count), else the project folder.
     func newTabDirectory(inProject project: String) -> String? {
         guard !project.isEmpty else { return nil }
-        let members = projection.sections.first { $0.id == project }?.panes ?? []
+        let members = projection.sections.first { $0.id == project }?.nativePanes ?? []
         let selected = tabGroup?.selectedWindow.map(ObjectIdentifier.init)
         return VerticalTabs.groupWorkingDirectory(
             pwds: members.map(\.path),
@@ -1100,13 +1355,17 @@ final class VerticalTabsGroupHost {
     }
 
     /// `New Group` on a tab: a group of just this tab, to park others in.
+    /// A standalone tab's group takes its slot in Open.
     func newGroup(with id: ObjectIdentifier) {
         refresh()
         guard arrangement.contains(id), arrangement.groupOf[id] == nil else { return }
         let group = UUID()
         var new = arrangement
         new.groupOf[id] = group
-        commit(new, renaming: [group])
+        let open = projection.standaloneKeys[id].flatMap {
+            openEdit(placing: (VerticalTabs.openSectionKey(group: group), .replacing($0)))
+        }
+        commit(new, renaming: [group], open: open)
     }
 
     func addToGroup(_ id: ObjectIdentifier, group: UUID) {
@@ -1688,6 +1947,9 @@ final class VerticalTabsGroupHost {
         }
         if let selected, wasKey, !selected.isKeyWindow { selected.makeKeyAndOrderFront(nil) }
         NSAnimationContext.endGrouping()
+        // The new order must be what a relaunch restores, even if nothing
+        // else about these windows changes before quitting.
+        for window in tabGroup.windows { window.invalidateRestorableState() }
 
         (selected?.windowController as? TerminalController)?.relabelTabs()
     }

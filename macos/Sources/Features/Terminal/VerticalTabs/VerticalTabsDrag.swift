@@ -134,6 +134,8 @@ final class VerticalTabsDragState: ObservableObject {
 struct VerticalTabsDropTarget: ViewModifier {
     let target: VerticalTabsDrop.Target
     let store: VerticalTabsStore
+    /// A project header's outer gap above it: see `VerticalTabsDrop.edgeGap`.
+    var edgeGap: CGFloat = 0
     @State private var height: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -143,7 +145,8 @@ struct VerticalTabsDropTarget: ViewModifier {
                     .onAppear { height = proxy.size.height }
                     .onChange(of: proxy.size.height) { height = $0 }
             })
-            .onDrop(of: [VerticalTabsDrop.type], delegate: VerticalTabsDrop(target: target, height: height, store: store))
+            .onDrop(of: [VerticalTabsDrop.type], delegate: VerticalTabsDrop(
+                target: target, height: height, edgeGap: edgeGap, store: store))
     }
 }
 
@@ -189,14 +192,20 @@ struct VerticalTabsDrop: DropDelegate {
         /// A group card or pill with the half gaps around it: one target,
         /// zoned by `card` (see `VerticalTabs.cardZone`).
         case card(UUID)
-        /// A section header (Pinned, Tabs) or the Pin chip.
+        /// A section header (Pinned, Tabs), the Pin chip, or the sidebar's
+        /// bar over Open.
         case section(pinned: Bool)
-        /// A Group by Project header.
+        /// A Group by Project header, with the gap above it.
         case project(String)
+        /// Group by Project: the space below Open's last item.
+        case tail
     }
 
     let target: Target
     var height: CGFloat = 0
+    /// For `.project`: the header's own gap above its divider, which drops
+    /// before the project rather than into it.
+    var edgeGap: CGFloat = 0
     /// For `.card`: its measured layout, and its rows in order.
     var card = VerticalTabs.CardLayout()
     var cardRows: [VerticalTabRow] = []
@@ -226,14 +235,21 @@ struct VerticalTabsDrop: DropDelegate {
     // MARK: Lookups
 
     private var byProject: Bool { store.groupsByProject }
-    private func isPinnedTab(_ id: ObjectIdentifier) -> Bool { store.pinnedTabIDs.contains(id) }
     private func isPinnedGroup(_ id: UUID) -> Bool { store.pinnedGroupIDs.contains(id) }
-    /// An Open tab in a manual group.
-    private func isGroupedOpen(_ id: ObjectIdentifier) -> Bool { !isPinnedTab(id) && store.groupOfTab[id] != nil }
-    /// The project the dragged row is in (whatever section it's drawn in).
-    private var sourceProject: String? { drag.draggingRowID.flatMap { store.rowProject[$0] } }
     private func fraction(_ y: CGFloat) -> CGFloat { height > 0 ? y / height : 0.5 }
 
+    /// How far down its tab's run of split rows the pointer is, on loose
+    /// row `row`: a split tab's rows are one span (rows taken as equal).
+    private func spanFraction(_ row: VerticalTabs.RowID, y: CGFloat) -> Double {
+        let own = min(max(Double(fraction(y)), 0), 1)
+        guard let run = store.splitRunIndex[row], run.count > 1 else { return own }
+        return (Double(run.index) + own) / Double(run.count)
+    }
+
+    /// Before or after `key` in Open.
+    private func openDestination(_ key: String, after: Bool) -> VerticalTabs.OpenDestination {
+        after ? .after(key) : .before(key)
+    }
     /// A line before or after `row`, moved to the ends of its tab's run of
     /// split rows: never between two splits of one tab.
     private func line(_ row: VerticalTabs.RowID, after: Bool) -> VerticalTabsStore.DropIndicator.Mark {
@@ -265,15 +281,22 @@ struct VerticalTabsDrop: DropDelegate {
         case let .row(row, tab):
             // A tab's own rows (any of its splits) take nothing.
             guard tab != id else { return nil }
-            let zone: VerticalTabs.DropZone
             if byProject, let project = store.projectOf[row] {
-                // Within its own project a tab reorders or groups; from
-                // another one it can only make a group (loose tabs stay in
-                // their project's folder).
-                zone = sourceProject == project ? VerticalTabs.dropZone(y: y, height: height, grouped: false) : .makeGroup
-            } else {
-                zone = VerticalTabs.dropZone(y: y, height: height, grouped: false)
+                // Any project's row: its edges place the whole tab there
+                // (adopting it from another project), its middle groups.
+                let zone = VerticalTabs.dropZone(y: spanFraction(row, y: y), height: 1, grouped: false)
+                if zone == .makeGroup { return Resolved(.tab(id, onto: tab, zone: .makeGroup), .makeGroup(row)) }
+                return Resolved(.tabToProject(id, project: project, onto: tab, after: zone == .after),
+                                line(row, after: zone == .after))
             }
+            if byProject, let key = store.standaloneKeyOfTab[tab] {
+                // A standalone row: standalone beside it, or a group in its slot.
+                let zone = VerticalTabs.dropZone(y: spanFraction(row, y: y), height: 1, grouped: false)
+                if zone == .makeGroup { return Resolved(.tab(id, onto: tab, zone: .makeGroup), .makeGroup(row)) }
+                return Resolved(.tabToOpen(id, at: openDestination(key, after: zone == .after)),
+                                line(row, after: zone == .after))
+            }
+            let zone = VerticalTabs.dropZone(y: y, height: height, grouped: false)
             let mark: VerticalTabsStore.DropIndicator.Mark = zone == .makeGroup
                 ? .makeGroup(row) : line(row, after: zone == .after)
             return Resolved(.tab(id, onto: tab, zone: zone), mark)
@@ -282,17 +305,30 @@ struct VerticalTabsDrop: DropDelegate {
             return cardTabDrop(id, group: group, y: y)
 
         case .section(let pinned):
-            // Under Group by Project, Open's top is its projects': only a
-            // pinned tab (unpinning) or a grouped one (leaving its group)
-            // moves there, back to its project.
-            if byProject, !pinned, !isPinnedTab(id), !isGroupedOpen(id) { return nil }
+            // Under Group by Project, Open's top floats the tab as a row of its own.
+            if byProject, !pinned { return Resolved(.tabToOpen(id, at: .top), .section(pinned: false)) }
             return Resolved(.tabToSection(id, pinned: pinned), .section(pinned: pinned))
 
         case .project(let project):
-            // To the top of the project the row will show under: its own.
-            guard sourceProject == project, let first = store.projectInfo[project]?.rows.first?.tabID,
-                  first != id else { return nil }
-            return Resolved(.tab(id, onto: first, zone: .before), .project(project))
+            switch VerticalTabs.projectHeaderZone(
+                y: y, height: height, gap: edgeGap, collapsed: store.projectInfo[project]?.isCollapsed ?? true) {
+            case .before:
+                return Resolved(.tabToOpen(id, at: .before(project)), .projectEdge(project, after: false))
+            case .after:
+                return Resolved(.tabToOpen(id, at: .after(project)), .projectEdge(project, after: true))
+            case .header:
+                // To the top of this project, whatever projects its splits are in.
+                let rows = store.open.filter { $0.tabID == id }
+                let there = !rows.isEmpty && rows.allSatisfy { store.projectOf[$0.id] == project }
+                if there, store.projectInfo[project]?.rows.first?.tabID == id {
+                    return Resolved(nil, .project(project))
+                }
+                return Resolved(.tabToProject(id, project: project, onto: nil, after: false), .project(project))
+            }
+
+        case .tail:
+            guard byProject else { return nil }
+            return Resolved(.tabToOpen(id, at: .tail), .tail)
         }
     }
 
@@ -303,10 +339,10 @@ struct VerticalTabsDrop: DropDelegate {
         case .outside(let after):
             let mark = VerticalTabsStore.DropIndicator.Mark.groupEdge(group, after: after)
             if byProject, !isPinnedGroup(group) {
-                // Loose tabs live in their project's folder: only a grouped
-                // tab drops here, leaving its group for its project.
-                guard isGroupedOpen(id) else { return nil }
-                return Resolved(.tabToSection(id, pinned: false), mark)
+                // Any tab lands right there, as a standalone row (in the
+                // group's place, when it was the group's only tab).
+                let key = VerticalTabs.openSectionKey(group: group)
+                return Resolved(.tabToOpen(id, at: openDestination(key, after: after)), mark)
             }
             guard let anchor = after ? others.last : others.first else { return nil }
             return Resolved(.tab(id, onto: anchor, zone: after ? .afterGroup : .beforeGroup), mark)
@@ -352,6 +388,10 @@ struct VerticalTabsDrop: DropDelegate {
     private func groupDrop(_ dragged: UUID, y: CGFloat) -> Resolved? {
         switch target {
         case let .row(row, tab):
+            if byProject, let key = store.standaloneKeyOfTab[tab] {
+                let after = spanFraction(row, y: y) >= 0.5
+                return Resolved(openGroupDrop(dragged, onto: key, after: after), line(row, after: after))
+            }
             if byProject, let project = store.projectOf[row] {
                 let after = projectSide(project, row: row, y: y)
                 return Resolved(openGroupDrop(dragged, onto: project, after: after), .projectEdge(project, after: after))
@@ -384,6 +424,10 @@ struct VerticalTabsDrop: DropDelegate {
             guard byProject else { return nil }
             let after = projectSide(project, row: nil, y: y)
             return Resolved(openGroupDrop(dragged, onto: project, after: after), .projectEdge(project, after: after))
+
+        case .tail:
+            guard byProject else { return nil }
+            return Resolved(openGroupDrop(dragged, onto: nil, after: true), .tail)
         }
     }
 
@@ -393,7 +437,11 @@ struct VerticalTabsDrop: DropDelegate {
     /// group. Pinned and the section headers don't take it.
     private func projectDrop(_ dragged: String, y: CGFloat) -> Resolved? {
         switch target {
-        case .row(let row, _):
+        case let .row(row, tab):
+            if let key = store.standaloneKeyOfTab[tab] {
+                let after = spanFraction(row, y: y) >= 0.5
+                return Resolved(.openItem(dragged, onto: key, after: after), line(row, after: after))
+            }
             guard let project = store.projectOf[row] else { return nil }
             guard project != dragged else { return Resolved(nil, .none) }
             let after = projectSide(project, row: row, y: y)
@@ -415,8 +463,12 @@ struct VerticalTabsDrop: DropDelegate {
             return Resolved(.openItem(dragged, onto: VerticalTabs.openSectionKey(group: group), after: after),
                             .groupEdge(group, after: after))
 
-        case .section:
-            return nil
+        case .section(let pinned):
+            guard !pinned else { return nil }
+            return Resolved(.openItem(dragged, onto: nil, after: false), .section(pinned: false))
+
+        case .tail:
+            return Resolved(.openItem(dragged, onto: nil, after: true), .tail)
         }
     }
 
@@ -556,6 +608,21 @@ struct VerticalTabsProjectEdgeDropOverlay: View {
                     .frame(height: 2)
                     .offset(y: after ? 1 : -1)
                     .frame(maxHeight: .infinity, alignment: after ? .bottom : .top)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The line above Open's tail drop area.
+struct VerticalTabsTailDropOverlay: View {
+    @ObservedObject var drag: VerticalTabsDragState
+
+    var body: some View {
+        ZStack {
+            if drag.drop?.mark == .tail {
+                Capsule().fill(Color.accentColor).frame(height: 2)
+                    .frame(maxHeight: .infinity, alignment: .top)
             }
         }
         .allowsHitTesting(false)
