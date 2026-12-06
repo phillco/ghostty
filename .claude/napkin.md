@@ -80,3 +80,5 @@
    Do instead: a SwiftUI `Button` popping `NSHostingMenu(rootView:)` (macOS 14.4+) from an anchor view; see `VerticalTabsGroupMenuButton`.
 5. **[2026-11-29] ocu x/y clicks can AX-press the wrong control (closed the window); ocu screenshots shrink to stray app windows.**
    Do instead: on nas, post real CGEvents and capture from Talon (`~/.local/share/ghostty-e2e/artifact-popover/harness/`: m.sh, cap.sh, winpos.sh). Ghostty's Edit › Copy has no ⌘C; test ⌘ keys with Talon `actions.key`. studio now has the isolated Zig, so `ghostty-rebuild -H phillco@studio` works when m5-studio is down.
+5. **[2026-12-06] Sidebar drag-and-drop can be GUI-tested on nas with held CGEvent drags.**
+   Do instead: `~/.local/share/ghostty-e2e/vt-drag-and-groups/harness/dragcap.sh` (down / dragto / up via Talon, captures mid-drag). SwiftUI `onDrag`/`onDrop` fire from posted events; layouts shift after each drop, so re-capture before picking the next coordinates.
