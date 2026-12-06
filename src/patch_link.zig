@@ -270,9 +270,16 @@ pub fn handle(store: *Store, alloc: Allocator, screen: *Screen, cmd: Command) vo
         .clear => |t| t,
     };
     switch (cmd) {
-        .set => |s| store.put(alloc, s.token, s.patch) catch |err| {
-            log.warn("patch-link: store failed err={}", .{err});
-            return;
+        .set => |s| {
+            // A full store evicts its oldest token: redraw that one too, so
+            // it reverts on screen just like a clear.
+            if (store.count() >= max_entries and store.get(s.token) == null) {
+                markTokenRowsDirty(screen, store.map.keys()[0]);
+            }
+            store.put(alloc, s.token, s.patch) catch |err| {
+                log.warn("patch-link: store failed err={}", .{err});
+                return;
+            };
         },
         .clear => |t| if (!store.remove(alloc, t)) return,
     }
@@ -343,7 +350,8 @@ pub fn collect(
             };
             if (run_id == null or run_id.? != id) {
                 run_id = id;
-                offset = 0;
+                // A link soft-wrapped onto this row continues its text.
+                offset = if (x == 0) wrappedOffset(pin, id) else 0;
                 const uri = page.hyperlink_set.get(page.memory, id).uri.slice(page.memory);
                 run_patch = if (actionToken(uri)) |t| store.get(t) else null;
             } else offset += 1;
@@ -362,6 +370,48 @@ pub fn collect(
         }
     }
     return result.toOwnedSlice(alloc);
+}
+
+/// How many cells of the link with `id` at the start of the row at `pin`
+/// precede it on soft-wrapped rows above. Capped at `max_text`, past which
+/// any patch text is all padding anyway.
+fn wrappedOffset(pin: terminal.Pin, id: hyperlink.Id) usize {
+    var total: usize = 0;
+    var cur = pin;
+    var cur_id = id;
+    while (total < max_text) {
+        if (!cur.rowAndCell().row.wrap_continuation) break;
+        const prev = cur.up(1) orelse break;
+        const cur_page = cur.node.page();
+        const link = cur_page.hyperlink_set.get(cur_page.memory, cur_id);
+        const prev_page = prev.node.page();
+        const cells = prev_page.getCells(prev.rowAndCell().row);
+
+        // Count the link's cells at the end of the previous row.
+        var n: usize = 0;
+        var prev_id: ?hyperlink.Id = null;
+        var i = cells.len;
+        while (i > 0) {
+            i -= 1;
+            const c = &cells[i];
+            if (!c.hyperlink) break;
+            const pid = prev_page.lookupHyperlink(c) orelse break;
+            if (prev_id) |want| {
+                if (pid != want) break;
+            } else {
+                const other = prev_page.hyperlink_set.get(prev_page.memory, pid);
+                if (!link.eql(cur_page.memory, other, prev_page.memory)) break;
+                prev_id = pid;
+            }
+            n += 1;
+        }
+        total += n;
+        // The link began within that row: done.
+        if (n == 0 or n < cells.len) break;
+        cur = prev;
+        cur_id = prev_id.?;
+    }
+    return @min(total, max_text);
 }
 
 /// A patched cell, self-contained so it survives releasing the mutex.
@@ -658,6 +708,40 @@ test "overlay: scrollback rows patch on scroll without moving the viewport" {
     h.t.scrollViewport(.top);
     try h.frame();
     try testing.expectEqual(@as(u21, 0x2611), h.cell(0, 0).cp);
+}
+
+test "overlay: text continues across a soft-wrapped link" {
+    var h: Harness = try .init(6, 3);
+    defer h.deinit();
+    // ABCD starts at column 4 and wraps after two cells.
+    try h.feed("1234\x1b]8;;ghostty-phil://tty-action?token=w\x1b\\ABCD\x1b]8;;\x1b\\");
+    try h.frame();
+    try testing.expectEqual(@as(u21, 'C'), h.cell(0, 1).cp);
+    h.osc("7337;patch-link;token=w;text=WXYZ");
+    try h.frame();
+    try testing.expectEqual(@as(u21, 'W'), h.cell(4, 0).cp);
+    try testing.expectEqual(@as(u21, 'X'), h.cell(5, 0).cp);
+    try testing.expectEqual(@as(u21, 'Y'), h.cell(0, 1).cp);
+    try testing.expectEqual(@as(u21, 'Z'), h.cell(1, 1).cp);
+}
+
+test "overlay: eviction reverts the evicted token on screen" {
+    var h: Harness = try .init(20, 3);
+    defer h.deinit();
+    try h.feed("\x1b]8;;ghostty-phil://tty-action?token=first\x1b\\A\x1b]8;;\x1b\\");
+    h.osc("7337;patch-link;token=first;text=Z");
+    try h.frame();
+    try testing.expectEqual(@as(u21, 'Z'), h.cell(0, 0).cp);
+    var buf: [16]u8 = undefined;
+    for (0..max_entries - 1) |i| {
+        try h.store.put(testing.allocator, try std.fmt.bufPrint(&buf, "t{d}", .{i}), .{});
+    }
+    try testing.expectEqual(@as(usize, max_entries), h.store.count());
+    try testing.expect(h.store.get("first") != null);
+    h.osc("7337;patch-link;token=newest;bold=1");
+    try testing.expect(h.store.get("first") == null);
+    try h.frame();
+    try testing.expectEqual(@as(u21, 'A'), h.cell(0, 0).cp);
 }
 
 test "overlay: empty store is a no-op" {
