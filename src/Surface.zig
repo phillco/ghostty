@@ -2791,7 +2791,7 @@ fn promptSelMouseRelease(self: *Surface) void {
 
     if (t.cursorIsAtPrompt()) {
         if (ps.composerSel(screen, sel)) |cs| {
-            ps.owner = .composer;
+            ps.owner = .{ .composer = cs };
             self.promptSelReply(.{ .mouse = .{
                 .seq = ps.nextSeq(),
                 .frame = ps.frame_id,

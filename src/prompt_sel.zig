@@ -16,11 +16,11 @@
 //!     CSI ? 7337 ; 2 ; seq p                          select all
 //!     CSI ? 7337 ; 3 ; seq ; frame ; row ; col p      shift+click
 //!
-//! Every terminal event bumps `term_seq`; a frame only touches the screen
-//! selection once `ag` has acknowledged the latest one (`ack == term_seq`),
-//! so a stale frame can never undo a newer gesture. Because the frame re-pins
-//! the selection to the current prompt row inside the sync, output printed
-//! above the composer never drags a composer selection up the screen.
+//! Every terminal event bumps `term_seq`. A frame can't change selection
+//! ownership or endpoints until it acknowledges the latest event
+//! (`ack == term_seq`). Even a stale frame re-pins the existing composer
+//! selection to the new prompt row, so output above the composer can't drag
+//! that selection up the screen while an acknowledgement is pending.
 //!
 //! State lives on `renderer.State` and is guarded by its mutex. Children see
 //! `GHOSTTY_PHIL_PROMPT_SEL=1` (set in `termio/Exec.zig`).
@@ -36,11 +36,11 @@ const log = std.log.scoped(.prompt_sel);
 pub const prefix = "7337;prompt-sel";
 
 /// Who owns the current `screen.selection`.
-pub const Owner = enum {
+pub const Owner = union(enum) {
     /// No selection, or one nobody has claimed (before arming).
     none,
-    /// `ag`'s composer selection, mirrored from its frames.
-    composer,
+    /// The current composer-relative endpoints, before translating to pins.
+    composer: Sel,
     /// A native terminal selection (scrollback, status bar, rectangle, …).
     terminal,
 };
@@ -213,7 +213,15 @@ pub const State = struct {
         self.pending_prompt_reset = false;
 
         if (self.mouse_dragging) return false;
-        if (f.ack != self.term_seq) return false;
+        if (f.ack != self.term_seq) {
+            // The frame can move the draft even though it can't change
+            // selection intent. Ignore its sel and keep our own endpoints
+            // attached to the newly painted prompt.
+            return switch (self.owner) {
+                .composer => |s| self.pinSelection(screen, s) orelse false,
+                .none, .terminal => false,
+            };
+        }
 
         switch (self.owner) {
             .terminal => {
@@ -234,16 +242,22 @@ pub const State = struct {
     }
 
     fn selectComposer(self: *State, screen: *Screen, s: Sel, ag: u64) bool {
-        const py = promptY(screen) orelse return false;
-        const start = self.pinAt(screen, py, s.ar, s.ac) orelse return false;
-        const end = self.pinAt(screen, py, s.fr, s.fc) orelse return false;
-        const sel = Selection.init(start, end, false);
-        self.owner = .composer;
+        const changed = self.pinSelection(screen, s) orelse return false;
+        self.owner = .{ .composer = s };
         self.last_ag_seq = @max(self.last_ag_seq, ag);
+        return changed;
+    }
+
+    /// Null if the selection couldn't be pinned, false if it was unchanged.
+    fn pinSelection(self: *const State, screen: *Screen, s: Sel) ?bool {
+        const py = promptY(screen) orelse return null;
+        const start = self.pinAt(screen, py, s.ar, s.ac) orelse return null;
+        const end = self.pinAt(screen, py, s.fr, s.fc) orelse return null;
+        const sel = Selection.init(start, end, false);
         if (screen.selection) |prev| if (prev.eql(sel)) return false;
         screen.select(sel) catch |err| {
             log.warn("prompt-sel: select failed err={}", .{err});
-            return false;
+            return null;
         };
         return true;
     }
@@ -386,7 +400,7 @@ test "frame selects relative to the prompt, anchor first" {
         .ag = 1,
         .sel = .{ .ar = 2, .ac = 5, .fr = 1, .fc = 3 },
     }));
-    try testing.expectEqual(Owner.composer, st.owner);
+    try testing.expectEqual(Sel{ .ar = 2, .ac = 5, .fr = 1, .fc = 3 }, st.owner.composer);
     try expectSel(screen, 4, 4, 2, 3);
 
     // The same frame again doesn't change anything.
@@ -416,7 +430,7 @@ test "frame selects relative to the prompt, anchor first" {
     // A frame without a selection clears it.
     try testing.expect(st.applyFrame(screen, .{ .frame = 4, .rows = 2, .col = 3, .ack = 0, .ag = 2 }));
     try testing.expect(screen.selection == null);
-    try testing.expectEqual(Owner.none, st.owner);
+    try testing.expect(st.owner == .none);
     try testing.expectEqual(@as(u64, 2), st.last_ag_seq);
 }
 
@@ -438,7 +452,7 @@ test "frames clamp to the screen and composer" {
     try expectSel(screen, 9, 3, 0, 5);
 }
 
-test "stale acks never touch the selection" {
+test "stale acks don't take ownership or change endpoints" {
     const alloc = testing.allocator;
     var t = try testTerminal(alloc);
     defer t.deinit(alloc);
@@ -456,7 +470,7 @@ test "stale acks never touch the selection" {
     // A frame from before `ag` saw it, carrying a newer selection, is ignored.
     const sel: Sel = .{ .ar = 1, .ac = 3, .fr = 1, .fc = 5 };
     try testing.expect(!st.applyFrame(screen, .{ .frame = 2, .rows = 2, .col = 3, .ack = 5, .ag = 1, .sel = sel }));
-    try testing.expectEqual(Owner.terminal, st.owner);
+    try testing.expect(st.owner == .terminal);
     try expectSel(screen, 0, 0, 2, 1);
 
     // Acked, but with no new `ag` mutation: still the terminal's.
@@ -467,13 +481,37 @@ test "stale acks never touch the selection" {
 
     // A newer `ag` selection (e.g. Shift+Left after the drag) takes over.
     try testing.expect(st.applyFrame(screen, .{ .frame = 5, .rows = 2, .col = 3, .ack = 6, .ag = 2, .sel = sel }));
-    try testing.expectEqual(Owner.composer, st.owner);
+    try testing.expectEqual(sel, st.owner.composer);
     try expectSel(screen, 2, 3, 4, 3);
 
     // Mid-drag frames are ignored.
     st.mouse_dragging = true;
     try testing.expect(!st.applyFrame(screen, .{ .frame = 6, .rows = 2, .col = 3, .ack = 6, .ag = 3 }));
     try testing.expect(screen.selection != null);
+}
+
+test "a stale ack re-pins the selection already on screen" {
+    const alloc = testing.allocator;
+    var t = try testTerminal(alloc);
+    defer t.deinit(alloc);
+    const screen = t.screens.active;
+
+    const current: Sel = .{ .ar = 2, .ac = 5, .fr = 1, .fc = 3 };
+    var st: State = .{};
+    _ = st.applyFrame(screen, .{ .frame = 1, .rows = 2, .col = 3, .ack = 1, .ag = 1, .sel = current });
+    try testing.expectEqual(@as(u64, 2), st.nextSeq());
+
+    t.setCursorPos(4, 1);
+    t.insertLines(1);
+    t.setCursorPos(6, 3);
+    const old: Sel = .{ .ar = 1, .ac = 2, .fr = 1, .fc = 4 };
+    try testing.expect(st.applyFrame(screen, .{ .frame = 2, .rows = 2, .col = 3, .ack = 1, .ag = 1, .sel = old }));
+    try expectSel(screen, 4, 5, 2, 4);
+    try testing.expectEqual(current, st.owner.composer);
+
+    try testing.expect(st.applyFrame(screen, .{ .frame = 3, .rows = 2, .col = 3, .ack = 2, .ag = 2, .sel = old }));
+    try expectSel(screen, 1, 4, 3, 4);
+    try testing.expectEqual(old, st.owner.composer);
 }
 
 test "off and reset clear only composer selections" {
@@ -494,14 +532,14 @@ test "off and reset clear only composer selections" {
     try testing.expect(st.handle(screen, .off));
     try testing.expect(screen.selection == null);
     try testing.expect(!st.armed);
-    try testing.expectEqual(Owner.none, st.owner);
+    try testing.expect(st.owner == .none);
 
     _ = st.applyFrame(screen, .{ .frame = 1, .rows = 2, .col = 3, .ack = 0, .ag = 0 });
     try screen.select(Selection.init(screenPin(screen, 0, 0), screenPin(screen, 2, 1), false));
     st.owner = .terminal;
     try testing.expect(!st.reset(screen));
     try testing.expect(screen.selection != null);
-    try testing.expectEqual(Owner.terminal, st.owner);
+    try testing.expect(st.owner == .terminal);
 }
 
 test "classify selections" {
