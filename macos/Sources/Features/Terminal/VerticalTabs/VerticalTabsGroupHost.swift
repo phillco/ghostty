@@ -1942,6 +1942,9 @@ final class VerticalTabsGroupHost {
         }
         if let selected, wasKey, !selected.isKeyWindow { selected.makeKeyAndOrderFront(nil) }
         NSAnimationContext.endGrouping()
+        // The new order must be what a relaunch restores, even if nothing
+        // else about these windows changes before quitting.
+        for window in tabGroup.windows { window.invalidateRestorableState() }
 
         (selected?.windowController as? TerminalController)?.relabelTabs()
     }
