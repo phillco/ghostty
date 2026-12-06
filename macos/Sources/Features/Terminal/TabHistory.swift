@@ -253,6 +253,13 @@ final class TabHistory: ObservableObject {
         changed()
     }
 
+    /// `tab` stopped being key (another tab, window or app): a glance that never
+    /// dwelt isn't recorded. Coming back to it starts a new dwell.
+    func resigned(_ tab: any TabHistoryTab) {
+        guard !stopped, pendingTab === tab else { return }
+        cancelPendingVisit()
+    }
+
     /// The user typed, pasted or dictated into `tab`: records its pending visit now.
     func noteInput(in tab: any TabHistoryTab) {
         guard !stopped, pendingTab === tab, commitOnInput() else { return }

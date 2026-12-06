@@ -281,6 +281,12 @@ class AppDelegate: NSObject,
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(windowDidResignKey),
+            name: NSWindow.didResignKeyNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(quickTerminalDidChangeVisibility),
             name: .quickTerminalDidChangeVisibility,
             object: nil
@@ -813,6 +819,13 @@ class AppDelegate: NSObject,
                 CyclePlaces.shared.focused(controller)
             }
         }
+    }
+
+    /// Leaving a tab (for another app or a non-terminal window too) ends its pending history visit.
+    @objc private func windowDidResignKey(_ notification: Notification) {
+        guard let controller = (notification.object as? NSWindow)?.windowController as? TerminalController
+        else { return }
+        MainActor.assumeIsolated { TabHistory.shared.resigned(controller) }
     }
 
     /// Consumes mouse back/forward in terminal windows so they navigate tab history

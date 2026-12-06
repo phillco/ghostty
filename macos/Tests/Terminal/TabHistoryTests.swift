@@ -1009,6 +1009,27 @@ struct TabHistoryTests {
         #expect(!run.history.hasPendingVisit)
     }
 
+    @Test func leavingForAnotherAppSkipsTheGlance() async throws {
+        let run = fresh(["A", "B", "C", "D"])
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        run.dwell = short
+        run.visit("D")
+        run.history.resigned(run.tab("A"))  // not the pending tab: no effect
+        #expect(run.history.hasPendingVisit)
+        run.history.resigned(run.tab("D"))  // another app became active
+        run.focused = nil
+        #expect(!run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B", "C"])
+        #expect(run.current == "B")
+        // Coming back starts a new dwell.
+        run.visit("D")
+        #expect(run.history.hasPendingVisit)
+        try await rest(short * 4)
+        #expect(run.names == ["A", "B", "D"])
+    }
+
     @Test func inputCommitsAtOnceWhenEnabled() {
         let run = fresh(["A", "B"], dwell: long)
         run.visit("A"); run.visit("B")
