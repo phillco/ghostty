@@ -935,6 +935,33 @@ struct TabHistoryTests {
         #expect(run.current == "C")
     }
 
+    @Test func disablingPromotionWhilePausedForgetsIt() {
+        let run = fresh(["A", "B", "C", "D"], delay: long)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        run.dwell = long
+        run.visit("D")
+        run.history.settleDelayChanged(to: 0)
+        run.history.settleDelayChanged(to: long)
+        run.history.resigned(run.tab("D"))
+        run.visit("B")
+        #expect(!run.history.isPromotionPending)
+    }
+
+    @Test func closingAPausedTabDoesntPassItsPromotionOn() {
+        let run = fresh(["A", "B", "C", "D"], delay: long)
+        for name in ["A", "B", "C"] { run.visit(name) }
+        run.history.back()
+        run.dwell = long
+        run.visit("D")
+        run.history.resigned(run.tab("D"))
+        run.close("B")
+        run.history.pruneClosedTabs()
+        #expect(run.current == "A")
+        run.visit("A")
+        #expect(!run.history.isPromotionPending)
+    }
+
     @Test func backWithAnUnfocusableCommittedTabStepsFurther() {
         let run = fresh(["A", "B", "C"])
         run.visit("A"); run.visit("B")

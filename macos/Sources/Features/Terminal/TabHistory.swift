@@ -104,8 +104,8 @@ final class TabHistory: ObservableObject {
     private var promoteTimer: DispatchWorkItem?
     /// The tab the pending promotion is for.
     private weak var promoteTab: (any TabHistoryTab)?
-    /// A glance away paused the current entry's promotion: returning to it rearms it.
-    private var promotionPaused = false
+    /// The tab whose promotion a glance away paused: returning to it rearms it.
+    private weak var pausedPromotionTab: (any TabHistoryTab)?
 
     /// Bumped after every change to the entries or index (prunes included), for observers.
     @Published private(set) var revision = 0
@@ -212,7 +212,7 @@ final class TabHistory: ObservableObject {
         stopped = true
         saving = false
         cancelPromotion()
-        promotionPaused = false
+        pausedPromotionTab = nil
         cancelPendingVisit()
     }
 
@@ -232,12 +232,12 @@ final class TabHistory: ObservableObject {
         prune()
         if index >= 0, entries[index].tab === tab {
             // Back from a glance: rest here as if it never happened, promotion included.
-            if cancelPendingVisit() || promotionPaused { armPromotion() }
+            if cancelPendingVisit() || pausedPromotionTab === tab { armPromotion() }
             return
         }
         if settling {
             cancelPendingVisit()
-            promotionPaused = false
+            pausedPromotionTab = nil
             settle(on: tab)
             return
         }
@@ -249,9 +249,9 @@ final class TabHistory: ObservableObject {
             commitVisit(tab)
             return
         }
-        let paused = promoteTimer != nil || promotionPaused
+        let paused = promoteTimer != nil ? promoteTab : pausedPromotionTab
         cancelPromotion()
-        promotionPaused = paused
+        pausedPromotionTab = paused
         cancelPendingVisit(notify: false)
         pendingTab = tab
         pendingSince = Date()
@@ -333,7 +333,7 @@ final class TabHistory: ObservableObject {
     /// entry to the end, so each tab appears once.
     private func commitVisit(_ tab: any TabHistoryTab) {
         cancelPromotion()
-        promotionPaused = false
+        pausedPromotionTab = nil
         entries.removeSubrange((index + 1)...)
         entries.removeAll { $0.tab === tab }
         entries.append(Entry(tab: tab))
@@ -470,7 +470,7 @@ final class TabHistory: ObservableObject {
     /// (restarting it if one was pending) before promoting the current tab.
     private func armPromotion() {
         cancelPromotion()
-        promotionPaused = false
+        pausedPromotionTab = nil
         let delay = promoteDelay()
         guard index >= 0, index < entries.count - 1, delay.isFinite, delay > 0 else { return }
         promoteTab = entries[index].tab
@@ -483,7 +483,10 @@ final class TabHistory: ObservableObject {
 
     /// A config reload set the delay to `delay`: disabled cancels the pending promotion.
     func settleDelayChanged(to delay: TimeInterval) {
-        if !(delay.isFinite && delay > 0) { cancelPromotion() }
+        if !(delay.isFinite && delay > 0) {
+            cancelPromotion()
+            pausedPromotionTab = nil
+        }
     }
 
     private func cancelPromotion() {
