@@ -401,7 +401,11 @@ pub const StreamHandler = struct {
         if (v.truncated) return;
         if (prompt_sel.parse(v.content)) |cmd| {
             const ps = &self.renderer_state.prompt_sel;
-            if (ps.handle(self.terminal.screens.active, cmd)) self.promptSelChanged();
+            if (ps.handle(
+                self.terminal.screens.active,
+                cmd,
+                self.terminal.modes.get(.synchronized_output),
+            )) self.promptSelChanged();
             return;
         }
         const cmd = patch_link.parse(v.content) orelse return;
@@ -786,9 +790,10 @@ pub const StreamHandler = struct {
             // We need to start a timer to prevent the emulator being hung
             // forever.
             .synchronized_output => {
-                if (enabled) self.messageWriter(.{ .start_synchronized_output = {} });
-                if (!enabled and self.renderer_state.prompt_sel.pending_prompt_reset) {
-                    self.resetPromptSel();
+                if (enabled) {
+                    self.messageWriter(.{ .start_synchronized_output = {} });
+                } else if (self.renderer_state.prompt_sel.finishSync(self.terminal.screens.active)) {
+                    self.promptSelChanged();
                 }
             },
 
@@ -1546,13 +1551,10 @@ pub const StreamHandler = struct {
             // 133;A with a frame before the sync ends.
             .fresh_line_new_prompt => {
                 const ps = &self.renderer_state.prompt_sel;
-                if (ps.armed) {
-                    if (self.terminal.modes.get(.synchronized_output)) {
-                        ps.pending_prompt_reset = true;
-                    } else {
-                        self.resetPromptSel();
-                    }
-                }
+                if (ps.notePrompt(
+                    self.terminal.screens.active,
+                    self.terminal.modes.get(.synchronized_output),
+                )) self.promptSelChanged();
             },
 
             // Handled by Terminal, no special handling by us

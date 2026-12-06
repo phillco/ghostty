@@ -601,13 +601,9 @@ pub fn resetSynchronizedOutput(self: *Termio) void {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
         self.terminal.modes.set(.synchronized_output, false);
+        const changed = self.renderer_state.prompt_sel.finishSync(self.terminal.screens.active);
         self.renderer_wakeup.notify() catch {};
-
-        // A 133;A in a sync that timed out without an `ag` frame ends
-        // the prompt-sel session, as `2026l` would (stream_handler.zig).
-        const ps = &self.renderer_state.prompt_sel;
-        if (!ps.pending_prompt_reset) break :changed false;
-        break :changed ps.reset(self.terminal.screens.active);
+        break :changed changed;
     };
     if (sel_changed) _ = self.surface_mailbox.push(.selection_changed, .{ .forever = {} });
 }

@@ -171,6 +171,9 @@ pub const State = struct {
     /// A 133;A arrived inside a sync with no frame after it yet; if the
     /// sync ends that way, the session ends (crashed `ag`, shell prompt).
     pending_prompt_reset: bool = false,
+    /// Resolve the latest frame against the completed screen, not the grid
+    /// at the instant the OSC arrives.
+    pending_frame: ?Frame = null,
 
     /// True if frames are arriving and the composer region is known.
     pub fn active(self: *const State) bool {
@@ -194,11 +197,33 @@ pub const State = struct {
     }
 
     /// Handle a parsed command. Returns true if the screen selection changed.
-    pub fn handle(self: *State, screen: *Screen, cmd: Command) bool {
+    pub fn handle(self: *State, screen: *Screen, cmd: Command, sync: bool) bool {
         return switch (cmd) {
             .off => self.reset(screen),
-            .frame => |f| self.applyFrame(screen, f),
+            .frame => |f| frame: {
+                self.pending_prompt_reset = false;
+                if (!sync) break :frame self.applyFrame(screen, f);
+                self.pending_frame = f;
+                break :frame false;
+            },
         };
+    }
+
+    /// A 133;A may belong to the same frame, or to the shell after ag exited.
+    pub fn notePrompt(self: *State, screen: *Screen, sync: bool) bool {
+        if (!self.armed and self.pending_frame == null) return false;
+        if (!sync) return self.reset(screen);
+        self.pending_frame = null;
+        self.pending_prompt_reset = true;
+        return false;
+    }
+
+    /// Complete a sync, whether closed by the child or by the timeout.
+    pub fn finishSync(self: *State, screen: *Screen) bool {
+        if (self.pending_prompt_reset) return self.reset(screen);
+        const frame = self.pending_frame orelse return false;
+        self.pending_frame = null;
+        return self.applyFrame(screen, frame);
     }
 
     /// Apply one `ag` frame. Returns true if the screen selection changed.
@@ -210,7 +235,6 @@ pub const State = struct {
         self.frame_id = f.frame;
         self.rows = f.rows;
         self.col = f.col;
-        self.pending_prompt_reset = false;
 
         if (self.mouse_dragging) return false;
         if (f.ack != self.term_seq) {
@@ -514,6 +538,49 @@ test "a stale ack re-pins the selection already on screen" {
     try testing.expectEqual(old, st.owner.composer);
 }
 
+test "synced frames use the finished grid and reset on an unmatched prompt" {
+    const alloc = testing.allocator;
+    var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(alloc);
+    const screen = t.screens.active;
+    var st: State = .{};
+
+    t.setCursorPos(2, 1);
+    try t.semanticPrompt(.init(.fresh_line_new_prompt));
+    try t.printString("hello");
+    const f: Frame = .{
+        .frame = 1,
+        .rows = 2,
+        .col = 1,
+        .ack = 0,
+        .ag = 1,
+        .sel = .{ .ar = 1, .ac = 2, .fr = 2, .fc = 3 },
+    };
+    try testing.expect(!st.handle(screen, .{ .frame = f }, true));
+    try testing.expect(screen.selection == null);
+    try testing.expect(!st.armed);
+
+    // The continuation didn't exist at the OSC and only becomes visible
+    // when the LF scrolls the prompt from the bottom to the first live row.
+    t.carriageReturn();
+    try t.linefeed();
+    try t.printString("world");
+    try testing.expect(st.finishSync(screen));
+    try expectSel(screen, 1, 1, 2, 2);
+    try testing.expect(!st.finishSync(screen));
+
+    try testing.expect(!st.notePrompt(screen, true));
+    try testing.expect(!st.handle(screen, .{ .frame = f }, true));
+    try testing.expect(!st.finishSync(screen));
+    try testing.expect(screen.selection != null);
+
+    try testing.expect(!st.handle(screen, .{ .frame = f }, true));
+    try testing.expect(!st.notePrompt(screen, true));
+    try testing.expect(st.finishSync(screen));
+    try testing.expect(screen.selection == null);
+    try testing.expect(!st.armed);
+}
+
 test "off and reset clear only composer selections" {
     const alloc = testing.allocator;
     var t = try testTerminal(alloc);
@@ -529,7 +596,7 @@ test "off and reset clear only composer selections" {
         .ag = 1,
         .sel = .{ .ar = 1, .ac = 3, .fr = 1, .fc = 5 },
     });
-    try testing.expect(st.handle(screen, .off));
+    try testing.expect(st.handle(screen, .off, false));
     try testing.expect(screen.selection == null);
     try testing.expect(!st.armed);
     try testing.expect(st.owner == .none);
