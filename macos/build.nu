@@ -19,9 +19,16 @@ def main [
         []
     }
 
+    # xcodebuild hands TEST_RUNNER_* variables to tests (prefix stripped),
+    # e.g. TEST_RUNNER_VT_CONTACT_SHEET_OUT; keep them through the clean env.
+    let runner_env = ($env | transpose name value
+        | where name starts-with "TEST_RUNNER_"
+        | each {|var| $"($var.name)=($var.value)" })
+
     (^env -i
         $"HOME=($env.HOME)"
         "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+        ...$runner_env
         xcodebuild
         -project $project
         -scheme $scheme
