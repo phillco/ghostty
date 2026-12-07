@@ -32,9 +32,20 @@ class UpdateDriver: NSObject, SPUUserDriver {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
             guard let self else { return }
             guard !hasUnobtrusiveTarget else { return }
-            viewModel.state.cancel()
-            viewModel.state = .idle
+            resetForLostUnobtrusiveTarget()
         }
+    }
+
+    /// Drop transient update UI once no window can show the pill.
+    ///
+    /// A staged background install survives: Sparkle still applies it on
+    /// quit, and the next window's pill should keep offering the restart.
+    func resetForLostUnobtrusiveTarget() {
+        if case .installing(let installing) = viewModel.state, installing.appcastItem != nil {
+            return
+        }
+        viewModel.state.cancel()
+        viewModel.state = .idle
     }
 
     func show(_ request: SPUUpdatePermissionRequest,

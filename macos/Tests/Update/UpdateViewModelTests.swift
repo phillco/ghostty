@@ -55,7 +55,7 @@ struct UpdateViewModelTests {
         viewModel.state = .installing(.init(retryTerminatingApplication: {}))
         #expect(viewModel.text == "Installing…")
         viewModel.state = .installing(.init(appcastItem: .empty(), retryTerminatingApplication: {}))
-        #expect(viewModel.text == "Restart to Complete Update")
+        #expect(viewModel.text == "Restart to Update")
     }
 
     @Test func testNotFoundText() {

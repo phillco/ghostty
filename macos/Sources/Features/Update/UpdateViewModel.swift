@@ -31,7 +31,7 @@ class UpdateViewModel: ObservableObject {
         case .extracting(let extracting):
             return String(format: "Preparing: %.0f%%", extracting.progress * 100)
         case let .installing(install):
-            return install.appcastItem != nil ? "Restart to Complete Update" : "Installing…"
+            return install.appcastItem != nil ? "Restart to Update" : "Installing…"
         case .notFound:
             return "No Updates Available"
         case .error(let err):
@@ -136,7 +136,10 @@ class UpdateViewModel: ObservableObject {
             return .secondary
         case .updateAvailable:
             return .accentColor
-        case .downloading, .extracting, .installing:
+        case .installing(let install):
+            // A staged background update: a quiet accent cue, not an alert.
+            return install.appcastItem != nil ? .accentColor : .secondary
+        case .downloading, .extracting:
             return .secondary
         case .notFound:
             return .secondary
@@ -201,9 +204,9 @@ enum UpdateState: Equatable {
     var isHidden: Bool {
         if case .idle = self { return true }
         if case .installing(let installing) = self {
-            // Hide the update pill when installing is triggered by auto update.
-            // There will be an alert when users check the updates themselves.
-            return installing.appcastItem != nil
+            // A silently downloaded update stays visible as "Restart to Update"
+            // until the user picks Later; Sparkle still installs it on quit.
+            return installing.isDismissed
         }
         return false
     }
@@ -254,6 +257,14 @@ enum UpdateState: Equatable {
         }
     }
 
+    /// Hides a staged "Restart to Update" pill. Sparkle keeps the prepared
+    /// install and applies it on the next quit; Check for Updates reopens it.
+    mutating func dismissStagedInstall() {
+        guard case .installing(var installing) = self, installing.appcastItem != nil else { return }
+        installing.isDismissed = true
+        self = .installing(installing)
+    }
+
     /// Confirms or accepts the current update state.
     /// - For available updates: begins installation
     /// - For ready-to-install: proceeds with installation
@@ -266,6 +277,7 @@ enum UpdateState: Equatable {
             // Remove appcastItem so we can restart without any other alerts.
             var suppressTerminationWarnings = installing
             suppressTerminationWarnings.appcastItem = nil
+            suppressTerminationWarnings.isDismissed = false
             self = .installing(suppressTerminationWarnings)
             installing.retryTerminatingApplication()
         default:
@@ -292,7 +304,8 @@ enum UpdateState: Equatable {
         case (.extracting(let lExt), .extracting(let rExt)):
             return lExt.progress == rExt.progress
         case (.installing(let lhs), .installing(let rhs)):
-            return lhs.appcastItem?.displayVersionString == rhs.appcastItem?.displayVersionString
+            return lhs.appcastItem?.displayVersionString == rhs.appcastItem?.displayVersionString &&
+                lhs.isDismissed == rhs.isDismissed
         default:
             return false
         }
@@ -315,8 +328,12 @@ enum UpdateState: Equatable {
         let appcastItem: SUAppcastItem
         let reply: @Sendable (SPUUserUpdateChoice) -> Void
 
+        var versionDisplay: UpdateVersionDisplay {
+            UpdateVersionDisplay(appcastItem: appcastItem)
+        }
+
         var releaseNotes: ReleaseNotes? {
-            let currentCommit = Bundle.main.infoDictionary?["GhosttyCommit"] as? String
+            let currentCommit = GhosttyPhilSource.currentCommit(infoDictionary: Bundle.main.infoDictionary)
             return ReleaseNotes(displayVersionString: appcastItem.displayVersionString, currentCommit: currentCommit)
         }
     }
@@ -338,18 +355,17 @@ enum UpdateState: Equatable {
                 }
             }
 
-            // Fall back to git hash detection
-            guard let newHash = Self.extractGitHash(from: version) else {
+            // Fall back to git hash detection. Fork commits only exist in
+            // the fork, so link there rather than upstream.
+            guard let newHash = GhosttyPhilSource.gitHash(in: version) else {
                 return nil
             }
 
-            if let currentHash = currentCommit, !currentHash.isEmpty,
-               let url = URL(string: "https://github.com/ghostty-org/ghostty/compare/\(currentHash)...\(newHash)") {
-                self = .compareTip(url)
-            } else if let url = URL(string: "https://github.com/ghostty-org/ghostty/commit/\(newHash)") {
-                self = .commit(url)
+            if let currentCommit, let currentHash = GhosttyPhilSource.gitHash(in: currentCommit),
+               currentHash == currentCommit, currentHash != newHash {
+                self = .compareTip(GhosttyPhilSource.compareURL(from: currentHash, to: newHash))
             } else {
-                return nil
+                self = .commit(GhosttyPhilSource.commitURL(newHash))
             }
         }
 
@@ -357,14 +373,6 @@ enum UpdateState: Equatable {
             let pattern = #"^\d+\.\d+\.\d+$"#
             if version.range(of: pattern, options: .regularExpression) != nil {
                 return version
-            }
-            return nil
-        }
-
-        private static func extractGitHash(from version: String) -> String? {
-            let pattern = #"[0-9a-f]{7,40}"#
-            if let range = version.range(of: pattern, options: .regularExpression) {
-                return String(version[range])
             }
             return nil
         }
@@ -406,11 +414,23 @@ enum UpdateState: Equatable {
         /// Non-nil if this state is triggered by auto update
         var appcastItem: SUAppcastItem?
         let retryTerminatingApplication: () -> Void
+        /// The user picked Later on a staged update; hide the pill.
+        var isDismissed = false
+
+        var versionDisplay: UpdateVersionDisplay? {
+            appcastItem.map(UpdateVersionDisplay.init(appcastItem:))
+        }
 
         var releaseNotes: ReleaseNotes? {
             guard let appcastItem else { return nil }
-            let currentCommit = Bundle.main.infoDictionary?["GhosttyCommit"] as? String
+            let currentCommit = GhosttyPhilSource.currentCommit(infoDictionary: Bundle.main.infoDictionary)
             return ReleaseNotes(displayVersionString: appcastItem.displayVersionString, currentCommit: currentCommit)
         }
+    }
+}
+
+extension UpdateVersionDisplay {
+    init(appcastItem: SUAppcastItem) {
+        self.init(displayVersion: appcastItem.displayVersionString, build: appcastItem.versionString)
     }
 }

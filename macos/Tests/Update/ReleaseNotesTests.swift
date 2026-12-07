@@ -28,7 +28,7 @@ struct ReleaseNotesTests {
 
         #expect(notes != nil)
         if case .compareTip(let url) = notes {
-            #expect(url.absoluteString == "https://github.com/ghostty-org/ghostty/compare/def5678...abc1234")
+            #expect(url.absoluteString == "https://github.com/phillco/ghostty/compare/def5678...abc1234")
             #expect(notes?.label == "Changes Since This Tip Release")
         } else {
             Issue.record("Expected compareTip case")
@@ -44,7 +44,7 @@ struct ReleaseNotesTests {
 
         #expect(notes != nil)
         if case .commit(let url) = notes {
-            #expect(url.absoluteString == "https://github.com/ghostty-org/ghostty/commit/abc1234")
+            #expect(url.absoluteString == "https://github.com/phillco/ghostty/commit/abc1234")
             #expect(notes?.label == "View GitHub Commit")
         } else {
             Issue.record("Expected commit case")
@@ -60,7 +60,7 @@ struct ReleaseNotesTests {
 
         #expect(notes != nil)
         if case .commit(let url) = notes {
-            #expect(url.absoluteString == "https://github.com/ghostty-org/ghostty/commit/abc1234")
+            #expect(url.absoluteString == "https://github.com/phillco/ghostty/commit/abc1234")
         } else {
             Issue.record("Expected commit case")
         }
@@ -75,7 +75,7 @@ struct ReleaseNotesTests {
 
         #expect(notes != nil)
         if case .commit(let url) = notes {
-            #expect(url.absoluteString == "https://github.com/ghostty-org/ghostty/commit/1234567890abcdef1234567890abcdef12345678")
+            #expect(url.absoluteString == "https://github.com/phillco/ghostty/commit/1234567890abcdef1234567890abcdef12345678")
         } else {
             Issue.record("Expected commit case")
         }
@@ -122,9 +122,94 @@ struct ReleaseNotesTests {
 
         #expect(notes != nil)
         if case .compareTip(let url) = notes {
-            #expect(url.absoluteString == "https://github.com/ghostty-org/ghostty/compare/def5678...abc1234")
+            #expect(url.absoluteString == "https://github.com/phillco/ghostty/compare/def5678...abc1234")
         } else {
             Issue.record("Expected compareTip case")
         }
+    }
+
+    // MARK: - Fork builds
+
+    /// Fork dev versions aren't upstream tags and carry no hash: no link.
+    @Test func testForkDevVersionHasNoLink() {
+        #expect(UpdateState.ReleaseNotes(displayVersionString: "1.4.1-dev", currentCommit: "abc1234") == nil)
+    }
+
+    /// Timestamp build numbers are all digits; they must not pass as commit hashes.
+    @Test func testTimestampIsNotAHash() {
+        #expect(UpdateState.ReleaseNotes(displayVersionString: "20261206183000", currentCommit: nil) == nil)
+        #expect(UpdateState.ReleaseNotes(displayVersionString: "1.4.1-dev+20261206183000", currentCommit: nil) == nil)
+    }
+
+    /// A non-hash current commit (e.g. a stamped build number) never builds a compare link.
+    @Test func testCompareRequiresHashCurrentCommit() {
+        let notes = UpdateState.ReleaseNotes(displayVersionString: "tip-abc1234", currentCommit: "20261206183000")
+        if case .commit(let url) = notes {
+            #expect(url.absoluteString == "https://github.com/phillco/ghostty/commit/abc1234")
+        } else {
+            Issue.record("Expected commit case")
+        }
+    }
+
+    /// Comparing a commit with itself is meaningless; link the commit.
+    @Test func testSameCommitLinksCommit() {
+        let notes = UpdateState.ReleaseNotes(displayVersionString: "tip-abc1234", currentCommit: "abc1234")
+        if case .commit = notes {} else { Issue.record("Expected commit case") }
+    }
+
+    @Test func testGitHashExtraction() {
+        #expect(GhosttyPhilSource.gitHash(in: "1.4.1-dev") == nil)
+        #expect(GhosttyPhilSource.gitHash(in: "20261206183000") == nil)
+        #expect(GhosttyPhilSource.gitHash(in: "20261206183000 abc1234") == "abc1234")
+        #expect(GhosttyPhilSource.gitHash(in: "xabc1234") == nil)
+        #expect(GhosttyPhilSource.gitHash(in: "9617255b76f3") == "9617255b76f3")
+    }
+
+    @Test func testCurrentCommitPrefersReleaseStamp() {
+        #expect(GhosttyPhilSource.currentCommit(infoDictionary: [
+            "GhosttyCommit": "abc1234",
+            "GhosttyPhilSourceRevision": "def5678",
+        ]) == "abc1234")
+    }
+
+    @Test func testCurrentCommitFallsBackToCleanRebuildRevision() {
+        #expect(GhosttyPhilSource.currentCommit(infoDictionary: [
+            "GhosttyCommit": "",
+            "GhosttyPhilSourceRevision": "def5678",
+            "GhosttyPhilSourceDirty": false,
+        ]) == "def5678")
+        #expect(GhosttyPhilSource.currentCommit(infoDictionary: [
+            "GhosttyCommit": "",
+            "GhosttyPhilSourceRevision": "def5678",
+            "GhosttyPhilSourceDirty": true,
+        ]) == nil)
+        #expect(GhosttyPhilSource.currentCommit(infoDictionary: ["GhosttyCommit": ""]) == nil)
+        #expect(GhosttyPhilSource.currentCommit(infoDictionary: nil) == nil)
+    }
+
+    @Test func testCommitURLsPointAtFork() {
+        #expect(GhosttyPhilSource.commitURL("abc1234").absoluteString == "https://github.com/phillco/ghostty/commit/abc1234")
+        #expect(GhosttyPhilSource.compareURL(from: "abc1234", to: "def5678").absoluteString
+            == "https://github.com/phillco/ghostty/compare/abc1234...def5678")
+    }
+
+    // MARK: - Version display
+
+    @Test func testVersionDisplayForkBuild() {
+        let display = UpdateVersionDisplay(displayVersion: "1.4.1-dev", build: "20261206183000")
+        #expect(display.version == "1.4.1-dev")
+        #expect(display.build == "2026-12-06 18:30")
+    }
+
+    @Test func testVersionDisplayCollapsesDuplicates() {
+        #expect(UpdateVersionDisplay(displayVersion: "1.2.3", build: "1.2.3").build == nil)
+        #expect(UpdateVersionDisplay(displayVersion: "1.2.3", build: "").build == nil)
+        let buildOnly = UpdateVersionDisplay(displayVersion: "", build: "12345")
+        #expect(buildOnly.version == "12345")
+        #expect(buildOnly.build == nil)
+    }
+
+    @Test func testVersionDisplayKeepsUnknownBuilds() {
+        #expect(UpdateVersionDisplay(displayVersion: "1.4.1-dev", build: "4242").build == "4242")
     }
 }

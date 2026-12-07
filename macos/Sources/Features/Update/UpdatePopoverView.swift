@@ -35,8 +35,12 @@ struct UpdatePopoverView: View {
             case .extracting(let extracting):
                 ExtractingView(extracting: extracting)
 
-            case .installing:
-                EmptyView()
+            case .installing(let installing):
+                if installing.appcastItem != nil {
+                    RestartToUpdateView(model: model, installing: installing, dismiss: dismiss)
+                } else {
+                    EmptyView()
+                }
 
             case .notFound(let notFound):
                 NotFoundView(notFound: notFound, dismiss: dismiss)
@@ -131,13 +135,7 @@ private struct UpdateAvailableView: View {
                         .font(.system(size: 13, weight: .semibold))
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text("Version:")
-                                .foregroundColor(.secondary)
-                                .frame(width: labelWidth, alignment: .trailing)
-                            Text(update.appcastItem.displayVersionString)
-                        }
-                        .font(.system(size: 11))
+                        UpdateVersionRows(display: update.versionDisplay, labelWidth: labelWidth)
 
                         if update.appcastItem.contentLength > 0 {
                             HStack(spacing: 6) {
@@ -190,27 +188,119 @@ private struct UpdateAvailableView: View {
             .padding(16)
 
             if let notes = update.releaseNotes {
-                Divider()
-
-                Link(destination: notes.url) {
-                    HStack {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 11))
-                        Text(notes.label)
-                            .font(.system(size: 11, weight: .medium))
-                        Spacer()
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10))
-                    }
-                    .foregroundColor(.primary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity)
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                ReleaseNotesFooter(notes: notes)
             }
         }
+    }
+}
+
+/// A staged background update: Sparkle has downloaded and prepared it and
+/// will install it on quit. Restarting now applies it immediately.
+private struct RestartToUpdateView: View {
+    @ObservedObject var model: UpdateViewModel
+    let installing: UpdateState.Installing
+    let dismiss: DismissAction
+
+    private let labelWidth: CGFloat = 60
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Update Ready")
+                        .font(.system(size: 13, weight: .semibold))
+
+                    Text("Downloaded and ready. Restart to finish updating.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let display = installing.versionDisplay {
+                        VStack(alignment: .leading, spacing: 4) {
+                            UpdateVersionRows(display: display, labelWidth: labelWidth)
+                        }
+                        .textSelection(.enabled)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button("Later") {
+                        dismiss()
+                        model.state.dismissStagedInstall()
+                    }
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Hide until next time; the update installs when you quit")
+
+                    Spacer()
+
+                    Button("Restart Now") {
+                        dismiss()
+                        model.state.confirm()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .padding(16)
+
+            if let notes = installing.releaseNotes {
+                ReleaseNotesFooter(notes: notes)
+            }
+        }
+    }
+}
+
+/// Version (and build, when it differs) rows for an update.
+private struct UpdateVersionRows: View {
+    let display: UpdateVersionDisplay
+    let labelWidth: CGFloat
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Version:")
+                .foregroundColor(.secondary)
+                .frame(width: labelWidth, alignment: .trailing)
+            Text(display.version)
+        }
+        .font(.system(size: 11))
+
+        if let build = display.build {
+            HStack(spacing: 6) {
+                Text("Build:")
+                    .foregroundColor(.secondary)
+                    .frame(width: labelWidth, alignment: .trailing)
+                Text(build)
+            }
+            .font(.system(size: 11))
+        }
+    }
+}
+
+private struct ReleaseNotesFooter: View {
+    let notes: UpdateState.ReleaseNotes
+
+    var body: some View {
+        Divider()
+
+        Link(destination: notes.url) {
+            HStack {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 11))
+                Text(notes.label)
+                    .font(.system(size: 11, weight: .medium))
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10))
+            }
+            .foregroundColor(.primary)
+            .padding(12)
+            .frame(maxWidth: .infinity)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

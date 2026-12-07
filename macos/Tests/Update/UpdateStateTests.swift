@@ -101,7 +101,9 @@ struct UpdateStateTests {
     @Test(
         arguments: [
             (UpdateState.idle, true),
-            (.installing(.init(appcastItem: .empty(), retryTerminatingApplication: {})), true),
+            // A staged auto-update stays visible as "Restart to Update".
+            (.installing(.init(appcastItem: .empty(), retryTerminatingApplication: {})), false),
+            (.installing(.init(appcastItem: .empty(), retryTerminatingApplication: {}, isDismissed: true)), true),
             (.checking(.init(cancel: {})), false),
             (.installing(.init(retryTerminatingApplication: {})), false)
         ]
@@ -121,5 +123,44 @@ struct UpdateStateTests {
     )
     func testShouldTerminateWithoutWarning(_ state: UpdateState, expected: Bool) {
         #expect(state.shouldTerminateWithoutWarning == expected)
+    }
+
+    // MARK: - Staged auto-update
+
+    @Test func testRestartConfirmSkipsQuitWarning() {
+        var restarted = false
+        var state: UpdateState = .installing(.init(
+            appcastItem: .empty(),
+            retryTerminatingApplication: { restarted = true }))
+        // Ordinary Cmd+Q keeps its confirmation until the user picks Restart.
+        #expect(state.shouldTerminateWithoutWarning == false)
+        #expect(state.isHidden == false)
+
+        state.confirm()
+        #expect(restarted)
+        #expect(state.shouldTerminateWithoutWarning == true)
+    }
+
+    @Test func testDismissStagedInstallHidesPillOnly() {
+        var restarted = false
+        var state: UpdateState = .installing(.init(
+            appcastItem: .empty(),
+            retryTerminatingApplication: { restarted = true }))
+        state.dismissStagedInstall()
+        #expect(state.isHidden)
+        #expect(!restarted)
+        #expect(state.shouldTerminateWithoutWarning == false)
+
+        // Check for Updates' alert can still restart from a dismissed pill.
+        state.confirm()
+        #expect(restarted)
+        #expect(state.shouldTerminateWithoutWarning == true)
+    }
+
+    @Test func testDismissIgnoresManualInstall() {
+        var state: UpdateState = .installing(.init(retryTerminatingApplication: {}))
+        state.dismissStagedInstall()
+        #expect(state.isHidden == false)
+        #expect(state.shouldTerminateWithoutWarning)
     }
 }

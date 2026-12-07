@@ -9,8 +9,30 @@ import SwiftUI
 /// for managing updates with Ghostty's custom driver and delegate. It handles
 /// initialization, starting the updater, and provides the check for updates action.
 class UpdateController {
-    /// Official updates replace the fork. Enable only after providing a fork-specific feed.
-    static let isSupported = false
+    /// The bundle ID published Ghostty Phil builds ship with.
+    static let otaBundleIdentifier = "io.phillip.ghostty-phil"
+
+    /// True only for published OTA builds.
+    ///
+    /// Local `ghostty-rebuild` builds share the OTA bundle ID, so the bundle ID
+    /// alone isn't enough: publishing stamps `SUFeedURL` into Info.plist, and its
+    /// presence is what marks a build as updatable. Debug/Test bundle IDs never
+    /// update, even with a feed stamped.
+    static let isSupported = isSupported(
+        bundleIdentifier: Bundle.main.bundleIdentifier,
+        infoDictionary: Bundle.main.infoDictionary)
+
+    static func isSupported(bundleIdentifier: String?, infoDictionary: [String: Any]?) -> Bool {
+        guard bundleIdentifier == otaBundleIdentifier else { return false }
+        return feedURLString(infoDictionary: infoDictionary) != nil
+    }
+
+    /// The stamped `SUFeedURL`, or nil if absent or blank.
+    static func feedURLString(infoDictionary: [String: Any]?) -> String? {
+        guard let feed = infoDictionary?["SUFeedURL"] as? String else { return nil }
+        let trimmed = feed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     private(set) var updater: SPUUpdater
     private let userDriver: UpdateDriver
@@ -121,31 +143,36 @@ private struct InstallingAccessoryView: View {
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if let item = installing.appcastItem, let releaseNotesURL = installing.releaseNotes?.url {
+                if let item = installing.appcastItem, let display = installing.versionDisplay {
                     VStack(alignment: .leading, spacing: 4) {
-                        Link(destination: releaseNotesURL) {
-                            HStack(spacing: 6) {
-                                Text("Version:")
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 60, alignment: .trailing)
-                                Text(item.displayVersionString)
-                            }
-                            .font(.system(size: 11))
+                        accessoryRow("Version:", display.version, url: installing.releaseNotes?.url)
+                        if let build = display.build {
+                            accessoryRow("Build:", build)
                         }
-
                         if let date = item.date {
-                            HStack(spacing: 6) {
-                                Text("Released:")
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 60, alignment: .trailing)
-                                Text(date.formatted(date: .abbreviated, time: .omitted))
-                            }
-                            .font(.system(size: 11))
+                            accessoryRow("Released:", date.formatted(date: .abbreviated, time: .omitted))
                         }
                     }
                     .textSelection(.enabled)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func accessoryRow(_ label: String, _ value: String, url: URL? = nil) -> some View {
+        let row = HStack(spacing: 6) {
+            Text(label)
+                .foregroundColor(.secondary)
+                .frame(width: 60, alignment: .trailing)
+            Text(value)
+        }
+        .font(.system(size: 11))
+
+        if let url {
+            Link(destination: url) { row }
+        } else {
+            row
         }
     }
 }
