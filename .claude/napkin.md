@@ -39,6 +39,7 @@
 
 11. **[2026-12-02] VerticalTabs Swift tests: bedroom-mini, not studio, and no dSYM.**
    Do instead: copy a GhosttyKit.xcframework + zig-out/share built on studio (`zig build -Demit-macos-app=false`, isolated Zig) to bedroom-mini and run `xcodebuild test -only-testing:GhosttyTests/VerticalTabs*` with `DEBUG_INFORMATION_FORMAT=dwarf`. Studio's XCTest runner hung under load; bedroom-mini's disk runs ~2 GB free, and the dSYM step filled it. Script: `~/.local/share/ghostty-e2e/vtabs-proj/harness/` (nas GUI) README.
+   [2026-12-06] Studio ran all 15 VerticalTabs* classes (429 tests) in ~2m, no hang: stage with rsync, GhosttyKit from `zig build -Demit-macos-app=false` (Zig at `~/src/buildbox/ghostty-msgjump-tools/zig/bin`), xcodebuild with `-only-testing:GhosttyTests/<Class>` per class (recipe: `~/.local/share/ghostty-e2e/vt-drag-and-groups/rt.sh`). Rebuild GhosttyKit whenever `include/ghostty.h` changed (md5 it against the staged one).
 
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
