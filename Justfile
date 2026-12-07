@@ -44,6 +44,10 @@ install:
         ditto "{{app_bundle}}" "{{install_app}}"; \
     fi
 
+# Publish a signed OTA build to the Sparkle feed (ghostty-rebuild owns the flow).
+publish *args:
+    ghostty-rebuild publish {{args}}
+
 # Core Zig workflows.
 run-zig *args:
     "{{zig}}" build run -- {{args}}
