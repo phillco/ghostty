@@ -115,23 +115,28 @@ enum VerticalTabsConfigWriter {
     }
 
     /// The file to edit in Ghostty Phil's config dir (`$XDG_CONFIG_HOME/ghostty-phil`),
-    /// or nil when core loads neither `config.ghostty` nor `config` there.
-    ///
-    /// Its `local.ghostty` when the main file is a symlink (a shared, tracked
-    /// config: never dirty it) or includes `local.ghostty` (which loads later
-    /// and would override the main file); else the main file itself.
-    /// `local.ghostty` may not exist yet, or be a symlink (`write` follows it).
+    /// or nil to fall back to App Support. Only a loaded, machine-local file:
+    /// - its `local.ghostty` when the main file (`config.ghostty`, else `config`)
+    ///   includes it: it loads later, so it wins. It may not exist yet, or be
+    ///   a symlink (`write` follows it).
+    /// - else the main file, unless that's a symlink (a shared, tracked config).
+    /// - nil when core loads no main file there, or the dir itself is a
+    ///   symlink: everything in it is shared.
     static func philTarget(dir: String) -> String? {
+        if isSymlink(dir) { return nil }
         let main = ["config.ghostty", "config"]
             .map { (dir as NSString).appendingPathComponent($0) }
             .first(where: isActive)
         guard let main else { return nil }
         let local = (dir as NSString).appendingPathComponent("local.ghostty")
-        var info = stat()
-        let isLink = lstat(main, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
-        if isLink { return local }
         let text = FileManager.default.contents(atPath: main).flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
-        return includes(local, text: text, dir: dir) ? local : main
+        if includes(local, text: text, dir: dir) { return local }
+        return isSymlink(main) ? nil : main
+    }
+
+    static func isSymlink(_ path: String) -> Bool {
+        var info = stat()
+        return lstat((path as NSString).standardizingPath, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
     }
 
     /// Whether config `text` read from `dir` has a `config-file` line naming

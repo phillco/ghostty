@@ -330,4 +330,31 @@ struct VerticalTabsConfigWriterTests {
         #expect(read(dotfiles) == "vertical-tabs-show-jobs = false\nvertical-tabs-row-style = compact\n")
         #expect(read(shared) == "config-file = ?local.ghostty\n")
     }
+
+    /// A shared config that doesn't include local.ghostty: nothing here would
+    /// both load and stay local, so App Support takes the write as before.
+    @Test func philSharedConfigWithoutLocalFallsBack() throws {
+        let (root, phil, _) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let shared = (root as NSString).appendingPathComponent("bin-shared/ghostty/phil.ghostty")
+        try "font-size = 12\n".write(toFile: shared, atomically: false, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: (phil as NSString).appendingPathComponent("config.ghostty"), withDestinationPath: shared)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: phil) == nil)
+    }
+
+    /// A symlinked ghostty-phil dir is shared whole, local.ghostty included.
+    @Test func philSymlinkedDirFallsBack() throws {
+        let (root, _, _) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let sharedDir = (root as NSString).appendingPathComponent("bin-shared/ghostty-phil")
+        try FileManager.default.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+        try "config-file = ?local.ghostty\n".write(
+            toFile: (sharedDir as NSString).appendingPathComponent("config.ghostty"), atomically: false, encoding: .utf8)
+        let link = (root as NSString).appendingPathComponent(".config/ghostty-phil-linked")
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: sharedDir)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: link) == nil)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: link + "/") == nil)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: sharedDir) == (sharedDir as NSString).appendingPathComponent("local.ghostty"))
+    }
 }
