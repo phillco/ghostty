@@ -45,8 +45,9 @@ install:
     fi
 
 # Publish a signed OTA build to the Sparkle feed (ghostty-rebuild owns the flow).
+[positional-arguments]
 publish *args:
-    ghostty-rebuild publish {{args}}
+    ghostty-rebuild publish "$@"
 
 # Core Zig workflows.
 run-zig *args:
