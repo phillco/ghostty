@@ -314,6 +314,9 @@ enum VerticalTabs {
         /// Every row in sidebar order; previous/next tab step through it.
         var visual: [Tab] { pinned + open }
 
+        /// Open tabs Close Idle Tabs may close: unselected, idle past `interval`,
+        /// not errored, and no split busy (working, awaiting, waiting on
+        /// background tasks or child jobs, focused or not).
         func idleTabIDs(olderThan interval: TimeInterval, now: Date, selectedID: ObjectIdentifier?) -> [ObjectIdentifier] {
             let cutoff = now.addingTimeInterval(-interval)
             return open.compactMap { tab in
@@ -322,6 +325,14 @@ enum VerticalTabs {
                       let idleSince = tab.idleSince, idleSince <= cutoff else { return nil }
                 return tab.id
             }
+        }
+
+        /// The tabs the menu `offered` that are still idle now: rechecked after
+        /// the confirmation sheet, which a tab can outlast by turning busy.
+        func idleTabIDs(
+            offered: Set<ObjectIdentifier>, olderThan interval: TimeInterval, now: Date, selectedID: ObjectIdentifier?
+        ) -> [ObjectIdentifier] {
+            idleTabIDs(olderThan: interval, now: now, selectedID: selectedID).filter(offered.contains)
         }
 
         /// The shortcut label for a tab, following Ghostty's default bindings:

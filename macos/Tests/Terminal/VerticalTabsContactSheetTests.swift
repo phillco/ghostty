@@ -56,6 +56,10 @@ struct VerticalTabsContactSheetTests {
         #expect(image.pixelsWide == Int(tile.size.width * 2))
         #expect(Snapshot.inkFraction(image) > 0.02)
 
+        for tile in Sheet.waitingTiles(fixture) {
+            #expect(Snapshot.inkFraction(try Snapshot.render(tile.view, size: tile.size)) > 0.02)
+        }
+
         let drawer = try #require(Sheet.drawerTiles(fixture).last)
         let drawerImage = try Snapshot.render(drawer.view, size: drawer.size)
         #expect(Snapshot.inkFraction(drawerImage) > 0.02)
@@ -178,6 +182,62 @@ private final class Fixture {
         return store
     }
 
+    /// Every agent state side by side, built from real `agentd` sessions:
+    /// working, awaiting (bare and with a kind), each waiting line, idle.
+    func waitingStore() -> VerticalTabsStore {
+        typealias Agent = VerticalTabs.Agent
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        func task(_ id: String, _ label: String) -> Agent.BackgroundTask {
+            .init(id: id, kind: "command", label: label, startedAtMs: nowMs - 300_000)
+        }
+        func agentRow(
+            _ title: String, _ platform: VerticalTabs.Platform, shortcut: Int, edge: Agent.EdgeMark? = nil,
+            _ sessions: [Agent.Session]
+        ) -> VerticalTabRow {
+            let summary = Agent.summary(of: sessions)
+            var row = self.row(title, platform: platform, folder: "ghostty", project: nil, icon: Self.ghostty,
+                               status: summary?.display, age: Agent.ageText(summary: summary, fallback: nil,
+                                                                             now: Date()), shortcut: shortcut)
+            row.awaitingKind = summary?.awaitingKind ?? ""
+            row.badge = summary?.badge ?? .init()
+            row.details = summary?.details ?? []
+            row.edge = edge
+            return row
+        }
+        let rows = [
+            agentRow("Run the VT suite", .codex, shortcut: 1, [
+                .init(key: "w", status: .working, turnSinceMs: nowMs - 28_000,
+                      note: .init(state: "active", text: "xcodebuild test on studio"))]),
+            agentRow("Pick a test host", .claude, shortcut: 2, [
+                .init(key: "a1", status: .awaiting, turnSinceMs: nowMs - 65_000)]),
+            agentRow("Approve the push", .claude, shortcut: 3, [
+                .init(key: "a2", status: .awaiting, awaitingKind: "approval", turnSinceMs: nowMs - 12_000)]),
+            agentRow("Plan the waiting state", .claude, shortcut: 4, [
+                .init(key: "w1", status: .waiting, bgTasks: [task("t1", "plan-review")],
+                      waitSinceMs: nowMs - 20_000)]),
+            agentRow("Fan out the reviews", .claude, shortcut: 5, [
+                .init(key: "w2", status: .waiting, bgTasks: [task("t1", "plan-review"), task("t2", "lint")],
+                      waitSinceMs: nowMs - 540_000)]),
+            agentRow("Ship the rail fix", .codex, shortcut: 6, [
+                .init(key: "w3", status: .waiting,
+                      note: .init(state: "waiting", text: "Codex acceptance on nas"),
+                      childJobs: [.init(name: "rail-fix-rev")], waitSinceMs: nowMs - 180_000)]),
+            agentRow("Watch the jobs", .claude, shortcut: 7, [
+                .init(key: "w4", status: .waiting, childJobs: [.init(name: "a"), .init(name: "b")],
+                      waitSinceMs: nowMs - 60_000)]),
+            agentRow("Split: wait + request", .claude, shortcut: 8, edge: .unread, [
+                .init(key: "w5", status: .waiting, bgTasks: [task("t1", "plan-review")], waitSinceMs: nowMs - 30_000),
+                .init(key: "u5", status: .idle, lastReplyMs: nowMs - 30_000, lastReplyId: "r", unread: true,
+                      note: .init(state: "needs-you", text: "Pick a test host"))]),
+            agentRow("Fix the leading rail", .claude, shortcut: 9, [
+                .init(key: "i", status: .idle, lastReplyMs: nowMs - 240_000,
+                      note: .init(state: "done", text: "Merged the rail fix"))]),
+        ]
+        let store = VerticalTabsStore()
+        store.open = rows
+        return store
+    }
+
     /// A flat list: standalone rows with their own project icons, and a group card.
     func flatStore(history: Bool = false) -> VerticalTabsStore {
         let group = UUID()
@@ -290,6 +350,15 @@ private enum Sheet {
         }
     }
 
+    static func waitingTiles(_ fixture: Fixture) -> [Tile] {
+        [
+            sidebar("Agent states, two-line", fixture.waitingStore(),
+                    fixture.settings(.flat(platform: true, large: false)), height: 520),
+            sidebar("Agent states, compact", fixture.waitingStore(),
+                    fixture.settings(.flat(platform: true, large: false, compact: true)), height: 300),
+        ]
+    }
+
     static func drawerTiles(_ fixture: Fixture) -> [Tile] {
         var plain = VerticalTabsSettings.ConfigValues.flat(platform: true, large: false)
         plain.showHistory = true
@@ -313,6 +382,7 @@ private enum Sheet {
             ("Group by Project", groupedTiles(fixture)),
             ("Flat list, large & small icons", flatTiles(fixture)),
             ("Compact & History", compactTiles(fixture) + drawerTiles(fixture)),
+            ("Working · Awaiting · Waiting · Idle", waitingTiles(fixture)),
         ]
         let gap: CGFloat = 28
         let labelHeight: CGFloat = 22

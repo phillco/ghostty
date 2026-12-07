@@ -570,7 +570,7 @@ struct VerticalTabsAgentTests {
         let summary = try #require(Agent.summary(of: [session("k", .idle, note: note, jobs: jobs)]))
         #expect(summary.badge == .init(
             kind: .attention, progress: "2/3", jobs: 2, noteText: "Pick a plan", noteState: "needs-you",
-            primaryNoteText: "Pick a plan", primaryProgress: "2/3"))
+            primaryNoteText: "Pick a plan", primaryProgress: "2/3", jobNames: ["a", "b"]))
         #expect(summary.badge.text == "2/3 ⚙2")
         #expect(summary.details == ["needs-you: Pick a plan (2/3)", "⚙ a — running", "⚙ b [codex] — finishing"])
     }

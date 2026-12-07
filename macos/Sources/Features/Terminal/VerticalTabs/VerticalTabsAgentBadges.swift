@@ -22,12 +22,24 @@ enum VerticalTabsAgentBadges {
     static func statusText(_ row: VerticalTabRow) -> String? {
         switch row.status {
         case .awaiting?:
-            return row.awaitingKind.isEmpty ? "Awaiting you" : "Awaiting \(row.awaitingKind)"
+            return awaitingText(detail: awaitingDetail(kind: row.awaitingKind, noteText: row.badge.primaryNoteText))
         case .working?: return "Working"
+        case .waiting?:
+            let line = waitingLine(row.badge)
+            return line.lead ? waitingText(detail: line.detail) : "Waiting"
         case .error?: return row.errorDetail.isEmpty ? "Error" : "Error: \(row.errorDetail)"
         case .unread?, .idle?, nil: return nil
         }
     }
+
+    /// `Awaiting you` alone; with a detail, `Awaiting · Approval`.
+    static func awaitingLead(hasDetail: Bool) -> String { hasDetail ? "Awaiting" : "Awaiting you" }
+
+    static func awaitingText(detail: String?) -> String {
+        detail.map { "\(awaitingLead(hasDetail: true)) · \($0)" } ?? awaitingLead(hasDetail: false)
+    }
+
+    static func waitingText(detail: String?) -> String { detail.map { "Waiting · \($0)" } ?? "Waiting" }
 
     /// Whether a row (or a collapsed group) gets the leading `StatusDot`:
     /// working, a failed turn, or waiting on you.
@@ -120,6 +132,7 @@ enum VerticalTabsAgentBadges {
             switch status {
             case .awaiting: return "Awaiting"
             case .error: return "Error"
+            case .waiting: return "Waiting"
             case .working, .unread, .idle: return "Working"
             }
         }
@@ -138,7 +151,7 @@ enum VerticalTabsAgentBadges {
             case .awaiting: return amber
             case .error: return error
             case .working: return working
-            case .unread, .idle: return .clear
+            case .waiting, .unread, .idle: return .clear
             }
         }
     }
@@ -188,8 +201,41 @@ enum VerticalTabsAgentBadges {
         return (errorDetail.isEmpty ? badge.primaryNoteText : errorDetail, badge.primaryProgress)
     }
 
+    /// A waiting row's line 2 (two-line rows) when nothing outranks it.
+    struct WaitingLine: Equatable {
+        /// Lead with a quiet `Waiting`; false when line 2 is a note.
+        var lead: Bool
+        var detail: String?
+        var progress: String?
+        /// `detail` already names the child jobs: the `⚙N` pill would repeat it.
+        var namesJobs = false
+    }
+
+    /// A waiting row's line 2: a request for you (`needs-you`/`blocked`,
+    /// maybe a sibling split's), else the waiting split's own live note
+    /// (its own, or the nudger's `waiting` echo), else `Waiting · <task>` /
+    /// `Waiting · N tasks`, else `Waiting · <job>` / `Waiting · N jobs`, else `Waiting`.
+    static func waitingLine(_ badge: VerticalTabs.Agent.Badge) -> WaitingLine {
+        if LineStatusMark.attentionSymbol(badge.noteState) != nil, let request = badge.noteText {
+            return .init(lead: false, detail: request, progress: badge.progress)
+        }
+        if let own = badge.primaryNoteText {
+            return .init(lead: false, detail: own, progress: badge.primaryProgress)
+        }
+        switch badge.tasks.count {
+        case 0: break
+        case 1: return .init(lead: true, detail: badge.tasks[0])
+        case let n: return .init(lead: true, detail: "\(n) tasks")
+        }
+        switch badge.jobNames.count {
+        case 0: return .init(lead: true)
+        case 1: return .init(lead: true, detail: badge.jobNames[0], namesJobs: true)
+        case let n: return .init(lead: true, detail: "\(n) jobs", namesJobs: true)
+        }
+    }
+
     /// Line 2's status mark, in the leading rail or just after a project
-    /// icon: awaiting, error, working, the note's state, else a quiet idle dot.
+    /// icon: awaiting, error, working, waiting's clock, the note's state, else a quiet idle dot.
     struct LineStatusMark: View {
         let status: VerticalTabs.Agent.Display
         let awaitingKind: String
@@ -213,6 +259,12 @@ enum VerticalTabsAgentBadges {
                     } else {
                         dot(working, diameter: (size * 0.55).rounded())
                     }
+                case .waiting:
+                    // A request for you (maybe a sibling split's) outranks the clock.
+                    let symbol = Self.attentionSymbol(badge.noteState) ?? Self.waitingSymbol
+                    Image(systemName: symbol.name)
+                        .font(.system(size: size - 1, weight: .semibold))
+                        .foregroundStyle(symbol.color)
                 case .idle, .unread:
                     if let icon = badge.icon {
                         Text(icon).font(.system(size: size - 1))
@@ -234,6 +286,9 @@ enum VerticalTabsAgentBadges {
             Circle().fill(color).frame(width: diameter, height: diameter)
         }
 
+        /// Waiting on background work: the waiting note's clock.
+        static let waitingSymbol = (name: "clock", color: Color.secondary)
+
         /// `needs-you` and `blocked`: shown even while the agent works.
         static func attentionSymbol(_ state: String?) -> (name: String, color: Color)? {
             state == "needs-you" || state == "blocked" ? noteSymbol(state) : nil
@@ -244,7 +299,7 @@ enum VerticalTabsAgentBadges {
             case "needs-you": return ("questionmark.circle.fill", amber)
             case "blocked": return ("exclamationmark.circle.fill", amber)
             case "done": return ("checkmark.circle.fill", done)
-            case "waiting": return ("clock", Color.secondary)
+            case "waiting": return waitingSymbol
             default: return nil
             }
         }
@@ -323,7 +378,7 @@ enum VerticalTabsAgentBadges {
             switch badge.kind {
             case .attention?: return ("exclamationmark.triangle.fill", amber)
             case .done?: return ("checkmark", done)
-            case .waiting?: return ("hourglass", Color.secondary)
+            case .waiting?: return LineStatusMark.waitingSymbol
             case .active?, nil: return nil
             }
         }

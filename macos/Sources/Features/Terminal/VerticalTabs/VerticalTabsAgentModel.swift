@@ -13,7 +13,9 @@ extension VerticalTabs {
 extension VerticalTabs.Agent {
     /// A session's status as `agentd` reports it. Unknown strings decode as `.unknown`.
     enum Status: String, Equatable {
-        case working, awaiting, idle, interrupted, error, unknown
+        /// `waiting`: the turn is over but the session waits on background
+        /// work it started (`bgTasks`, child jobs), not on you.
+        case working, awaiting, waiting, idle, interrupted, error, unknown
     }
 
     /// A freeform status an agent sets on its session (`agentd` stage 2).
@@ -25,15 +27,18 @@ extension VerticalTabs.Agent {
         var icon: String?
         var updatedAtMs: Int64?
         var stale: Bool?
+        /// Written by `agentd-note-nudger`, not the agent itself.
+        var auto: Bool?
 
         init(state: String, text: String = "", progress: String? = nil, icon: String? = nil,
-             updatedAtMs: Int64? = nil, stale: Bool? = nil) {
+             updatedAtMs: Int64? = nil, stale: Bool? = nil, auto: Bool? = nil) {
             self.state = state
             self.text = text
             self.progress = progress
             self.icon = icon
             self.updatedAtMs = updatedAtMs
             self.stale = stale
+            self.auto = auto
         }
 
         init(from decoder: Decoder) throws {
@@ -44,10 +49,11 @@ extension VerticalTabs.Agent {
             icon = try c.decodeIfPresent(String.self, forKey: .icon).flatMap { $0.isEmpty ? nil : $0 }
             updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs)
             stale = try c.decodeIfPresent(Bool.self, forKey: .stale)
+            auto = try c.decodeIfPresent(Bool.self, forKey: .auto)
         }
 
         private enum CodingKeys: String, CodingKey {
-            case state, text, progress, icon, updatedAtMs, stale
+            case state, text, progress, icon, updatedAtMs, stale, auto
         }
     }
 
@@ -79,6 +85,38 @@ extension VerticalTabs.Agent {
         }
     }
 
+    /// Background work a session waits on (`agentd` `BackgroundTask`): a
+    /// backgrounded command, a subagent, a timer or a workflow.
+    struct BackgroundTask: Decodable, Equatable {
+        var id: String
+        /// "command" | "agent" | "timer" | "workflow"
+        var kind: String
+        var label: String
+        var startedAtMs: Int64?
+
+        init(id: String, kind: String = "command", label: String = "", startedAtMs: Int64? = nil) {
+            self.id = id
+            self.kind = kind
+            self.label = label
+            self.startedAtMs = startedAtMs
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+            kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+            label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+            startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, kind, label, startedAtMs
+        }
+
+        /// What a row prints for it: the label, else its kind.
+        var shownLabel: String { VerticalTabs.Agent.oneLine(label) ?? (kind.isEmpty ? "task" : kind) }
+    }
+
     /// One conversation (`agentd` `model.go` `Session`). Only `key` is required,
     /// so older and newer daemons both decode.
     struct Session: Decodable, Equatable {
@@ -102,6 +140,10 @@ extension VerticalTabs.Agent {
         var hasNewActivity: Bool = false
         var note: Note?
         var childJobs: [ChildJob] = []
+        /// Background work the session waits on (with `status` `waiting`).
+        var bgTasks: [BackgroundTask] = []
+        /// When the session started waiting on `bgTasks` or child jobs.
+        var waitSinceMs: Int64?
         /// The session was named by hand (Claude `/rename`, a Codex thread
         /// name, `ag /rename`): its own title stands and `autoTitle` never shows.
         var manualTitle: Bool = false
@@ -121,7 +163,7 @@ extension VerticalTabs.Agent {
             key: String, status: Status = .unknown, awaitingKind: String = "", errorDetail: String = "",
             turnSinceMs: Int64? = nil, lastPromptMs: Int64? = nil, lastReplyMs: Int64? = nil,
             lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
-            note: Note? = nil, childJobs: [ChildJob] = [],
+            note: Note? = nil, childJobs: [ChildJob] = [], bgTasks: [BackgroundTask] = [], waitSinceMs: Int64? = nil,
             provider: String = "", peerName: String = "", title: String = "",
             manualTitle: Bool = false, autoTitle: String = "", autoTitleProvisional: Bool? = nil,
             autoTitleState: String = "", autoTitleCleared: Bool = false, suggestedTitle: String = ""
@@ -138,6 +180,8 @@ extension VerticalTabs.Agent {
             self.hasNewActivity = hasNewActivity
             self.note = note
             self.childJobs = childJobs
+            self.bgTasks = bgTasks
+            self.waitSinceMs = waitSinceMs
             self.provider = provider
             self.peerName = peerName
             self.title = title
@@ -167,6 +211,8 @@ extension VerticalTabs.Agent {
             hasNewActivity = try c.decodeIfPresent(Bool.self, forKey: .hasNewActivity) ?? false
             note = try c.decodeIfPresent(Note.self, forKey: .note)
             childJobs = try c.decodeIfPresent([ChildJob].self, forKey: .childJobs) ?? []
+            bgTasks = try c.decodeIfPresent([BackgroundTask].self, forKey: .bgTasks) ?? []
+            waitSinceMs = try c.decodeIfPresent(Int64.self, forKey: .waitSinceMs)
             manualTitle = try c.decodeIfPresent(Bool.self, forKey: .manualTitle) ?? false
             autoTitle = try c.decodeIfPresent(String.self, forKey: .autoTitle) ?? ""
             autoTitleProvisional = try c.decodeIfPresent(Bool.self, forKey: .autoTitleProvisional)
@@ -177,7 +223,7 @@ extension VerticalTabs.Agent {
 
         private enum CodingKeys: String, CodingKey {
             case key, provider, nativeId, peerName, title, status, awaitingKind, errorDetail, turnSinceMs, lastPromptMs
-            case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs
+            case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs, bgTasks, waitSinceMs
             case manualTitle, autoTitle, autoTitleProvisional, autoTitleState, autoTitleCleared, suggestedTitle
         }
 
@@ -443,20 +489,27 @@ extension VerticalTabs.Agent {
 extension VerticalTabs.Agent {
     /// What a row shows, lowest priority first. A failed turn outranks a
     /// sibling split still working, but a prompt waiting on you outranks it.
+    /// Waiting on background work is calmer than a running turn but louder
+    /// than a finished one.
     enum Display: Int, Comparable {
-        case idle = 0, unread, working, error, awaiting
+        case idle = 0, unread, waiting, working, error, awaiting
 
         static func < (a: Display, b: Display) -> Bool { a.rawValue < b.rawValue }
 
-        /// A turn is running or waiting on you: the age slot counts it. An
-        /// error is loud (`>= .working`) but its turn is over.
+        /// A turn is running or waiting on you: the age slot counts it as a
+        /// 1 Hz stopwatch and line 2 falls back to `Working`. An error is loud
+        /// (`>= .working`) but its turn is over; `waiting`'s turn is over too.
         var isActive: Bool { self == .working || self == .awaiting }
+
+        /// Work is still under way (or wants you): Close Idle Tabs spares it.
+        var isBusy: Bool { isActive || self == .waiting }
 
         /// `nil` for `unknown`: it never overrides a known state.
         init?(_ session: Session) {
             switch session.status {
             case .awaiting: self = .awaiting
             case .working: self = .working
+            case .waiting: self = .waiting
             case .error: self = .error
             case .idle, .interrupted: self = session.unread ? .unread : .idle
             case .unknown: return nil
@@ -518,13 +571,22 @@ extension VerticalTabs.Agent {
         var primaryNoteText: String?
         /// And its progress, for the awaiting row's chip.
         var primaryProgress: String?
+        /// Live background tasks' labels, over every split (a waiting row names them).
+        var tasks: [String] = []
+        /// Active child jobs' names, as `jobs` counts them.
+        var jobNames: [String] = []
 
         /// An `active` note draws nothing on its own; the tooltip has its text.
         var isEmpty: Bool { (kind == nil || kind == .active) && icon == nil && progress == nil && jobs == 0 }
 
-        /// `⚙2`, `1/3`, or both.
+        /// A waiting row's own task count (its clock has no note to show).
+        private var taskCount: String? {
+            kind == .waiting && noteState == nil && progress == nil && tasks.count > 1 ? "\(tasks.count)" : nil
+        }
+
+        /// `⚙2`, `1/3`, or both; a bare waiting badge's task count.
         var text: String? {
-            let parts = [progress, jobs > 0 ? "⚙\(jobs)" : nil].compactMap { $0 }
+            let parts = [progress ?? taskCount, jobs > 0 ? "⚙\(jobs)" : nil].compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: " ")
         }
     }
@@ -543,9 +605,23 @@ extension VerticalTabs.Agent {
         var primaryKey: String
         /// The primary split's failure summary while `display` is `.error`, else "".
         var errorDetail: String = ""
-        /// Any split is working or awaiting, whatever `display` shows (an
-        /// error outranks a working sibling): Close Idle Tabs spares it.
+        /// Any split is working, awaiting or waiting, or has live background
+        /// tasks or active child jobs, whatever `display` shows (an error
+        /// outranks a working sibling): Close Idle Tabs spares it.
         var hasActiveSplit = false
+        /// Live background tasks over every split, deduped per session.
+        var bgTasks: [BackgroundTask] = []
+        /// While `display` is `.waiting`: when the earliest waiting split began.
+        var waitSince: Date?
+
+        /// When the age slot next changes: each second of an active turn's
+        /// stopwatch, each minute of a wait (`now`, `1m`, `2m`), else never
+        /// (idle ages ride other refreshes).
+        func nextTick(now: Date) -> TimeInterval? {
+            if display.isActive, let turnSince { return VerticalTabs.Agent.nextElapsedTick(since: turnSince, now: now) }
+            if display == .waiting, let waitSince { return VerticalTabs.Agent.nextAgeTick(since: waitSince, now: now) }
+            return nil
+        }
     }
 
     /// `text` on one line (runs of whitespace and newlines become a space), nil if blank.
@@ -582,9 +658,19 @@ extension VerticalTabs.Agent {
 
     static let activeJobStatuses: Set<String> = ["running", "finishing", "blocked"]
 
+    /// A session's note, unless it's stale, or a nudger note a wait has made
+    /// obsolete (agentd marks those stale; this guards older daemons).
+    static func liveNote(_ session: Session) -> Note? {
+        guard let note = session.note, note.stale != true else { return nil }
+        if session.status == .waiting, note.auto == true, note.state == "done" || note.state == "needs-you" {
+            return nil
+        }
+        return note
+    }
+
     /// Aggregates `sessions` (matched splits, focused first; duplicates
-    /// allowed). `awaiting` > `error` > `working` > `unread` > `idle`, ties to the
-    /// earlier split; `unknown` is ignored, and all-unknown is `nil`.
+    /// allowed). `awaiting` > `error` > `working` > `waiting` > `unread` >
+    /// `idle`, ties to the earlier split; `unknown` is ignored, and all-unknown is `nil`.
     static func summary(of sessions: [Session]) -> Summary? {
         var seen = Set<String>()
         let unique = sessions.filter { seen.insert($0.key).inserted }
@@ -597,15 +683,16 @@ extension VerticalTabs.Agent {
 
         // Every live note goes in the tooltip; the badge shows the one that
         // matters most (a request for you), ties to the earlier split.
-        let notes = unique.compactMap { session -> Note? in
-            guard let note = session.note, note.stale != true else { return nil }
-            return note
-        }
+        let notes = unique.compactMap(liveNote)
         let note = notes.enumerated().max { a, b in
             let (ra, rb) = (noteRank(a.element), noteRank(b.element))
             return ra != rb ? ra < rb : a.offset > b.offset
         }?.element
         let jobs = unique.flatMap(\.childJobs).filter { activeJobStatuses.contains($0.status) }
+        var seenTasks = Set<String>()
+        let tasks = unique.flatMap { session in
+            session.bgTasks.filter { seenTasks.insert(session.key + "\u{0}" + $0.id).inserted }
+        }
 
         var details: [String] = []
         for note in notes {
@@ -615,30 +702,49 @@ extension VerticalTabs.Agent {
             if let progress = note.progress { line += " (\(progress))" }
             details.append(line)
         }
+        for task in tasks {
+            details.append("🕒 \(task.shownLabel)" + (task.kind.isEmpty ? "" : " [\(task.kind)]"))
+        }
         for job in jobs {
             details.append("⚙ \(job.name)" + (job.agent.map { " [\($0)]" } ?? "") + " — \(job.status)")
         }
 
-        let primaryNote = primary.note.flatMap { $0.stale == true ? nil : $0 }
+        let primaryNote = liveNote(primary)
+        // The earliest wait among waiting splits; without one, the last activity.
+        let waitSince = display == .waiting
+            ? date(ms: unique.filter { $0.status == .waiting }.compactMap(\.waitSinceMs).min())
+            : nil
+        var kind = note.flatMap { badgeKind(noteState: $0.state) }
+        var icon = note?.icon
+        // A wait draws its clock (compact rows), whatever note it has; only a
+        // request for you outranks it.
+        if display == .waiting, kind != .attention, kind != .waiting {
+            kind = .waiting
+            icon = nil
+        }
         return Summary(
             display: display,
             awaitingKind: primary.awaitingKind,
             turnSince: display.isActive ? date(ms: primary.turnSinceMs) : nil,
-            inactiveSince: display.isActive ? nil : date(ms: primary.lastActivityMs),
+            inactiveSince: display.isActive ? nil : waitSince ?? date(ms: primary.lastActivityMs),
             badge: Badge(
-                kind: note.flatMap { badgeKind(noteState: $0.state) },
-                icon: note?.icon,
+                kind: kind,
+                icon: icon,
                 progress: note?.progress,
                 jobs: jobs.count,
                 noteText: note.flatMap { oneLine($0.text) },
                 noteState: note.flatMap { $0.state.isEmpty ? nil : $0.state },
                 hasBlockedJob: jobs.contains { $0.status == "blocked" },
                 primaryNoteText: primaryNote.flatMap { oneLine($0.text) },
-                primaryProgress: primaryNote?.progress),
+                primaryProgress: primaryNote?.progress,
+                tasks: tasks.map(\.shownLabel),
+                jobNames: jobs.map(\.name)),
             details: details,
             primaryKey: primary.key,
             errorDetail: display == .error ? oneLine(primary.errorDetail) ?? "" : "",
-            hasActiveSplit: unique.contains { Display($0)?.isActive ?? false })
+            hasActiveSplit: unique.contains { Display($0)?.isBusy ?? false } || !tasks.isEmpty || !jobs.isEmpty,
+            bgTasks: tasks,
+            waitSince: waitSince)
     }
 
     /// Elapsed time for an active turn: `28s`, `2m`, `1h`, `3d`.
@@ -661,8 +767,18 @@ extension VerticalTabs.Agent {
         return max(0.05, next - elapsed)
     }
 
+    /// Seconds until `VerticalTabs.ageText` next changes: at each minute
+    /// boundary (`now` turns `1m` at 60s), then each hour, then each day.
+    static func nextAgeTick(since date: Date, now: Date) -> TimeInterval {
+        let elapsed = max(0, now.timeIntervalSince(date))
+        let unit: TimeInterval = elapsed < 3600 ? 60 : elapsed < 86_400 ? 3600 : 86_400
+        let next = (elapsed / unit).rounded(.down) * unit + unit
+        return max(0.05, next - elapsed)
+    }
+
     /// The age slot. Working/awaiting: elapsed since the turn began (none
-    /// without `turnSinceMs`). Idle or error: since the last prompt or reply, else
+    /// without `turnSinceMs`). Waiting: since the wait began, at idle's calm
+    /// minute granularity. Idle or error: since the last prompt or reply, else
     /// `fallback` (Ghostty's own `shownActive`). No summary: `fallback`.
     /// The selected tab shows its age too.
     static func ageText(summary: Summary?, fallback: Date?, now: Date) -> String? {

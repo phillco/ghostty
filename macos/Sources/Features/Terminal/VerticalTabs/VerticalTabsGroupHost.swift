@@ -36,7 +36,7 @@ struct VerticalTabRow: Identifiable, Equatable {
     var awaitingKind: String = ""
     /// The failed turn's one-line summary while `status` is `.error`.
     var errorDetail: String = ""
-    /// Any split is working or awaiting, even under an `.error` status.
+    /// Any split is busy (working, awaiting, waiting, background work), even under an `.error` status.
     var hasActiveSplit = false
     /// The unread/activity bar, independent of `status`.
     var edge: VerticalTabs.Agent.EdgeMark?
@@ -579,8 +579,7 @@ final class VerticalTabsGroupHost {
             list.flatMap { tab in
                 let group = arrangement.groupOf[tab.id]
                 return tab.shownPanes.map { pane in
-                    if let since = pane.agent?.turnSince {
-                        let tick = VerticalTabs.Agent.nextElapsedTick(since: since, now: now)
+                    if let tick = pane.agent?.nextTick(now: now) {
                         nextTick = min(nextTick ?? tick, tick)
                     }
                     return VerticalTabRow(
@@ -1646,9 +1645,10 @@ final class VerticalTabsGroupHost {
 
     private func idleControllers(olderThan interval: TimeInterval, offered: Set<ObjectIdentifier>) -> [TerminalController] {
         refresh(enforceOrder: false)
-        return idleTabIDs(olderThan: interval).compactMap { id in
-            offered.contains(id) ? windowsByID[id]?.terminalController : nil
-        }
+        guard let selected = tabGroup?.selectedWindow else { return [] }
+        return sections.idleTabIDs(
+            offered: offered, olderThan: interval, now: Date(), selectedID: ObjectIdentifier(selected)
+        ).compactMap { windowsByID[$0]?.terminalController }
     }
 
     private func closeIdleControllers(_ controllers: [TerminalController], from anchor: TerminalController) {

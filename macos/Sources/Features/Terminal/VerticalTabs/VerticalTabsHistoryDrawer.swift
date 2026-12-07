@@ -568,6 +568,7 @@ private struct HistoryRowView: View {
         case .awaiting: return "Awaiting you"
         case .working: return "Working"
         case .error: return "Error"
+        case .waiting: return "Waiting"
         case .unread, .idle: return nil
         }
     }

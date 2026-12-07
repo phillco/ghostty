@@ -1089,9 +1089,16 @@ private struct VerticalTabRowView: View {
         }
     }
 
-    /// The awaiting request or the failure, else the note, else nil (line 2
-    /// then says `Working` or `Idle`).
+    /// The awaiting request or the failure, a waiting row's line, else the
+    /// note, else nil (line 2 then says `Working` or `Idle`).
     private func primaryText(_ status: VerticalTabs.Agent.Display) -> Text? {
+        if status == .waiting {
+            let line = VerticalTabsAgentBadges.waitingLine(row.badge)
+            guard line.lead else { return line.detail.map { Text($0).foregroundColor(noteColor) } }
+            let lead = Text("Waiting").fontWeight(.medium).foregroundColor(Color.secondary)
+            guard let detail = line.detail else { return lead }
+            return lead + Text(" · ").foregroundColor(Color.secondary) + Text(detail).foregroundColor(Color.secondary)
+        }
         if status == .error {
             let lead = Text("Error").fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.error)
             guard let detail = VerticalTabsAgentBadges.errorLine(errorDetail: row.errorDetail, badge: row.badge).detail
@@ -1102,7 +1109,8 @@ private struct VerticalTabRowView: View {
             ? VerticalTabsAgentBadges.awaitingDetail(kind: row.awaitingKind, noteText: row.badge.primaryNoteText)
             : row.badge.noteText
         if status == .awaiting {
-            let lead = Text("Waiting").fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.amber)
+            let lead = Text(VerticalTabsAgentBadges.awaitingLead(hasDetail: detail != nil))
+                .fontWeight(.medium).foregroundColor(VerticalTabsAgentBadges.amber)
             guard let detail else { return lead }
             return lead + Text(" · ").foregroundColor(Color.secondary) + Text(detail).foregroundColor(noteColor)
         }
@@ -1114,6 +1122,7 @@ private struct VerticalTabRowView: View {
         switch status {
         case .awaiting: return row.badge.primaryProgress
         case .error: return VerticalTabsAgentBadges.errorLine(errorDetail: row.errorDetail, badge: row.badge).progress
+        case .waiting: return VerticalTabsAgentBadges.waitingLine(row.badge).progress
         case .working, .unread, .idle: return row.badge.progress
         }
     }
@@ -1132,7 +1141,9 @@ private struct VerticalTabRowView: View {
         let folder = parts.folder && !layout.showsProject ? self.folder : nil
         let progress = parts.progress ? progress(status) : nil
         let trailing = parts.trailing ? trailingBottom : .none
+        // `Waiting · 2 jobs` already says it.
         let showJobs = style.showJobs && row.badge.jobs > 0
+            && !(status == .waiting && VerticalTabsAgentBadges.waitingLine(row.badge).namesJobs)
         let spacing = style.metrics.itemSpacing
         let hasLeading = layout.showsInlineStatus || primary != nil || parts.word || progress != nil || folder != nil
         return HStack(spacing: 0) {
@@ -1144,7 +1155,7 @@ private struct VerticalTabRowView: View {
                         .frame(minWidth: 0, idealWidth: measured, alignment: .leading)
                         .layoutPriority(2)
                 } else if parts.word {
-                    Text(status.isActive ? "Working" : "Idle")
+                    Text(status.isActive ? "Working" : status == .waiting ? "Waiting" : "Idle")
                         .foregroundStyle(.secondary)
                         .fixedSize()
                 }
