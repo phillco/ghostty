@@ -4557,81 +4557,167 @@ fn writeConfigTemplate(path: []const u8) !void {
 /// Load configurations from the default configuration files. The default
 /// configuration file is at `$XDG_CONFIG_HOME/ghostty/config.ghostty`.
 ///
-/// On macOS, `$HOME/Library/Application Support/$CFBundleIdentifier/`
-/// is also loaded.
+/// Ghostty Phil builds then load `$XDG_CONFIG_HOME/ghostty-phil/`.
 ///
-/// The legacy `config` file (without extension) is first loaded,
-/// then `config.ghostty`.
+/// On macOS, `$HOME/Library/Application Support/$CFBundleIdentifier/`
+/// is loaded last.
+///
+/// In each location the legacy `config` file (without extension) is
+/// first loaded, then `config.ghostty`.
 pub fn loadDefaultFiles(self: *Config, alloc: Allocator) !void {
-    // Load XDG first
-    const legacy_xdg_path = try file_load.legacyDefaultXdgPath(alloc);
-    defer alloc.free(legacy_xdg_path);
-    const xdg_path = try file_load.defaultXdgPath(alloc);
-    defer alloc.free(xdg_path);
-    const xdg_loaded: bool = xdg_loaded: {
-        const legacy_xdg_action = self.loadOptionalFile(alloc, legacy_xdg_path);
-        const xdg_action = self.loadOptionalFile(alloc, xdg_path);
-        if (xdg_action != .not_found and legacy_xdg_action != .not_found) {
-            log.warn("both config files `{s}` and `{s}` exist.", .{ legacy_xdg_path, xdg_path });
-            log.warn("loading them both in that order", .{});
-            break :xdg_loaded true;
-        }
+    var arena = ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const alloc_arena = arena.allocator();
 
-        break :xdg_loaded xdg_action != .not_found or
-            legacy_xdg_action != .not_found;
+    const paths: DefaultPaths = .{
+        .xdg = .{
+            .legacy = try file_load.legacyDefaultXdgPath(alloc_arena),
+            .path = try file_load.defaultXdgPath(alloc_arena),
+        },
+        .phil_xdg = if (comptime file_load.phil_build) .{
+            .legacy = try file_load.legacyDefaultPhilXdgPath(alloc_arena),
+            .path = try file_load.defaultPhilXdgPath(alloc_arena),
+        } else null,
+        .app_support = if (comptime builtin.target.os.tag == .macos) .{
+            .legacy = try file_load.legacyDefaultAppSupportPath(alloc_arena),
+            // May equal `legacy`; loadDefaultPaths loads it once.
+            .path = try file_load.preferredAppSupportPath(alloc_arena),
+        } else null,
+    };
+    if (self.loadDefaultPaths(alloc, paths)) return;
+
+    // Nothing loaded: create a template. macOS creates it only in App Support.
+    const template = if (paths.app_support) |app_support| app_support.path else paths.xdg.path;
+    writeConfigTemplate(template) catch |err| {
+        log.warn("error creating template config file err={}", .{err});
+    };
+}
+
+/// The default config locations, in load order. Each loads `legacy`,
+/// then `path`.
+const DefaultPaths = struct {
+    xdg: Pair,
+    /// `$XDG_CONFIG_HOME/ghostty-phil/`, on Ghostty Phil builds.
+    phil_xdg: ?Pair = null,
+    /// macOS Application Support.
+    app_support: ?Pair = null,
+
+    const Pair = struct {
+        legacy: []const u8,
+        path: []const u8,
+    };
+};
+
+/// Loads `paths` in order. Returns whether any file was found.
+fn loadDefaultPaths(self: *Config, alloc: Allocator, paths: DefaultPaths) bool {
+    var found = false;
+    for ([_]?DefaultPaths.Pair{ paths.xdg, paths.phil_xdg, paths.app_support }) |maybe| {
+        const pair = maybe orelse continue;
+        const legacy_action = self.loadOptionalFile(alloc, pair.legacy);
+        const action: OptionalFileAction = if (std.mem.eql(u8, pair.legacy, pair.path))
+            .not_found
+        else
+            self.loadOptionalFile(alloc, pair.path);
+        if (action != .not_found and legacy_action != .not_found) {
+            log.warn("both config files `{s}` and `{s}` exist.", .{ pair.legacy, pair.path });
+            log.warn("loading them both in that order", .{});
+        }
+        if (action != .not_found or legacy_action != .not_found) found = true;
+    }
+    return found;
+}
+
+test "default files: ghostty < ghostty-phil < its local.ghostty; App Support last" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try td.dir.realPath(io, &root_buf)];
+    var arena = ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const alloc_arena = arena.allocator();
+    const join = struct {
+        fn f(a: Allocator, base: []const u8, sub: []const u8) []const u8 {
+            return std.fs.path.join(a, &.{ base, sub }) catch unreachable;
+        }
+    }.f;
+
+    for ([_][]const u8{ "ghostty", "ghostty-phil", "bin-shared", "AppSupport" }) |dir| {
+        try td.dir.createDirPath(io, dir);
+    }
+    const paths: DefaultPaths = .{
+        .xdg = .{
+            .legacy = join(alloc_arena, root, "ghostty/config"),
+            .path = join(alloc_arena, root, "ghostty/config.ghostty"),
+        },
+        .phil_xdg = .{
+            .legacy = join(alloc_arena, root, "ghostty-phil/config"),
+            .path = join(alloc_arena, root, "ghostty-phil/config.ghostty"),
+        },
+        .app_support = .{
+            .legacy = join(alloc_arena, root, "AppSupport/config"),
+            .path = join(alloc_arena, root, "AppSupport/config.ghostty"),
+        },
     };
 
-    // On macOS load the app support directory as well
-    if (comptime builtin.target.os.tag == .macos) {
-        const legacy_app_support_path = try file_load.legacyDefaultAppSupportPath(alloc);
-        defer alloc.free(legacy_app_support_path);
-        const app_support_path = try file_load.preferredAppSupportPath(alloc);
-        defer alloc.free(app_support_path);
-        const app_support_loaded: bool = loaded: {
-            const legacy_app_support_action = self.loadOptionalFile(
-                alloc,
-                legacy_app_support_path,
-            );
-
-            // The app support path and legacy may be the same, since we
-            // use the `preferred` call above. If its the same, avoid
-            // a double-load.
-            const app_support_action: OptionalFileAction = if (!std.mem.eql(
-                u8,
-                legacy_app_support_path,
-                app_support_path,
-            )) self.loadOptionalFile(
-                alloc,
-                app_support_path,
-            ) else .not_found;
-
-            if (app_support_action != .not_found and legacy_app_support_action != .not_found) {
-                log.warn(
-                    "both config files `{s}` and `{s}` exist.",
-                    .{ legacy_app_support_path, app_support_path },
-                );
-                log.warn("loading them both in that order", .{});
-                break :loaded true;
-            }
-
-            break :loaded app_support_action != .not_found or
-                legacy_app_support_action != .not_found;
-        };
-
-        // If both files are not found, then we create a template file.
-        // For macOS, we only create the template file in the app support
-        if (!app_support_loaded and !xdg_loaded) {
-            writeConfigTemplate(app_support_path) catch |err| {
-                log.warn("error creating template config file err={}", .{err});
-            };
+    const Check = struct {
+        fn runtime(p: DefaultPaths) !?u32 {
+            var cfg = try Config.default(testing.allocator);
+            defer cfg.deinit();
+            if (!cfg.loadDefaultPaths(testing.allocator, p)) return null;
+            try cfg.loadRecursiveFiles(testing.allocator);
+            try cfg.finalize();
+            try testing.expect(cfg._diagnostics.empty());
+            return cfg.@"abnormal-command-exit-runtime";
         }
-    } else {
-        if (!xdg_loaded) {
-            writeConfigTemplate(xdg_path) catch |err| {
-                log.warn("error creating template config file err={}", .{err});
-            };
-        }
-    }
+    };
+
+    // Nothing there: nothing found (the caller writes a template).
+    try testing.expectEqual(null, try Check.runtime(paths));
+
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty/config",
+        .data = "abnormal-command-exit-runtime = 1\n",
+    });
+    try testing.expectEqual(1, try Check.runtime(paths));
+
+    // A symlinked shared Ghostty Phil config overrides ghostty/. Its
+    // `?local.ghostty` resolves next to the link and may be absent.
+    try td.dir.writeFile(io, .{
+        .sub_path = "bin-shared/phil.ghostty",
+        .data = "abnormal-command-exit-runtime = 2\nconfig-file = ?local.ghostty\n",
+    });
+    try td.dir.symLink(io, "../bin-shared/phil.ghostty", "ghostty-phil/config.ghostty", .{});
+    try testing.expectEqual(2, try Check.runtime(paths));
+
+    // The legacy extensionless file loads first, so config.ghostty wins.
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty-phil/config",
+        .data = "abnormal-command-exit-runtime = 5\n",
+    });
+    try testing.expectEqual(2, try Check.runtime(paths));
+
+    // App Support still loads, after ghostty-phil/.
+    try td.dir.writeFile(io, .{
+        .sub_path = "AppSupport/config.ghostty",
+        .data = "abnormal-command-exit-runtime = 4\n",
+    });
+    try testing.expectEqual(4, try Check.runtime(paths));
+
+    // The machine-local file wins over everything: includes load last.
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty-phil/local.ghostty",
+        .data = "abnormal-command-exit-runtime = 3\n",
+    });
+    try testing.expectEqual(3, try Check.runtime(paths));
+
+    // Stock builds have no ghostty-phil/ entry: App Support over ghostty/.
+    var stock = paths;
+    stock.phil_xdg = null;
+    try testing.expectEqual(4, try Check.runtime(stock));
 }
 
 /// Load and parse the CLI args.
