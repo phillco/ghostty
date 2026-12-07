@@ -80,16 +80,21 @@ enum VerticalTabsConfigWriter {
 
     // MARK: Target
 
-    /// The file the menu edits: `GHOSTTY_CONFIG_PATH` when set, else the App
-    /// Support config core loads (`ghostty_config_app_support_path`). Never
-    /// stock Ghostty's XDG config: when only that exists, a new App Support
-    /// file would shadow it and take over Open Config, so this refuses.
+    /// The file the menu edits, first match wins:
+    /// 1. `GHOSTTY_CONFIG_PATH` (tests, harnesses).
+    /// 2. `philPath`: Ghostty Phil's XDG config, when it exists (`philTarget`).
+    /// 3. The App Support config core loads (`ghostty_config_app_support_path`).
+    ///
+    /// Never stock Ghostty's XDG config: when only that exists, a new App
+    /// Support file would shadow it and take over Open Config, so this refuses.
     ///
     /// - Parameter exists: true for anything at the path, a dangling symlink included.
     static func target(
-        configPath: String?, appSupportPath: String?, xdgPaths: [String], exists: (String) -> Bool
+        configPath: String?, philPath: String? = nil, appSupportPath: String?, xdgPaths: [String],
+        exists: (String) -> Bool
     ) -> Result<String, Failure> {
         if let configPath, !configPath.isEmpty { return .success(configPath) }
+        if let philPath { return .success(philPath) }
         guard let appSupportPath, !appSupportPath.isEmpty else {
             return .failure(.io("no App Support config path"))
         }
@@ -97,12 +102,57 @@ enum VerticalTabsConfigWriter {
         return .success(appSupportPath)
     }
 
+    static func xdgConfigHome(environment: [String: String] = ProcessInfo.processInfo.environment,
+                              home: String = NSHomeDirectory()) -> String {
+        environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (home as NSString).appendingPathComponent(".config")
+    }
+
     static func xdgPaths(environment: [String: String] = ProcessInfo.processInfo.environment,
                          home: String = NSHomeDirectory()) -> [String] {
-        let base = environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 }
-            ?? (home as NSString).appendingPathComponent(".config")
-        let dir = (base as NSString).appendingPathComponent("ghostty")
+        let dir = (xdgConfigHome(environment: environment, home: home) as NSString).appendingPathComponent("ghostty")
         return ["config.ghostty", "config"].map { (dir as NSString).appendingPathComponent($0) }
+    }
+
+    /// The file to edit in Ghostty Phil's config dir (`$XDG_CONFIG_HOME/ghostty-phil`),
+    /// or nil when core loads neither `config.ghostty` nor `config` there.
+    ///
+    /// Its `local.ghostty` when the main file is a symlink (a shared, tracked
+    /// config: never dirty it) or includes `local.ghostty` (which loads later
+    /// and would override the main file); else the main file itself.
+    /// `local.ghostty` may not exist yet, or be a symlink (`write` follows it).
+    static func philTarget(dir: String) -> String? {
+        let main = ["config.ghostty", "config"]
+            .map { (dir as NSString).appendingPathComponent($0) }
+            .first(where: isActive)
+        guard let main else { return nil }
+        let local = (dir as NSString).appendingPathComponent("local.ghostty")
+        var info = stat()
+        let isLink = lstat(main, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+        if isLink { return local }
+        let text = FileManager.default.contents(atPath: main).flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
+        return includes(local, text: text, dir: dir) ? local : main
+    }
+
+    /// Whether config `text` read from `dir` has a `config-file` line naming
+    /// `path` (relative to `dir`, `~/`, absolute; optional `?`; quoted).
+    static func includes(_ path: String, text: String, dir: String, home: String = NSHomeDirectory()) -> Bool {
+        let wanted = (path as NSString).standardizingPath
+        return text.split(whereSeparator: \.isNewline).contains { line in
+            let parts = line.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2,
+                  parts[0].trimmingCharacters(in: .whitespaces) == "config-file" else { return false }
+            // Like core: the line's quotes, then `?`, then the path's quotes.
+            func unquote(_ text: String) -> String {
+                text.count >= 2 && text.hasPrefix("\"") && text.hasSuffix("\"") ? String(text.dropFirst().dropLast()) : text
+            }
+            var value = unquote(parts[1].trimmingCharacters(in: .whitespaces))
+            if value.hasPrefix("?") { value.removeFirst() }
+            value = unquote(value)
+            if value.hasPrefix("~/") { value = (home as NSString).appendingPathComponent(String(value.dropFirst(2))) }
+            if !value.hasPrefix("/") { value = (dir as NSString).appendingPathComponent(value) }
+            return (value as NSString).standardizingPath == wanted
+        }
     }
 
     /// Whether anything is at `path`, without following a final symlink.
@@ -226,8 +276,9 @@ enum VerticalTabsConfigWriter {
         guard let ghostty = (NSApp.delegate as? AppDelegate)?.ghostty else { return }
         let appSupport = Ghostty.AllocatedString(ghostty_config_app_support_path()).string
         do {
+            let philDir = (xdgConfigHome() as NSString).appendingPathComponent("ghostty-phil")
             let path = try target(
-                configPath: ghostty.configPath, appSupportPath: appSupport,
+                configPath: ghostty.configPath, philPath: philTarget(dir: philDir), appSupportPath: appSupport,
                 xdgPaths: xdgPaths(), exists: isActive).get()
             try write(key, value: value, toFileAt: path)
         } catch {
