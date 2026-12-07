@@ -245,6 +245,18 @@ class AppDelegate: NSObject,
         // Start our update checker.
         updateController.startUpdater()
 
+        #if DEBUG
+        // `defaults write <bundle-id> GhosttyUpdateSimulator autoUpdate` drives
+        // the update UI without a feed (see UpdateSimulator's cases).
+        if let name = UserDefaults.standard.string(forKey: "GhosttyUpdateSimulator"),
+           let simulator = UpdateSimulator(name: name) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2)) { [weak self] in
+                guard let self else { return }
+                simulator.simulate(with: updateViewModel)
+            }
+        }
+        #endif
+
         // Register our service provider. This must happen after everything is initialized.
         NSApp.servicesProvider = ServiceProvider()
 

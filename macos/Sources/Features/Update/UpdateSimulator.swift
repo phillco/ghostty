@@ -1,4 +1,4 @@
-import Foundation
+import Cocoa
 import Sparkle
 
 /// Simulates various update scenarios for testing the update UI.
@@ -33,6 +33,15 @@ enum UpdateSimulator {
 
     /// Simulates auto-update flow: goes directly to installing state without showing intermediate UI
     case autoUpdate
+
+    init?(name: String) {
+        let all: [Self] = [
+            .happyPath, .notFound, .error, .slowDownload, .permissionRequest,
+            .cancelDuringDownload, .cancelDuringChecking, .installing, .autoUpdate,
+        ]
+        guard let match = all.first(where: { "\($0)" == name }) else { return nil }
+        self = match
+    }
 
     func simulate(with viewModel: UpdateViewModel) {
         switch self {
@@ -286,7 +295,12 @@ enum UpdateSimulator {
 
     private func simulateAutoUpdate(_ viewModel: UpdateViewModel) {
         let item = SUAppcastItem.empty()
-        item.setValue("x.x.x", forKey: "_displayVersionString")
-        simulateInstalling(viewModel, appcastItem: item)
+        item.setValue("1.4.1-dev", forKey: "_displayVersionString")
+        item.setValue("20261206183000", forKey: "_versionString")
+        // Like Sparkle's immediate-install block: quit through the normal
+        // terminate path (no relaunch, since nothing was really staged).
+        viewModel.state = .installing(.init(
+            appcastItem: item,
+            retryTerminatingApplication: { NSApp.terminate(nil) }))
     }
 }
