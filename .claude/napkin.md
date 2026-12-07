@@ -60,6 +60,8 @@
    Do instead: avoid reserved move commands; define terminal actions on terminal and mirror split <terminal> syntax for promote commands.
 4. **[2026-03-30] Native tab context menus target the clicked tab.**
    Do instead: wire insertion in TerminalWindow.configureTabContextMenuIfNeeded and targeting/validation in TerminalController together.
+5. **[2026-12-06] `model.state.confirm()` on a `@Published` enum is an in-place mutation: the new value isn't stored until the method returns.**
+   Do instead: any side effect that reads the model back (e.g. `NSApp.terminate` → `applicationShouldTerminate`) must be deferred with `DispatchQueue.main.async`. Debug builds can drive the update UI with `defaults write <bundle-id> GhosttyUpdateSimulator autoUpdate`.
 
 ## From the message-jump-search job (2026-11-02)
 
