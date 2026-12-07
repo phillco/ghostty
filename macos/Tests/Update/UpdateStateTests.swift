@@ -127,7 +127,7 @@ struct UpdateStateTests {
 
     // MARK: - Staged auto-update
 
-    @Test func testRestartConfirmSkipsQuitWarning() {
+    @MainActor @Test func testRestartConfirmSkipsQuitWarning() async {
         var restarted = false
         var state: UpdateState = .installing(.init(
             appcastItem: .empty(),
@@ -137,11 +137,14 @@ struct UpdateStateTests {
         #expect(state.isHidden == false)
 
         state.confirm()
-        #expect(restarted)
+        // The state is already updated by the time the restart runs.
         #expect(state.shouldTerminateWithoutWarning == true)
+        #expect(!restarted)
+        await drainMainQueue()
+        #expect(restarted)
     }
 
-    @Test func testDismissStagedInstallHidesPillOnly() {
+    @MainActor @Test func testDismissStagedInstallHidesPillOnly() async {
         var restarted = false
         var state: UpdateState = .installing(.init(
             appcastItem: .empty(),
@@ -153,8 +156,11 @@ struct UpdateStateTests {
 
         // Check for Updates' alert can still restart from a dismissed pill.
         state.confirm()
-        #expect(restarted)
+        // The state is already updated by the time the restart runs.
         #expect(state.shouldTerminateWithoutWarning == true)
+        #expect(!restarted)
+        await drainMainQueue()
+        #expect(restarted)
     }
 
     @Test func testDismissIgnoresManualInstall() {
@@ -162,5 +168,12 @@ struct UpdateStateTests {
         state.dismissStagedInstall()
         #expect(state.isHidden == false)
         #expect(state.shouldTerminateWithoutWarning)
+    }
+
+    @MainActor
+    private func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 }

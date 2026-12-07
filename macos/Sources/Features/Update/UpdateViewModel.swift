@@ -279,7 +279,11 @@ enum UpdateState: Equatable {
             suppressTerminationWarnings.appcastItem = nil
             suppressTerminationWarnings.isDismissed = false
             self = .installing(suppressTerminationWarnings)
-            installing.retryTerminatingApplication()
+            // Defer: callers mutate a @Published state in place, which isn't
+            // written back until this returns. Terminating synchronously would
+            // make applicationShouldTerminate read the old state and prompt.
+            let retry = installing.retryTerminatingApplication
+            DispatchQueue.main.async { retry() }
         default:
             break
         }
