@@ -579,9 +579,9 @@ extension VerticalTabs.Agent {
         /// An `active` note draws nothing on its own; the tooltip has its text.
         var isEmpty: Bool { (kind == nil || kind == .active) && icon == nil && progress == nil && jobs == 0 }
 
-        /// A waiting row's own task count (its clock has no note to show).
+        /// A waiting row's task count beside its clock, unless a note's progress has the slot.
         private var taskCount: String? {
-            kind == .waiting && noteState == nil && progress == nil && tasks.count > 1 ? "\(tasks.count)" : nil
+            kind == .waiting && progress == nil && tasks.count > 1 ? "\(tasks.count)" : nil
         }
 
         /// `⚙2`, `1/3`, or both; a bare waiting badge's task count.
@@ -657,6 +657,16 @@ extension VerticalTabs.Agent {
     }
 
     static let activeJobStatuses: Set<String> = ["running", "finishing", "blocked"]
+
+    /// Any session busy (working, awaiting, waiting) or with live background
+    /// tasks or active child jobs, whatever its status (`unknown` included):
+    /// Close Idle Tabs spares its tab.
+    static func hasLiveWork(_ sessions: [Session]) -> Bool {
+        sessions.contains { session in
+            (Display(session)?.isBusy ?? false) || !session.bgTasks.isEmpty
+                || session.childJobs.contains { activeJobStatuses.contains($0.status) }
+        }
+    }
 
     /// A session's note, unless it's stale, or a nudger note a wait has made
     /// obsolete (agentd marks those stale; this guards older daemons).
@@ -742,7 +752,7 @@ extension VerticalTabs.Agent {
             details: details,
             primaryKey: primary.key,
             errorDetail: display == .error ? oneLine(primary.errorDetail) ?? "" : "",
-            hasActiveSplit: unique.contains { Display($0)?.isBusy ?? false } || !tasks.isEmpty || !jobs.isEmpty,
+            hasActiveSplit: hasLiveWork(unique),
             bgTasks: tasks,
             waitSince: waitSince)
     }

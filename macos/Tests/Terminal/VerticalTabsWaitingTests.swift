@@ -131,10 +131,15 @@ struct VerticalTabsWaitingTests {
         tabs[3].agent = Agent.summary(of: [session("j", .idle, jobs: [.init(name: "build")])])
         // Idle with a finished job: closable.
         tabs[4].agent = Agent.summary(of: [session("d", .idle, jobs: [.init(name: "old", status: "done")])])
+        // An `unknown` status still carrying live work: no summary, still spared.
+        let unknown = [session("u", .unknown, tasks: [task("1", "x")])]
+        #expect(Agent.summary(of: unknown) == nil)
+        tabs[5].hasLiveWork = Agent.hasLiveWork(unknown)
         #expect(tabs[1].agent?.display == .waiting)
         #expect(tabs[1].agent?.primaryKey == "bg")
         let sections = VerticalTabs.sections(tabs: tabs, pins: [])
-        #expect(sections.idleTabIDs(olderThan: 3_600, now: now, selectedID: nil) == [id(4), id(5)])
+        #expect(sections.idleTabIDs(olderThan: 3_600, now: now, selectedID: nil) == [id(4)])
+        #expect(!Agent.hasLiveWork([session("u", .unknown, jobs: [.init(name: "old", status: "done")])]))
     }
 
     @Test func closeIdleTabsRechecksAfterTheConfirmation() throws {
@@ -210,6 +215,11 @@ struct VerticalTabsWaitingTests {
         let two = try summary(session("w", .waiting, jobs: [.init(name: "a"), .init(name: "b", status: "blocked")]))
         #expect(VerticalTabsAgentBadges.waitingLine(two.badge) == .init(lead: true, detail: "2 jobs", namesJobs: true))
         #expect(VerticalTabsAgentBadges.statusText(row(two)) == "Waiting · 2 jobs")
+        // A blocked job keeps its amber pill; running-only jobs drop the duplicate.
+        #expect(!VerticalTabsAgentBadges.hidesJobsPill(.waiting, badge: two.badge))
+        let running = try summary(session("w", .waiting, jobs: [.init(name: "a"), .init(name: "b")]))
+        #expect(VerticalTabsAgentBadges.hidesJobsPill(.waiting, badge: running.badge))
+        #expect(!VerticalTabsAgentBadges.hidesJobsPill(.working, badge: running.badge))
         // Nothing to name: a bare `Waiting`.
         let bare = try summary(session("w", .waiting))
         #expect(VerticalTabsAgentBadges.waitingLine(bare.badge) == .init(lead: true))
@@ -281,7 +291,14 @@ struct VerticalTabsWaitingTests {
         let jobs = try summary(session("w", .waiting, note: .init(state: "active", text: "x"), jobs: [.init(name: "j")]))
         #expect(jobs.badge.kind == .waiting)
         #expect(jobs.badge.text == "⚙1")
-        // A sibling's `done` note doesn't make the row look finished.
+        // A live note keeps the count; a note's progress takes its place.
+        let noted = try summary(session("w", .waiting, note: .init(state: "waiting", text: "Reviewing"),
+                                        jobs: [.init(name: "j")], tasks: [task("1", "a"), task("2", "b")]))
+        #expect(noted.badge.text == "2 ⚙1")
+        let progressed = try summary(session("w", .waiting, note: .init(state: "waiting", text: "R", progress: "1/3"),
+                                             tasks: [task("1", "a"), task("2", "b")]))
+        #expect(progressed.badge.text == "1/3")
+                // A sibling's `done` note doesn't make the row look finished.
         let done = try summary(session("w", .waiting, tasks: [task("1", "a")]),
                                session("i", .idle, note: .init(state: "done", text: "Merged", icon: "✅")))
         #expect(done.badge.kind == .waiting)

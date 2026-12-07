@@ -282,6 +282,9 @@ enum VerticalTabs {
         var claimedPlacementKey: String?
         /// Live agent state from `agentd` across this tab's splits; nil without one.
         var agent: Agent.Summary?
+        /// `Agent.hasLiveWork` over its splits' sessions, kept apart from `agent`,
+        /// which an all-`unknown` tab lacks.
+        var hasLiveWork = false
         /// The unread/activity bar, apart from `agent`: it survives an
         /// `unknown` status, which yields no summary.
         var agentEdge: Agent.EdgeMark?
@@ -321,7 +324,7 @@ enum VerticalTabs {
             let cutoff = now.addingTimeInterval(-interval)
             return open.compactMap { tab in
                 guard !tab.isSelected, tab.id != selectedID,
-                      tab.agent?.hasActiveSplit != true, tab.agent?.display != .error,
+                      !tab.hasLiveWork, tab.agent?.hasActiveSplit != true, tab.agent?.display != .error,
                       let idleSince = tab.idleSince, idleSince <= cutoff else { return nil }
                 return tab.id
             }

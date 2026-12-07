@@ -1141,9 +1141,9 @@ private struct VerticalTabRowView: View {
         let folder = parts.folder && !layout.showsProject ? self.folder : nil
         let progress = parts.progress ? progress(status) : nil
         let trailing = parts.trailing ? trailingBottom : .none
-        // `Waiting · 2 jobs` already says it.
+        // `Waiting · 2 jobs` already says it, unless one is blocked.
         let showJobs = style.showJobs && row.badge.jobs > 0
-            && !(status == .waiting && VerticalTabsAgentBadges.waitingLine(row.badge).namesJobs)
+            && !VerticalTabsAgentBadges.hidesJobsPill(status, badge: row.badge)
         let spacing = style.metrics.itemSpacing
         let hasLeading = layout.showsInlineStatus || primary != nil || parts.word || progress != nil || folder != nil
         return HStack(spacing: 0) {

@@ -234,6 +234,12 @@ enum VerticalTabsAgentBadges {
         }
     }
 
+    /// Whether a row drops its `⚙N` pill: only a waiting line that already
+    /// names the jobs, and never while one is blocked (the amber warning stays).
+    static func hidesJobsPill(_ status: VerticalTabs.Agent.Display, badge: VerticalTabs.Agent.Badge) -> Bool {
+        status == .waiting && !badge.hasBlockedJob && waitingLine(badge).namesJobs
+    }
+
     /// Line 2's status mark, in the leading rail or just after a project
     /// icon: awaiting, error, working, waiting's clock, the note's state, else a quiet idle dot.
     struct LineStatusMark: View {

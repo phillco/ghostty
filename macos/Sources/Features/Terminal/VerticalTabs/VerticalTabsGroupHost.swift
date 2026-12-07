@@ -447,6 +447,7 @@ final class VerticalTabsGroupHost {
             var agent: VerticalTabs.Agent.Summary?
             var agentEdge: VerticalTabs.Agent.EdgeMark?
             var agentLastActive: Date?
+            var hasLiveWork = false
             // The title is the focused split's, so its platform comes from that
             // split's session too, not whichever split's status ranks highest.
             var focusedProvider: String?
@@ -460,6 +461,7 @@ final class VerticalTabsGroupHost {
                 }
                 sessionKeys[ObjectIdentifier(window)] = sessions.map(\.key)
                 agent = VerticalTabs.Agent.summary(of: sessions)
+                hasLiveWork = VerticalTabs.Agent.hasLiveWork(sessions)
                 agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
                 agentLastActive = VerticalTabs.Agent.date(ms: sessions.compactMap(\.lastActivityMs).max())
                 titleSession = sessions.first
@@ -488,6 +490,7 @@ final class VerticalTabsGroupHost {
                 claimedPinKey: tracker.claimedPinKey,
                 claimedPlacementKey: tracker.claimedPlacementKey,
                 agent: agent,
+                hasLiveWork: hasLiveWork,
                 agentEdge: agentEdge,
                 groupID: tracker.claimedGroupID
             )
