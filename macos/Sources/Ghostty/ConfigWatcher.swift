@@ -48,7 +48,7 @@ final class ConfigWatcher {
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
         self.stream = stream
-        Ghostty.logger.info("watching config: \(String(describing: self.watching))")
+        Ghostty.logger.info("watching config: \(String(describing: self.watching), privacy: .public)")
     }
 
     func stop() {
@@ -70,8 +70,9 @@ final class ConfigWatcher {
     }
 
     private func handle(_ paths: [String]) {
-        guard paths.contains(where: watching.matches) else { return }
-        Ghostty.logger.info("config files changed, reloading")
+        let changed = paths.filter(watching.matches)
+        guard !changed.isEmpty else { return }
+        Ghostty.logger.info("config files changed, reloading: \(changed, privacy: .public)")
         onChange()
         // A new symlink may point somewhere we aren't watching yet. Restart
         // outside this callback; releasing a stream from its own callback is unsafe.
