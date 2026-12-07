@@ -120,6 +120,33 @@ struct VerticalTabsConfigWriterTests {
         #expect(try result.get() == "/as/config.ghostty")
     }
 
+    @Test func philPathBeatsAppSupportButNotConfigPath() throws {
+        let phil = VerticalTabsConfigWriter.target(
+            configPath: nil, philPath: "/x/ghostty-phil/local.ghostty", appSupportPath: "/as/config.ghostty",
+            xdgPaths: ["/x/ghostty/config"]) { _ in true }
+        #expect(try phil.get() == "/x/ghostty-phil/local.ghostty")
+        let env = VerticalTabsConfigWriter.target(
+            configPath: "/tmp/test.ghostty", philPath: "/x/ghostty-phil/local.ghostty",
+            appSupportPath: "/as/config.ghostty", xdgPaths: []) { _ in true }
+        #expect(try env.get() == "/tmp/test.ghostty")
+    }
+
+    @Test func includesLocal() {
+        let dir = "/h/.config/ghostty-phil", local = "/h/.config/ghostty-phil/local.ghostty"
+        func check(_ text: String) -> Bool {
+            VerticalTabsConfigWriter.includes(local, text: text, dir: dir, home: "/h")
+        }
+        #expect(check("config-file = ?local.ghostty\n"))
+        #expect(check("a = 1\n  config-file=local.ghostty\n"))
+        #expect(check("config-file = \"?./local.ghostty\"\n"))
+        #expect(check("config-file = ?\"./local.ghostty\"\n"))
+        #expect(check("config-file = ?~/.config/ghostty-phil/local.ghostty\n"))
+        #expect(check("config-file = /h/.config/ghostty-phil/local.ghostty\r\n"))
+        #expect(!check("# config-file = ?local.ghostty\n"))
+        #expect(!check("config-file = ?~/.config/ghostty-local.ghostty\n"))
+        #expect(!check("config-file = ?other/local.ghostty\n"))
+    }
+
     // MARK: Files
 
     private func tempDir() throws -> String {
@@ -223,5 +250,84 @@ struct VerticalTabsConfigWriterTests {
         #expect(try VerticalTabsConfigWriter.write("k", value: "w", toFileAt: path))
         #expect(read(path) == "k = w\n")
         #expect(try FileManager.default.contentsOfDirectory(atPath: (path as NSString).deletingLastPathComponent) == ["config.ghostty"])
+    }
+
+    // MARK: ~/.config/ghostty-phil
+
+    private func philFixture() throws -> (root: String, phil: String, local: String) {
+        let root = try tempDir()
+        let phil = (root as NSString).appendingPathComponent(".config/ghostty-phil")
+        try FileManager.default.createDirectory(atPath: phil, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            atPath: (root as NSString).appendingPathComponent("bin-shared/ghostty"), withIntermediateDirectories: true)
+        return (root, phil, (phil as NSString).appendingPathComponent("local.ghostty"))
+    }
+
+    @Test func philTargetNeedsAMainConfig() throws {
+        let (root, phil, _) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        #expect(VerticalTabsConfigWriter.philTarget(dir: phil) == nil)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: (root as NSString).appendingPathComponent("missing")) == nil)
+        // A lone local.ghostty, or an empty config, isn't loaded by core.
+        try "k = v\n".write(toFile: (phil as NSString).appendingPathComponent("local.ghostty"),
+                             atomically: false, encoding: .utf8)
+        FileManager.default.createFile(atPath: (phil as NSString).appendingPathComponent("config.ghostty"),
+                                       contents: Data())
+        #expect(VerticalTabsConfigWriter.philTarget(dir: phil) == nil)
+    }
+
+    @Test func philRegularConfigIsEditedDirectly() throws {
+        let (root, phil, local) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let main = (phil as NSString).appendingPathComponent("config.ghostty")
+        try "font-size = 12\n".write(toFile: main, atomically: false, encoding: .utf8)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: phil) == main)
+
+        // Once it includes local.ghostty, that file loads later and would win.
+        try "font-size = 12\nconfig-file = ?local.ghostty\n".write(toFile: main, atomically: false, encoding: .utf8)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: phil) == local)
+
+        // The legacy extensionless name counts as well.
+        try FileManager.default.removeItem(atPath: main)
+        let legacy = (phil as NSString).appendingPathComponent("config")
+        try "font-size = 12\n".write(toFile: legacy, atomically: false, encoding: .utf8)
+        #expect(VerticalTabsConfigWriter.philTarget(dir: phil) == legacy)
+    }
+
+    /// The shared config stays clean: toggles land in a new local.ghostty.
+    @Test func philSymlinkedConfigWritesLocal() throws {
+        let (root, phil, local) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let shared = (root as NSString).appendingPathComponent("bin-shared/ghostty/phil.ghostty")
+        let sharedText = "vertical-tabs-group-by-project = false\nconfig-file = ?local.ghostty\n"
+        try sharedText.write(toFile: shared, atomically: false, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: (phil as NSString).appendingPathComponent("config.ghostty"), withDestinationPath: shared)
+
+        let target = try #require(VerticalTabsConfigWriter.philTarget(dir: phil))
+        #expect(target == local)
+        #expect(!FileManager.default.fileExists(atPath: local))
+        #expect(try VerticalTabsConfigWriter.write("vertical-tabs-group-by-project", value: "true", toFileAt: target))
+        #expect(read(local) == "vertical-tabs-group-by-project = true\n")
+        #expect(read(shared) == sharedText)
+    }
+
+    @Test func philSymlinkedLocalIsWrittenThrough() throws {
+        let (root, phil, local) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let shared = (root as NSString).appendingPathComponent("bin-shared/ghostty/phil.ghostty")
+        try "config-file = ?local.ghostty\n".write(toFile: shared, atomically: false, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: (phil as NSString).appendingPathComponent("config.ghostty"), withDestinationPath: shared)
+        let dotfiles = (root as NSString).appendingPathComponent("dotfiles/ghostty/phil.local.ghostty")
+        try FileManager.default.createSymbolicLink(atPath: local, withDestinationPath: dotfiles)
+
+        // Dangling at first: the target is created, the link kept.
+        let target = try #require(VerticalTabsConfigWriter.philTarget(dir: phil))
+        try VerticalTabsConfigWriter.write("vertical-tabs-show-jobs", value: "false", toFileAt: target)
+        try VerticalTabsConfigWriter.write("vertical-tabs-row-style", value: "compact", toFileAt: target)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: local) == dotfiles)
+        #expect(read(dotfiles) == "vertical-tabs-show-jobs = false\nvertical-tabs-row-style = compact\n")
+        #expect(read(shared) == "config-file = ?local.ghostty\n")
     }
 }

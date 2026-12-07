@@ -14,6 +14,7 @@ const global = @import("../global.zig");
 /// On macOS, both XDG and AppSupport paths are valid. Because Ghostty
 /// prioritizes AppSupport over XDG, we will use AppSupport if it exists,
 /// followed by XDG if it exists, and finally AppSupport if neither exist.
+/// Ghostty Phil builds check `$XDG_CONFIG_HOME/ghostty-phil/` between them.
 /// For the existence check, we also prefer non-empty files over empty
 /// files.
 ///
@@ -121,12 +122,17 @@ fn configPath(alloc_arena: Allocator) !ConfigPathResult {
 /// Returns a const list of possible paths the main config file could be
 /// in for the current OS.
 fn configPathCandidates(alloc_arena: Allocator) ![]const []const u8 {
-    var paths: std.ArrayList([]const u8) = try .initCapacity(alloc_arena, 4);
+    var paths: std.ArrayList([]const u8) = try .initCapacity(alloc_arena, 6);
     errdefer paths.deinit(alloc_arena);
 
     if (comptime builtin.target.os.tag == .macos) {
         paths.appendAssumeCapacity(try file_load.defaultAppSupportPath(alloc_arena));
         paths.appendAssumeCapacity(try file_load.legacyDefaultAppSupportPath(alloc_arena));
+    }
+
+    if (comptime file_load.phil_build) {
+        paths.appendAssumeCapacity(try file_load.defaultPhilXdgPath(alloc_arena));
+        paths.appendAssumeCapacity(try file_load.legacyDefaultPhilXdgPath(alloc_arena));
     }
 
     paths.appendAssumeCapacity(try file_load.defaultXdgPath(alloc_arena));
