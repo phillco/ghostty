@@ -2,18 +2,16 @@ import CoreServices
 import Foundation
 
 /// Reloads the configuration when its files change: anything under the XDG
-/// `ghostty` dir (config, themes), and the App Support config files.
-/// Symlinked config files are followed: their targets are watched by exact path.
+/// `ghostty` dir (config, themes), `ghostty-local.ghostty` beside it, the
+/// config files in `ghostty-phil/` and App Support, and the targets of any
+/// symlinks among them. See `WatchSet.compute`.
 final class ConfigWatcher {
     /// Matches `bundle_id` in src/build_config.zig, which picks the App Support dir.
     private static let appSupportBundleID = "io.phillip.ghostty-phil"
 
     private let onChange: () -> Void
     private var stream: FSEventStreamRef?
-    /// Any change under these directories counts.
-    private var dirs: [String] = []
-    /// Only these exact files count (App Support config, symlink targets outside `dirs`).
-    private var files: Set<String> = []
+    private var watching = WatchSet()
 
     init(onChange: @escaping () -> Void) {
         self.onChange = onChange
@@ -23,8 +21,8 @@ final class ConfigWatcher {
 
     func start() {
         stop()
-        computePaths()
-        let roots = dirs + files.map { ($0 as NSString).deletingLastPathComponent }
+        watching = Self.currentWatchSet()
+        let roots = watching.roots
         guard !roots.isEmpty else { return }
 
         var context = FSEventStreamContext(
@@ -39,7 +37,7 @@ final class ConfigWatcher {
         }
         guard let stream = FSEventStreamCreate(
             nil, callback, &context,
-            Array(Set(roots)) as CFArray,
+            roots as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.3, // latency: coalesces an editor's write/rename burst into one reload
             FSEventStreamCreateFlags(
@@ -50,7 +48,7 @@ final class ConfigWatcher {
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
         self.stream = stream
-        Ghostty.logger.info("watching config: dirs=\(self.dirs) files=\(self.files)")
+        Ghostty.logger.info("watching config: \(String(describing: self.watching))")
     }
 
     func stop() {
@@ -61,62 +59,171 @@ final class ConfigWatcher {
         self.stream = nil
     }
 
-    private func computePaths() {
-        let fm = FileManager.default
-        var dirs: [String] = []
-        var files: Set<String> = []
-
-        // The XDG dir holds only config, so anything in it counts (themes/, etc.).
+    private static func currentWatchSet() -> WatchSet {
         let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
             .flatMap { $0.isEmpty ? nil : $0 }
             ?? (NSHomeDirectory() as NSString).appendingPathComponent(".config")
-        let xdgDir = (xdg as NSString).appendingPathComponent("ghostty")
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: xdgDir, isDirectory: &isDir), isDir.boolValue {
-            let real = (xdgDir as NSString).resolvingSymlinksInPath
-            dirs.append(real)
-            for name in (try? fm.contentsOfDirectory(atPath: xdgDir)) ?? [] {
-                let path = (xdgDir as NSString).appendingPathComponent(name)
-                guard (try? fm.destinationOfSymbolicLink(atPath: path)) != nil else { continue }
-                let target = (path as NSString).resolvingSymlinksInPath
-                if !target.hasPrefix(real + "/") { files.insert(target) }
-            }
-        }
-
-        // App Support also holds app state (window-snapshot.json), so only the
-        // config files themselves count. Listed even if absent, to catch creation.
-        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            let dir = support.appendingPathComponent(Self.appSupportBundleID).path
-            if fm.fileExists(atPath: dir) {
-                for name in ["config.ghostty", "config"] {
-                    let path = (dir as NSString).appendingPathComponent(name)
-                    files.insert((path as NSString).resolvingSymlinksInPath)
-                }
-            }
-        }
-
-        self.dirs = dirs
-        self.files = files
+        let appSupport = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(appSupportBundleID).path
+        return WatchSet.compute(xdgConfigHome: xdg, appSupportDir: appSupport)
     }
 
     private func handle(_ paths: [String]) {
-        let relevant = paths.contains { path in
-            let name = (path as NSString).lastPathComponent
-            // Editor temp/swap files (vim also probes writability with "4913").
-            if name.hasPrefix(".") || name.hasSuffix("~") || name.hasSuffix(".swp")
-                || name.hasSuffix(".swx") || name == "4913" { return false }
-            return files.contains(path) || dirs.contains { path.hasPrefix($0 + "/") }
-        }
-        guard relevant else { return }
+        guard paths.contains(where: watching.matches) else { return }
         Ghostty.logger.info("config files changed, reloading")
         onChange()
         // A new symlink may point somewhere we aren't watching yet. Restart
         // outside this callback; releasing a stream from its own callback is unsafe.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let (oldDirs, oldFiles) = (dirs, files)
-            computePaths()
-            if dirs != oldDirs || files != oldFiles { start() }
+            if Self.currentWatchSet() != watching { start() }
+        }
+    }
+}
+
+extension ConfigWatcher {
+    /// The paths whose changes reload the config. All are canonical (real)
+    /// paths, as FSEvents reports them; files that don't exist yet are kept
+    /// under their real parent so their creation counts.
+    struct WatchSet: Equatable, CustomStringConvertible {
+        /// Any change under these counts (the XDG `ghostty` dir, `themes`).
+        var dirs: Set<String> = []
+        /// Only `config` and `*.ghostty` directly inside count: these dirs
+        /// may hold other state (App Support's window-snapshot.json).
+        var configDirs: Set<String> = []
+        /// These exact paths count.
+        var files: Set<String> = []
+
+        var description: String {
+            "dirs=\(dirs.sorted()) configDirs=\(configDirs.sorted()) files=\(files.sorted())"
+        }
+
+        /// The directories to stream events from: the nearest existing
+        /// ancestor of each watched path, deduplicated.
+        var roots: [String] {
+            let parents = files.map { ($0 as NSString).deletingLastPathComponent }
+            let all = Set((Array(dirs) + Array(configDirs) + parents).map(Self.existingAncestor))
+            // Drop roots inside another root: the stream is recursive.
+            return all.filter { root in !all.contains { root.hasPrefix($0 + "/") } }.sorted()
+        }
+
+        func matches(_ path: String) -> Bool {
+            let name = (path as NSString).lastPathComponent
+            // Editor temp/swap files (vim also probes writability with "4913").
+            if name.hasPrefix(".") || name.hasSuffix("~") || name.hasSuffix(".swp")
+                || name.hasSuffix(".swx") || name == "4913" { return false }
+            if files.contains(path) || dirs.contains(where: { path.hasPrefix($0 + "/") }) { return true }
+            let parent = (path as NSString).deletingLastPathComponent
+            return configDirs.contains(parent) && Self.isConfigName(name)
+        }
+
+        static func isConfigName(_ name: String) -> Bool {
+            name == "config" || name.hasSuffix(".ghostty")
+        }
+
+        /// - Parameters:
+        ///   - xdgConfigHome: `$XDG_CONFIG_HOME` (or `~/.config`).
+        ///   - appSupportDir: this build's App Support dir; watched only if it exists.
+        static func compute(xdgConfigHome: String, appSupportDir: String?,
+                            fileManager fm: FileManager = .default) -> WatchSet {
+            var set = WatchSet()
+
+            // The XDG `ghostty` dir holds only config, so anything in it counts.
+            // Symlinks inside (`themes`, `config.ghostty`) are followed one level.
+            let ghostty = linkPath((xdgConfigHome as NSString).appendingPathComponent("ghostty"))
+            set.files.insert(ghostty) // the dir or link itself: repointing or creating it
+            if Self.isDirectory(ghostty) {
+                let real = canonical(ghostty)
+                set.dirs.insert(real)
+                for name in (try? fm.contentsOfDirectory(atPath: real)) ?? [] {
+                    set.addSymlinkTarget(of: (real as NSString).appendingPathComponent(name), fileManager: fm)
+                }
+            }
+
+            // Machine-local overrides beside it, typically included with
+            // `config-file = ?~/.config/ghostty-local.ghostty`; may appear later.
+            let local = linkPath((xdgConfigHome as NSString).appendingPathComponent("ghostty-local.ghostty"))
+            set.files.insert(local)
+            set.addSymlinkTarget(of: local, fileManager: fm)
+
+            // Ghostty Phil's own config dir: `config.ghostty` (often a link into
+            // shared dotfiles) and `local.ghostty`, even before they exist.
+            let phil = linkPath((xdgConfigHome as NSString).appendingPathComponent("ghostty-phil"))
+            set.files.insert(phil)
+            set.addConfigDir(phil, fileManager: fm)
+
+            // App Support also holds app state, so only its config files count.
+            if let appSupportDir, fm.fileExists(atPath: appSupportDir) {
+                set.addConfigDir(linkPath(appSupportDir), fileManager: fm)
+            }
+            return set
+        }
+
+        private mutating func addConfigDir(_ path: String, fileManager fm: FileManager) {
+            // The link's own dir catches a dir that doesn't exist yet.
+            configDirs.insert(path)
+            guard Self.isDirectory(path) else { return }
+            let real = Self.canonical(path)
+            configDirs.insert(real)
+            for name in (try? fm.contentsOfDirectory(atPath: real)) ?? [] where Self.isConfigName(name) {
+                addSymlinkTarget(of: (real as NSString).appendingPathComponent(name), fileManager: fm)
+            }
+        }
+
+        /// If `path` is a symlink, watches its target: a whole dir (themes),
+        /// or the file, even if it dangles. Targets already watched are skipped.
+        private mutating func addSymlinkTarget(of path: String, fileManager fm: FileManager) {
+            guard let destination = try? fm.destinationOfSymbolicLink(atPath: path) else { return }
+            let absolute = destination.hasPrefix("/")
+                ? destination
+                : ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(destination)
+            let target = Self.canonical(absolute)
+            if dirs.contains(where: { target == $0 || target.hasPrefix($0 + "/") }) { return }
+            if Self.isDirectory(target) { dirs.insert(target) } else { files.insert(target) }
+        }
+
+        // MARK: Paths
+
+        /// `path` with every symlink resolved. A missing tail (or a dangling
+        /// link) is kept as is under its nearest real ancestor.
+        static func canonical(_ path: String) -> String {
+            var tail: [String] = []
+            var current = (path as NSString).standardizingPath
+            while true {
+                if let real = realpath(current, nil) {
+                    defer { free(real) }
+                    return tail.reversed().reduce(String(cString: real)) {
+                        ($0 as NSString).appendingPathComponent($1)
+                    }
+                }
+                let parent = (current as NSString).deletingLastPathComponent
+                if parent == current || parent.isEmpty { return path }
+                tail.append((current as NSString).lastPathComponent)
+                current = parent
+            }
+        }
+
+        /// `path` with its parent resolved but not itself: a symlink's own path.
+        static func linkPath(_ path: String) -> String {
+            let standard = (path as NSString).standardizingPath
+            return (canonical((standard as NSString).deletingLastPathComponent) as NSString)
+                .appendingPathComponent((standard as NSString).lastPathComponent)
+        }
+
+        static func existingAncestor(_ path: String) -> String {
+            var current = path
+            while !FileManager.default.fileExists(atPath: current) {
+                let parent = (current as NSString).deletingLastPathComponent
+                if parent == current || parent.isEmpty { break }
+                current = parent
+            }
+            return current
+        }
+
+        static func isDirectory(_ path: String) -> Bool {
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
         }
     }
 }
