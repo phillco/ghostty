@@ -13,6 +13,8 @@ enum VerticalTabsConfigWriter {
     enum Failure: Error, Equatable, CustomStringConvertible {
         /// Only the XDG config exists: an App Support file would shadow it.
         case onlyXDG(String)
+        /// Ghostty Phil's config is shared (a symlink) and includes no local file.
+        case sharedPhil(String)
         case symlinkLoop(String)
         case notRegularFile(String)
         /// The file changed while we edited it; nothing was written.
@@ -23,6 +25,8 @@ enum VerticalTabsConfigWriter {
             switch self {
             case .onlyXDG(let path):
                 return "the config lives at \(path); add vertical-tabs-* keys there by hand"
+            case .sharedPhil(let path):
+                return "\(path) is shared; add `config-file = ?local.ghostty` to it to save menu choices locally"
             case .symlinkLoop(let path): return "symlink loop at \(path)"
             case .notRegularFile(let path): return "\(path) is not a regular file"
             case .changedUnderneath(let path): return "\(path) changed while saving"
@@ -82,7 +86,8 @@ enum VerticalTabsConfigWriter {
 
     /// The file the menu edits, first match wins:
     /// 1. `GHOSTTY_CONFIG_PATH` (tests, harnesses).
-    /// 2. `philPath`: Ghostty Phil's XDG config, when it exists (`philTarget`).
+    /// 2. `phil`: Ghostty Phil's XDG config, when core loads one (`philTarget`);
+    ///    a refusal there stands, so App Support can't take a shared write.
     /// 3. The App Support config core loads (`ghostty_config_app_support_path`).
     ///
     /// Never stock Ghostty's XDG config: when only that exists, a new App
@@ -90,11 +95,11 @@ enum VerticalTabsConfigWriter {
     ///
     /// - Parameter exists: true for anything at the path, a dangling symlink included.
     static func target(
-        configPath: String?, philPath: String? = nil, appSupportPath: String?, xdgPaths: [String],
+        configPath: String?, phil: Result<String, Failure>? = nil, appSupportPath: String?, xdgPaths: [String],
         exists: (String) -> Bool
     ) -> Result<String, Failure> {
         if let configPath, !configPath.isEmpty { return .success(configPath) }
-        if let philPath { return .success(philPath) }
+        if let phil { return phil }
         guard let appSupportPath, !appSupportPath.isEmpty else {
             return .failure(.io("no App Support config path"))
         }
@@ -115,23 +120,23 @@ enum VerticalTabsConfigWriter {
     }
 
     /// The file to edit in Ghostty Phil's config dir (`$XDG_CONFIG_HOME/ghostty-phil`),
-    /// or nil to fall back to App Support. Only a loaded, machine-local file:
-    /// - its `local.ghostty` when the main file (`config.ghostty`, else `config`)
-    ///   includes it: it loads later, so it wins. It may not exist yet, or be
-    ///   a symlink (`write` follows it).
+    /// or nil when core loads no main file (`config.ghostty`, else `config`)
+    /// there. Only a loaded, machine-local file:
+    /// - its `local.ghostty` when the main file includes it: it loads later,
+    ///   so it wins. It may not exist yet, or be a symlink (`write` follows it).
     /// - else the main file, unless that's a symlink (a shared, tracked config).
-    /// - nil when core loads no main file there, or the dir itself is a
-    ///   symlink: everything in it is shared.
-    static func philTarget(dir: String) -> String? {
-        if isSymlink(dir) { return nil }
+    /// - else `sharedPhil`: no fallback, since App Support may link to the
+    ///   same shared file. A symlinked dir is shared whole.
+    static func philTarget(dir: String) -> Result<String, Failure>? {
         let main = ["config.ghostty", "config"]
             .map { (dir as NSString).appendingPathComponent($0) }
             .first(where: isActive)
         guard let main else { return nil }
+        if isSymlink(dir) { return .failure(.sharedPhil(dir)) }
         let local = (dir as NSString).appendingPathComponent("local.ghostty")
         let text = FileManager.default.contents(atPath: main).flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
-        if includes(local, text: text, dir: dir) { return local }
-        return isSymlink(main) ? nil : main
+        if includes(local, text: text, dir: dir) { return .success(local) }
+        return isSymlink(main) ? .failure(.sharedPhil(main)) : .success(main)
     }
 
     static func isSymlink(_ path: String) -> Bool {
@@ -283,7 +288,7 @@ enum VerticalTabsConfigWriter {
         do {
             let philDir = (xdgConfigHome() as NSString).appendingPathComponent("ghostty-phil")
             let path = try target(
-                configPath: ghostty.configPath, philPath: philTarget(dir: philDir), appSupportPath: appSupport,
+                configPath: ghostty.configPath, phil: philTarget(dir: philDir), appSupportPath: appSupport,
                 xdgPaths: xdgPaths(), exists: isActive).get()
             try write(key, value: value, toFileAt: path)
         } catch {
