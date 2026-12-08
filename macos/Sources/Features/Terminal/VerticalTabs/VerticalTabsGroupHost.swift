@@ -2031,11 +2031,14 @@ final class VerticalTabsGroupHost {
             guard let controller = window.terminalController else { return nil }
             let id = ObjectIdentifier(window)
             let splits = controller.surfaceTree.map { surface in
-                VerticalTabs.SplitAttention(
+                // Read-only: a pass over every window makes no tracks. A bell's
+                // own time first, so a belled row ages from its ring.
+                let track = manager.existingSurfaceTrack(surface.id)
+                return VerticalTabs.SplitAttention(
                     surfaceID: surface.id,
                     session: agents.isEmpty ? nil : matchSession(surface, agents: agents),
                     bell: surface.bell,
-                    lastActive: manager.surfaceActivity(surface.id))
+                    lastActive: surface.bell ? track?.lastBell ?? track?.terminalActivity : track?.terminalActivity)
             }
             return VerticalTabs.TabAttention(
                 windowID: id, hostOrder: serial, tabOrder: order[id] ?? 100_000 + index, splits: splits,

@@ -370,6 +370,9 @@ final class VerticalTabsManager: NSObject {
 
     // MARK: Splits
 
+    /// A split's track if one exists; never makes one.
+    func existingSurfaceTrack(_ id: UUID) -> VerticalTabsSurfaceTrack? { surfaceTracks[id] }
+
     /// A split's track, made (and its title watched) on first sight.
     func surfaceTrack(for surface: Ghostty.SurfaceView) -> VerticalTabsSurfaceTrack {
         if let track = surfaceTracks[surface.id], track.surface === surface { return track }
