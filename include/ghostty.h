@@ -928,6 +928,7 @@ typedef struct {
   uint32_t height;
   ghostty_kitty_image_format_e format;
   uint64_t transmission;
+  uint64_t generation;
   const uint8_t* data;
   uintptr_t len;
 } ghostty_action_kitty_image_s;

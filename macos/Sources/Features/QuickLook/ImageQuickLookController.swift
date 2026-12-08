@@ -21,15 +21,21 @@ struct KittyImageSnapshot: Equatable, Sendable {
 
     let imageID: UInt32
     let transmission: UInt64
+    /// Changes with the displayed pixels (animation frames), unlike `transmission`.
+    let generation: UInt64
     let width: Int
     let height: Int
     let format: Format
     let pixels: Data
 
-    init?(imageID: UInt32, transmission: UInt64, width: Int, height: Int, format: Format, pixels: Data) {
+    init?(
+        imageID: UInt32, transmission: UInt64, generation: UInt64 = 0,
+        width: Int, height: Int, format: Format, pixels: Data
+    ) {
         guard width > 0, height > 0, pixels.count == width * height * format.bytesPerPixel else { return nil }
         self.imageID = imageID
         self.transmission = transmission
+        self.generation = generation
         self.width = width
         self.height = height
         self.format = format
@@ -49,14 +55,16 @@ struct KittyImageSnapshot: Equatable, Sendable {
         self.init(
             imageID: c.image_id,
             transmission: c.transmission,
+            generation: c.generation,
             width: Int(c.width),
             height: Int(c.height),
             format: format,
             pixels: Data(bytes: data, count: Int(c.len)))
     }
 
-    /// Identifies these exact pixels: a retransmitted ID is a new image.
-    var fileName: String { "kitty-\(imageID)-\(transmission).png" }
+    /// Identifies these exact pixels: a retransmitted ID or another animation
+    /// frame is a new file.
+    var fileName: String { "kitty-\(imageID)-\(transmission)-\(generation).png" }
 
     /// Encodes the pixels as a PNG at `url`. Gray+alpha is widened to RGBA,
     /// which every encoder accepts.
@@ -335,6 +343,10 @@ final class ImageQuickLookController: NSObject {
 
     /// The panel closed: forget the request and refocus the origin surface.
     private func panelDidClose(_ panel: QLPreviewPanel) {
+        // Dismissing also cancels an image still being encoded, so it can't
+        // reopen the panel when it finishes.
+        pendingKey = nil
+        pendingSurface = nil
         guard item != nil else { return }
         if let savedLevel {
             panel.level = savedLevel

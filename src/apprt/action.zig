@@ -1055,6 +1055,8 @@ pub const KittyImage = extern struct {
     height: u32,
     format: Format,
     transmission: u64,
+    /// Changes whenever the displayed pixels do (e.g. animation frames).
+    generation: u64,
     data: [*]const u8,
     len: usize,
 

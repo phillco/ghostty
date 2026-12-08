@@ -5176,6 +5176,7 @@ fn kittyImageSnapshot(
         .height = image.height,
         .format = format,
         .transmission = image.transmission,
+        .generation = image.generation,
         .data = data.ptr,
         .len = data.len,
     };
@@ -7652,6 +7653,7 @@ test "Kitty placeholders: unlinked image cells hover and snapshot pixels" {
             const stored = s.io.terminal.screens.active.kitty_images.imageById(0x0102_0304).?;
             try testing.expect(stored.data.bytes().?.ptr != image.data);
             try testing.expectEqual(stored.transmission, image.transmission);
+            try testing.expectEqual(stored.generation, image.generation);
         }
     };
     mutex.lockUncancelable(testing.io);

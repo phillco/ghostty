@@ -60,6 +60,7 @@ struct KittyOpenURLActionTests {
             image.height = 1
             image.format = GHOSTTY_KITTY_IMAGE_FORMAT_RGB
             image.transmission = 7
+            image.generation = 8
             image.data = buf.baseAddress
             image.len = UInt(buf.count)
             withUnsafePointer(to: &image) { ptr in
@@ -76,6 +77,7 @@ struct KittyOpenURLActionTests {
                     let snapshot = action.kittyImage.flatMap { KittyImageSnapshot(c: $0) }
                     #expect(snapshot?.imageID == 42)
                     #expect(snapshot?.transmission == 7)
+                    #expect(snapshot?.generation == 8)
                     #expect(snapshot?.pixels == Data(pixels))
                 }
             }
@@ -133,8 +135,13 @@ struct KittyImageSnapshotTests {
         let snapshot = try #require(KittyImageSnapshot(
             imageID: 5, transmission: 11, width: 1, height: 1, format: .rgba, pixels: Data([0, 0, 0, 0])))
         let url = try files.write(snapshot)
-        #expect(url.lastPathComponent == "kitty-5-11.png")
+        #expect(url.lastPathComponent == "kitty-5-11-0.png")
         #expect(try files.write(snapshot) == url)
+        // Another animation frame of the same image is a new file.
+        let frame = try #require(KittyImageSnapshot(
+            imageID: 5, transmission: 11, generation: 12, width: 1, height: 1, format: .rgba,
+            pixels: Data([9, 9, 9, 9])))
+        #expect(try files.write(frame).lastPathComponent == "kitty-5-11-12.png")
         #expect(!FileManager.default.fileExists(atPath: stale.path))
         for dir in [root, files.directory] {
             let perms = try FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int
