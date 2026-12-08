@@ -147,16 +147,23 @@ final class WindowSnapshot {
         }
     }
 
+    /// Whether `controller`'s window is saved in the snapshot (and so comes back after
+    /// a restart). The Quick Terminal and windows with `isRestorable` off aren't.
+    static func includes(_ controller: BaseTerminalController) -> Bool {
+        guard let controller = controller as? TerminalController else { return false }
+        return controller.window?.isRestorable == true && !controller.isClosed && !controller.surfaceTree.isEmpty
+    }
+
     /// Restorable terminal windows grouped by tab group, each group in tab order.
     private func groups() -> [[TerminalController]] {
         var seen = Set<ObjectIdentifier>()
         var result: [[TerminalController]] = []
         for controller in TerminalController.all {
-            guard let window = controller.window, window.isRestorable, !controller.isClosed, !controller.surfaceTree.isEmpty,
+            guard Self.includes(controller), let window = controller.window,
                   !seen.contains(ObjectIdentifier(window)) else { continue }
             let windows = window.tabGroup?.windows ?? [window]
             let group = windows.compactMap { $0.windowController as? TerminalController }
-                .filter { $0.window?.isRestorable == true && !$0.isClosed && !$0.surfaceTree.isEmpty }
+                .filter { Self.includes($0) }
             windows.forEach { seen.insert(ObjectIdentifier($0)) }
             if !group.isEmpty { result.append(group) }
         }

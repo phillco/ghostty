@@ -9,9 +9,9 @@ import Darwin
 ///   whose line editor OSC 133 proves empty (a shell without integration can't prove it,
 ///   so it blocks);
 /// - an idle `ag` session that resumes after the restart: login shell plus `ag` alone on
-///   the tty, window restoration on, a resume record that runs `ag`, and `ag` itself
-///   reporting nothing unsent (draft, attachments, queued steers, open dialog) and no turn
-///   running.
+///   the tty, window restoration on and this surface's window in the snapshot, a resume
+///   record that runs `ag`, and `ag` itself reporting nothing unsent (draft, attachments,
+///   queued steers, open dialog) and no turn running.
 ///
 /// Anything else (ssh, tmux, editors, direct claude/codex, unreadable state) blocks, so a
 /// failed probe fails closed.
@@ -203,6 +203,8 @@ enum IdleRestartTabGuard {
         /// The tty's foreground process group.
         var foregroundPGID: Int32?
         var promptState: Ghostty.Surface.PromptState
+        /// The surface's window is saved for restoration (`WindowSnapshot.includes`).
+        var windowRestorable: Bool
     }
 
     enum Verdict: Equatable {
@@ -248,6 +250,7 @@ enum IdleRestartTabGuard {
         if let ag = work.first(where: { $0.comm == "ag" }), isLoneAg(ag, in: work) {
             if ag.isStopped { return .blocking("ag (stopped)") }
             guard restorationEnabled else { return .blocking("ag (window restore off)") }
+            guard surface.windowRestorable else { return .blocking("ag (window not restored)") }
             guard let command = agProbe.resumeCommand(surfaceID: surface.id), invokesAg(command) else {
                 return .blocking("ag (not resumable)")
             }
@@ -346,7 +349,8 @@ extension IdleRestartTabGuard {
                     processExited: view.processExited,
                     ttyName: model?.ttyName,
                     foregroundPGID: model?.foregroundPID.flatMap { Int32(exactly: $0) },
-                    promptState: model?.promptState ?? .busy))
+                    promptState: model?.promptState ?? .busy,
+                    windowRestorable: WindowSnapshot.includes(controller)))
             }
         }
         return facts

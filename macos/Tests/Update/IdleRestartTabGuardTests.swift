@@ -15,10 +15,10 @@ struct IdleRestartTabGuardTests {
     static let login = proc(100, 1, "login")
     static let fish = proc(101, 100, "fish")
 
-    static func surface(prompt: Ghostty.Surface.PromptState = .atPrompt, exited: Bool = false,
-                        tty: String? = "/dev/ttys005", fg: Int32? = 100) -> TabGuard.SurfaceFacts {
+    static func surface(prompt: Ghostty.Surface.PromptState = .atPrompt, restorable: Bool = true,
+                        exited: Bool = false, tty: String? = "/dev/ttys005", fg: Int32? = 100) -> TabGuard.SurfaceFacts {
         TabGuard.SurfaceFacts(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, processExited: exited,
-                       ttyName: tty, foregroundPGID: fg, promptState: prompt)
+                       ttyName: tty, foregroundPGID: fg, promptState: prompt, windowRestorable: restorable)
     }
 
     struct FakeAg: TabGuard.AgProbe {
@@ -58,6 +58,11 @@ struct IdleRestartTabGuardTests {
                 .blocking("sh (no integration)"))
     }
 
+    @Test func shellPromptDoesntNeedRestoration() {
+        // A plain shell loses nothing, so a Quick Terminal or non-restorable window is fine.
+        #expect(Self.classify([Self.login, Self.fish], surface: Self.surface(restorable: false), restoration: false) ==
+                .safe)
+    }
 
     @Test func backgroundAndStoppedJobsBlock() {
         // `sleep &` at the prompt.
@@ -122,6 +127,9 @@ struct IdleRestartTabGuardTests {
     @Test func agNeedsRestoration() {
         #expect(Self.classify([Self.login, Self.fish, Self.ag], restoration: false) ==
                 .blocking("ag (window restore off)"))
+        // Restoration is on, but this window (Quick Terminal, isRestorable off) isn't saved.
+        #expect(Self.classify([Self.login, Self.fish, Self.ag], surface: Self.surface(restorable: false)) ==
+                .blocking("ag (window not restored)"))
     }
 
     @Test func agNeedsMatchingResumeRecord() {
