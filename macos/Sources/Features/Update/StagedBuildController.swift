@@ -22,6 +22,8 @@ final class StagedBuildController {
         var app: URL { stateDirectory.appendingPathComponent("staged/Ghostty Phil.app") }
         var failedList: URL { stateDirectory.appendingPathComponent("failed-staged-installs") }
         var resultFile: URL { stateDirectory.appendingPathComponent("staged-install-result.json") }
+        /// The last install failure already shown (`InstallResult.seenToken`).
+        var lastSeenResult: URL { stateDirectory.appendingPathComponent("last-seen-staged-result") }
         var log: URL { home.appendingPathComponent("Library/Logs/GhosttyPhil-staged-install.log") }
         var installedApp: URL { home.appendingPathComponent("Applications/Ghostty Phil.app") }
     }
@@ -72,15 +74,22 @@ final class StagedBuildController {
 
         /// A real failure, not success, a deferral (4) or a restage (10).
         var isFailure: Bool { ![0, 4, 10].contains(status) }
+
+        /// Identifies this attempt: a retry of the same build fails with a newer `at`.
+        func seenToken(key: String) -> String {
+            "\(key) \(at.map { String($0) } ?? "-") \(status)"
+        }
     }
 
     /// A failure the installer recorded after Ghostty had already quit (post-commit, before
     /// the swap), which this process never saw as a child exit. Returns the failure reason
-    /// when `result` failed `manifest` and it isn't blocklisted yet.
+    /// when `result` failed `manifest` and that attempt hasn't been shown yet. Whether the
+    /// build is blocklisted doesn't matter: a clicked Retry of a blocklisted build that
+    /// fails again is a new attempt to report.
     nonisolated static func unseenFailure(_ result: InstallResult?, manifest: StagedBuildManifest?,
-                                          failed: Set<String>) -> String? {
+                                          lastSeen: String?) -> String? {
         guard let result, let manifest, result.isFailure, result.matches(manifest),
-              !failed.contains(StagedBuildRules.failureKey(manifest)) else { return nil }
+              result.seenToken(key: StagedBuildRules.failureKey(manifest)) != lastSeen else { return nil }
         return result.reason ?? "exit \(result.status)"
     }
 
@@ -189,13 +198,20 @@ final class StagedBuildController {
         lastStamp = stamp
         manifest = (try? Data(contentsOf: paths.manifest)).flatMap(StagedBuildManifest.decode)
         failedKeys = Self.readFailedKeys(paths.failedList)
-        // Shown once: blocklisting it means a later launch offers it for a click again.
+        // Only the production watcher owns the installer's result: an inactive build (a
+        // Debug copy, a Check for Updates click there) must not consume it. Each failed
+        // attempt is shown once; the build is blocklisted for idle installs, so a later
+        // launch offers it for a click only.
         var unseen: String?
-        if child == nil, let manifest {
-            let result = (try? Data(contentsOf: paths.resultFile))
-                .flatMap { try? JSONDecoder().decode(InstallResult.self, from: $0) }
-            unseen = Self.unseenFailure(result, manifest: manifest, failed: failedKeys)
-            if unseen != nil { recordFailure(StagedBuildRules.failureKey(manifest)) }
+        if isActive, child == nil, let manifest, let result = readResult() {
+            let lastSeen = try? String(contentsOf: paths.lastSeenResult, encoding: .utf8)
+            unseen = Self.unseenFailure(result, manifest: manifest,
+                                        lastSeen: lastSeen?.trimmingCharacters(in: .whitespacesAndNewlines))
+            if unseen != nil {
+                let key = StagedBuildRules.failureKey(manifest)
+                recordFailure(key)
+                markSeen(result, key: key)
+            }
         }
         recompute(appExists: stamp.appExists)
         if let unseen, let offer = currentOffer(appExists: stamp.appExists), !state.isInstalling {
@@ -490,6 +506,7 @@ final class StagedBuildController {
             result = decoded
         }
         let outcome = Self.outcome(exitStatus: status, result: result)
+        if case .failed = outcome, let result, result.isFailure { markSeen(result, key: child.offer.key) }
         AppDelegate.logger.info("staged install exited status=\(status) outcome=\(String(describing: outcome), privacy: .public)")
         finish(child.offer, idle: child.idle, outcome: outcome)
     }
@@ -514,6 +531,16 @@ final class StagedBuildController {
             }
             onIdleOutcome?(idleOutcome)
         }
+    }
+
+    private func readResult() -> InstallResult? {
+        (try? Data(contentsOf: paths.resultFile)).flatMap { try? JSONDecoder().decode(InstallResult.self, from: $0) }
+    }
+
+    /// This failed attempt has been shown (or seen as a child exit): don't show it again.
+    private func markSeen(_ result: InstallResult, key: String) {
+        try? FileManager.default.createDirectory(at: paths.stateDirectory, withIntermediateDirectories: true)
+        try? Data((result.seenToken(key: key) + "\n").utf8).write(to: paths.lastSeenResult, options: .atomic)
     }
 
     private func recordFailure(_ key: String) {

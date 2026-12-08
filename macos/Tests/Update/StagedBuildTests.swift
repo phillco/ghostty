@@ -254,19 +254,22 @@ struct StagedBuildTests {
         func result(_ status: Int32, id: String? = "abc123", revision: String? = nil, builtAt: String? = nil) -> SBC.InstallResult {
             SBC.InstallResult(artifactID: id, revision: revision, builtAt: builtAt, status: status, reason: "swap failed", at: 1)
         }
-        #expect(SBC.unseenFailure(result(1), manifest: m, failed: []) == "swap failed")
-        #expect(SBC.unseenFailure(result(0), manifest: m, failed: []) == nil)
-        #expect(SBC.unseenFailure(result(4), manifest: m, failed: []) == nil)
-        #expect(SBC.unseenFailure(result(10), manifest: m, failed: []) == nil)
-        #expect(SBC.unseenFailure(result(1, id: "other"), manifest: m, failed: []) == nil)
-        #expect(SBC.unseenFailure(result(1), manifest: m, failed: ["abc123"]) == nil)
-        #expect(SBC.unseenFailure(nil, manifest: m, failed: []) == nil)
+        #expect(SBC.unseenFailure(result(1), manifest: m, lastSeen: nil) == "swap failed")
+        #expect(SBC.unseenFailure(result(0), manifest: m, lastSeen: nil) == nil)
+        #expect(SBC.unseenFailure(result(4), manifest: m, lastSeen: nil) == nil)
+        #expect(SBC.unseenFailure(result(10), manifest: m, lastSeen: nil) == nil)
+        #expect(SBC.unseenFailure(result(1, id: "other"), manifest: m, lastSeen: nil) == nil)
+        // Already shown: same attempt. A newer attempt (Retry) of a blocklisted build shows.
+        #expect(SBC.unseenFailure(result(1), manifest: m, lastSeen: result(1).seenToken(key: "abc123")) == nil)
+        let retry = SBC.InstallResult(artifactID: "abc123", status: 1, reason: "again", at: 2)
+        #expect(SBC.unseenFailure(retry, manifest: m, lastSeen: result(1).seenToken(key: "abc123")) == "again")
+        #expect(SBC.unseenFailure(nil, manifest: m, lastSeen: nil) == nil)
         // Legacy manifest: matched by revision and built_at.
         let legacy = Self.manifest(id: nil)
         #expect(SBC.unseenFailure(result(2, id: nil, revision: "1111111aaaa", builtAt: "2026-12-08T12:00:00Z"),
-                                  manifest: legacy, failed: []) == "swap failed")
+                                  manifest: legacy, lastSeen: nil) == "swap failed")
         #expect(SBC.unseenFailure(result(2, id: nil, revision: "1111111aaaa", builtAt: "2026-12-08T13:00:00Z"),
-                                  manifest: legacy, failed: []) == nil)
+                                  manifest: legacy, lastSeen: nil) == nil)
     }
 
     /// The installer failed after Ghostty quit (post-commit, pre-swap) and relaunched the old
@@ -309,6 +312,82 @@ struct StagedBuildTests {
         #expect(!again.isIdleEligible)
     }
 
+    /// Retry on a blocklisted build that fails again after the quit must still say so.
+    @MainActor
+    @Test func retriedBlocklistedFailureIsShownAgain() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = StagedBuildController.Paths(stateDirectory: dir, home: dir)
+        try FileManager.default.createDirectory(at: paths.app, withIntermediateDirectories: true)
+        try JSONEncoder().encode(Self.manifest()).write(to: paths.manifest)
+        let running = RunningBuildIdentity(artifactID: "old", builtAt: Self.date("2026-12-08T11:00:00Z"))
+        func fail(at: Int, reason: String) throws {
+            try Data(#"{"artifact_id":"abc123","status":3,"reason":"\#(reason)","at":\#(at)}"#.utf8)
+                .write(to: paths.resultFile)
+        }
+
+        try fail(at: 1, reason: "swap failed")
+        let first = StagedBuildController(paths: paths, running: running, isActive: true)
+        first.refresh(force: true)
+        #expect(first.state.isFailed)
+        #expect(StagedBuildController.readFailedKeys(paths.failedList) == ["abc123"])
+
+        // Relaunch with the same result: already shown.
+        let second = StagedBuildController(paths: paths, running: running, isActive: true)
+        second.refresh(force: true)
+        #expect(!second.state.isFailed)
+
+        // The click's attempt fails too, after the quit: a newer result.
+        try fail(at: 2, reason: "swap failed again")
+        let third = StagedBuildController(paths: paths, running: running, isActive: true)
+        third.refresh(force: true)
+        guard case .failed(_, let reason) = third.state else {
+            Issue.record("expected Install Failed, got \(third.state)")
+            return
+        }
+        #expect(reason == "swap failed again")
+        let lines = try String(contentsOf: paths.failedList, encoding: .utf8).split(separator: "\n")
+        #expect(lines == ["abc123"])
+    }
+
+    /// An inactive build (Debug copy, tests) must leave the installer's result alone.
+    @MainActor
+    @Test func inactiveControllerDoesntConsumeResult() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = StagedBuildController.Paths(stateDirectory: dir, home: dir)
+        try FileManager.default.createDirectory(at: paths.app, withIntermediateDirectories: true)
+        try JSONEncoder().encode(Self.manifest()).write(to: paths.manifest)
+        try Data(#"{"artifact_id":"abc123","status":3,"reason":"swap failed","at":1}"#.utf8).write(to: paths.resultFile)
+        let running = RunningBuildIdentity(artifactID: "old", builtAt: Self.date("2026-12-08T11:00:00Z"))
+
+        let inactive = StagedBuildController(paths: paths, running: running, isActive: false)
+        inactive.refresh(force: true)
+        #expect(!inactive.state.isFailed)
+        #expect(!FileManager.default.fileExists(atPath: paths.failedList.path))
+        #expect(!FileManager.default.fileExists(atPath: paths.lastSeenResult.path))
+
+        let active = StagedBuildController(paths: paths, running: running, isActive: true)
+        active.refresh(force: true)
+        #expect(active.state.isFailed)
+    }
+
+    @Test func confirmLineWrites() {
+        var pair: [Int32] = [-1, -1]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        var on: Int32 = 1
+        setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        defer { close(pair[0]) }
+        #expect(StagedBuildController.writeLine("commit", to: pair[0]))
+        var buf = [UInt8](repeating: 0, count: 16)
+        let n = read(pair[1], &buf, buf.count)
+        #expect(String(bytes: buf.prefix(max(n, 0)), encoding: .utf8) == "commit\n")
+        // The installer hung up: EPIPE (no SIGPIPE), reported as a failure.
+        close(pair[1])
+        #expect(!StagedBuildController.writeLine("commit", to: pair[0]))
+        #expect(!StagedBuildController.writeLine("commit", to: -1))
+    }
+
     @MainActor
     @Test func deferredOrRestagedResultIsNotAFailure() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -332,5 +411,12 @@ struct StagedBuildTests {
         let controller = StagedBuildController(paths: .init(stateDirectory: dir, home: dir), isActive: false)
         controller.install(StagedBuildOffer(manifest: Self.manifest(), age: .newer, idleIneligibility: nil), idle: false)
         #expect(controller.state == .none)
+    }
+}
+
+private extension StagedBuildState {
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
     }
 }
