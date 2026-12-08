@@ -664,6 +664,19 @@ extension Ghostty {
                         : TabHistory.shared.forward()
                 }
 
+            case GHOSTTY_ACTION_QUICK_LOOK_KITTY_IMAGE:
+                guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface,
+                      let view = surfaceView(from: surface) else { return false }
+                // The pixels are only valid during this callback: copy them now.
+                guard let image = action.action.quick_look_kitty_image,
+                      let snapshot = KittyImageSnapshot(c: image.pointee) else {
+                    return false
+                }
+                MainActor.assumeIsolated {
+                    ImageQuickLookController.shared.preview(snapshot: snapshot, from: view)
+                }
+                return true
+
             case GHOSTTY_ACTION_USER_INPUT:
                 guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface else { return false }
                 MainActor.assumeIsolated {
@@ -880,6 +893,13 @@ extension Ghostty {
                 return true
             }
 
+            // Inline image cells preview in QuickLook; their captions (text
+            // cells) open like any other file link below.
+            if action.kind == .osc8, action.kittyPlaceholder, let originView,
+               MainActor.assumeIsolated({ openKittyImageLink(action, from: originView) }) {
+                return true
+            }
+
             // Local paths from terminal output open without prompting: text
             // and unknown types in the link editor, other files in their
             // default app, and executables are only revealed in Finder.
@@ -952,6 +972,28 @@ extension Ghostty {
 
             // Open with the default application for the URL
             NSWorkspace.shared.open(url)
+            return true
+        }
+
+        /// Handles a click on a linked Kitty image cell. Returns false to let
+        /// the link open normally (not a local image file).
+        @MainActor
+        private static func openKittyImageLink(_ action: Ghostty.Action.OpenURL, from view: SurfaceView) -> Bool {
+            switch KittyImageLinkRoute.route(action.url, hasSnapshot: action.kittyImage != nil) {
+            case .quickLookFile(let url):
+                ImageQuickLookController.shared.preview(fileURL: url, from: view)
+            case .quickLookSnapshot:
+                // The C struct is only valid during this callback: copy it now.
+                guard let c = action.kittyImage, let snapshot = KittyImageSnapshot(c: c) else {
+                    NSSound.beep()
+                    return true
+                }
+                ImageQuickLookController.shared.preview(snapshot: snapshot, from: view)
+            case .beep:
+                NSSound.beep()
+            case .passthrough:
+                return false
+            }
             return true
         }
 

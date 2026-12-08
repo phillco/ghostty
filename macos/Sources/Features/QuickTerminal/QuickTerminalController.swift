@@ -187,6 +187,10 @@ class QuickTerminalController: BaseTerminalController {
         // when we lose focus.
         hiddenDock?.restore()
 
+        // Previewing an inline image hands key status to QuickLook; that
+        // isn't leaving the Quick Terminal.
+        if ImageQuickLookController.shared.isShowing { return }
+
         if derivedConfig.quickTerminalAutoHide {
             switch derivedConfig.quickTerminalSpaceBehavior {
             case .remain:

@@ -68,8 +68,17 @@ extension Ghostty.Action {
         let kind: Kind
         let url: String
 
+        /// The click landed on a Kitty image placeholder cell inside this link.
+        let kittyPlaceholder: Bool
+
+        /// The clicked image's pixels, if it is still live. Only valid for the
+        /// duration of the action callback; copy with ``KittyImageSnapshot``.
+        let kittyImage: ghostty_action_kitty_image_s?
+
         init(c: ghostty_action_open_url_s) {
             self.kind = Kind(c.kind)
+            self.kittyPlaceholder = c.kitty_placeholder
+            self.kittyImage = c.kitty_image?.pointee
 
             if let urlCString = c.url {
                 let data = Data(bytes: urlCString, count: Int(c.len))
