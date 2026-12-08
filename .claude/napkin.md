@@ -41,6 +41,9 @@
    Do instead: copy a GhosttyKit.xcframework + zig-out/share built on studio (`zig build -Demit-macos-app=false`, isolated Zig) to bedroom-mini and run `xcodebuild test -only-testing:GhosttyTests/VerticalTabs*` with `DEBUG_INFORMATION_FORMAT=dwarf`. Studio's XCTest runner hung under load; bedroom-mini's disk runs ~2 GB free, and the dSYM step filled it. Script: `~/.local/share/ghostty-e2e/vtabs-proj/harness/` (nas GUI) README.
    [2026-12-06] Studio ran all 15 VerticalTabs* classes (429 tests) in ~2m, no hang: stage with rsync, GhosttyKit from `zig build -Demit-macos-app=false` (Zig at `~/src/buildbox/ghostty-msgjump-tools/zig/bin`), xcodebuild with `-only-testing:GhosttyTests/<Class>` per class (recipe: `~/.local/share/ghostty-e2e/vt-drag-and-groups/rt.sh`). Rebuild GhosttyKit whenever `include/ghostty.h` changed (md5 it against the staged one).
 
+12. **[2026-12-07] `apprt.action.CValue` has a comptime size guard (now 32 bytes on 64-bit).**
+   Do instead: pass big action payloads by pointer via a wrapper struct with `pub const C = *const T` + `cval()` (`@hasDecl` rejects bare pointer types); bump the guard deliberately and keep ghostty.h field order identical.
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
