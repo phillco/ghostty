@@ -34,14 +34,15 @@ final class TabNavController {
         // Only while we're frontmost: a late datagram never pulls a window forward.
         guard NSApp.isActive else { return }
         let manager = VerticalTabsManager.shared
+        // Steps and commits go to the terminal that has focus. With a panel (or any
+        // other window) key they're ignored: never re-arm a scrub behind it, or land
+        // one over it.
+        guard let window = NSApp.keyWindow as? TerminalWindow else { return }
         switch command {
         case .commit:
+            guard let host = manager.scrubHost, window.tabGroup === host.tabGroup else { return }
             manager.commitScrub()
         case let .step(direction, repeating):
-            // A running scrub keeps its own group, whichever window is main by now.
-            let window = (manager.scrubHost?.tabGroup?.selectedWindow
-                ?? NSApp.mainWindow ?? NSApp.keyWindow) as? TerminalWindow
-            guard let window else { return }
             let shortcut: VerticalTabs.Shortcut = direction == .next ? .next : .previous
             if let tabGroup = window.tabGroup,
                manager.step(shortcut, kind: repeating ? .hold : .tap, in: tabGroup, at: time) {
