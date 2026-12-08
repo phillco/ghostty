@@ -64,12 +64,16 @@ extension VerticalTabs.Agent {
         /// "running" | "finishing" | "blocked"
         var status: String
         var startedAtMs: Int64?
+        var working: Bool?
 
-        init(name: String, agent: String? = nil, status: String = "running", startedAtMs: Int64? = nil) {
+        init(
+            name: String, agent: String? = nil, status: String = "running", startedAtMs: Int64? = nil, working: Bool? = nil
+        ) {
             self.name = name
             self.agent = agent
             self.status = status
             self.startedAtMs = startedAtMs
+            self.working = working
         }
 
         init(from decoder: Decoder) throws {
@@ -78,10 +82,11 @@ extension VerticalTabs.Agent {
             agent = try c.decodeIfPresent(String.self, forKey: .agent)
             status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
             startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
+            working = try c.decodeIfPresent(Bool.self, forKey: .working)
         }
 
         private enum CodingKeys: String, CodingKey {
-            case name, agent, status, startedAtMs
+            case name, agent, status, startedAtMs, working
         }
     }
 
@@ -670,7 +675,10 @@ extension VerticalTabs.Agent {
         }
     }
 
-    static let activeJobStatuses: Set<String> = ["running", "finishing", "blocked"]
+    private static func isActiveJob(_ job: ChildJob) -> Bool {
+        // A job can stay warm in "finishing" after its turn ends.
+        job.status == "running" || job.status == "blocked" || (job.status == "finishing" && job.working == true)
+    }
 
     /// Any session busy (working, awaiting, waiting) or with live background
     /// tasks or active child jobs, whatever its status (`unknown` included):
@@ -678,7 +686,7 @@ extension VerticalTabs.Agent {
     static func hasLiveWork(_ sessions: [Session]) -> Bool {
         sessions.contains { session in
             (Display(session)?.isBusy ?? false) || !session.bgTasks.isEmpty
-                || session.childJobs.contains { activeJobStatuses.contains($0.status) }
+                || session.childJobs.contains(where: isActiveJob)
         }
     }
 
@@ -712,7 +720,7 @@ extension VerticalTabs.Agent {
             let (ra, rb) = (noteRank(a.element), noteRank(b.element))
             return ra != rb ? ra < rb : a.offset > b.offset
         }?.element
-        let jobs = unique.flatMap(\.childJobs).filter { activeJobStatuses.contains($0.status) }
+        let jobs = unique.flatMap(\.childJobs).filter(isActiveJob)
         var seenTasks = Set<String>()
         let tasks = unique.flatMap { session in
             session.bgTasks.filter { seenTasks.insert(session.key + "\u{0}" + $0.id).inserted }

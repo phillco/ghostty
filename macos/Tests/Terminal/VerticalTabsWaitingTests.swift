@@ -142,6 +142,19 @@ struct VerticalTabsWaitingTests {
         #expect(!Agent.hasLiveWork([session("u", .unknown, jobs: [.init(name: "old", status: "done")])]))
     }
 
+    @Test func closeIdleTabsSpareWorkingButNotLingeringFinishingJobs() {
+        var tabs = Array(makeTabs(idleFor: 5_000).prefix(3))
+        let working: [Bool?] = [nil, false, true]
+        for (index, value) in working.enumerated() {
+            let jobs = [Agent.ChildJob(name: "finishing", status: "finishing", working: value)]
+            let sessions = [session("s\(index)", .idle, jobs: jobs)]
+            tabs[index].agent = Agent.summary(of: sessions)
+            tabs[index].hasLiveWork = Agent.hasLiveWork(sessions)
+        }
+        let sections = VerticalTabs.sections(tabs: tabs, pins: [])
+        #expect(sections.idleTabIDs(olderThan: 3_600, now: now, selectedID: nil) == [id(0), id(1)])
+    }
+
     @Test func closeIdleTabsRechecksAfterTheConfirmation() throws {
         var tabs = makeTabs(idleFor: 5_000)
         let before = VerticalTabs.sections(tabs: tabs, pins: [])

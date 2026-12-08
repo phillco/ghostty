@@ -599,7 +599,7 @@ struct VerticalTabsAgentTests {
 
     @Test func noteAndJobsFeedTheBadgeAndTooltip() throws {
         let note = Agent.Note(state: "needs-you", text: "Pick a plan", progress: "2/3")
-        let jobs = [Agent.ChildJob(name: "a"), .init(name: "b", agent: "codex", status: "finishing"),
+        let jobs = [Agent.ChildJob(name: "a"), .init(name: "b", agent: "codex", status: "finishing", working: true),
                     .init(name: "old", status: "done")]
         let summary = try #require(Agent.summary(of: [session("k", .idle, note: note, jobs: jobs)]))
         #expect(summary.badge == .init(
@@ -607,6 +607,24 @@ struct VerticalTabsAgentTests {
             primaryNoteText: "Pick a plan", primaryProgress: "2/3", jobNames: ["a", "b"]))
         #expect(summary.badge.text == "2/3 ⚙2")
         #expect(summary.details == ["needs-you: Pick a plan (2/3)", "⚙ a — running", "⚙ b [codex] — finishing"])
+    }
+
+    @Test(arguments: [nil as Bool?, false, true])
+    func finishingChildJobOnlyCountsWhileWorking(working: Bool?) throws {
+        let field = working.map { ",\"working\":\($0)" } ?? ""
+        let job = try JSONDecoder().decode(
+            Agent.ChildJob.self, from: Data("{\"name\":\"job\",\"status\":\"finishing\"\(field)}".utf8))
+        #expect(job.working == working)
+
+        let active = working == true
+        let sessions = [session("k", .idle, jobs: [job])]
+        let summary = try #require(Agent.summary(of: sessions))
+        #expect(summary.badge.jobs == (active ? 1 : 0))
+        #expect(summary.badge.jobNames == (active ? ["job"] : []))
+        #expect(!summary.badge.hasBlockedJob)
+        #expect(summary.details == (active ? ["⚙ job — finishing"] : []))
+        #expect(summary.hasActiveSplit == active)
+        #expect(Agent.hasLiveWork(sessions) == active)
     }
 
     @Test func staleNotesAreHidden() throws {
@@ -691,7 +709,7 @@ struct VerticalTabsAgentTests {
     }
 
     @Test func blockedChildJobFlagsTheBadge() throws {
-        let running = [Agent.ChildJob(name: "a", status: "running"), Agent.ChildJob(name: "b", status: "finishing")]
+        let running = [Agent.ChildJob(name: "a", status: "running"), .init(name: "b", status: "finishing", working: true)]
         let calm = try #require(Agent.summary(of: [session("a", .working, jobs: running)]))
         #expect(calm.badge.jobs == 2)
         #expect(!calm.badge.hasBlockedJob)
