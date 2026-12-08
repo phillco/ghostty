@@ -471,12 +471,10 @@ final class VerticalTabsManager: NSObject {
         if let previous, previous !== window {
             tracker(for: previous).recordDeparture(at: now, dwell: recentsDwell, directional: directional)
         }
-        if previous !== window {
+        // A jump from another window into the tab its own window already
+        // shows is still a step: it keeps the dwell, and its own arrival.
+        if previous !== window || directional {
             tracker(for: window).recordArrival(at: now, directional: directional)
-        } else if directional {
-            // A jump from another window into the tab its own window already
-            // shows: still a step, so it keeps the dwell.
-            tracker(for: window).enteredDirectionally = true
         }
         host.lastSelectedWindow = window
         // No `lastActive` stamp: a glance or a walk past a tab isn't activity.

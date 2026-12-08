@@ -2116,19 +2116,36 @@ final class VerticalTabsGroupHost {
     }
 
     /// Rename Tab… from elsewhere (the drawer): always the tab's own name,
-    /// never a split's. A whole-tab row edits inline; a tab drawn as split
-    /// rows (whose inline edit renames that split) gets Ghostty's Change Tab
-    /// Title prompt once it's selected.
+    /// never a split's, and never a focus change (that would read its reply).
+    /// A whole-tab row edits inline; a tab drawn as split rows (whose inline
+    /// edit renames that split) gets a Change Tab Title sheet on the window
+    /// showing the drawer.
     func beginRename(tab id: ObjectIdentifier) {
         if paneRefs[.tab(id)] != nil {
             expandGroup(of: id)
             store.renamingID = .tab(id)
             return
         }
-        guard let controller = (windowsByID[id] ?? terminalWindow(id))?.terminalController,
-              focusTab(id, surface: nil, policy: .explicit) else { return }
-        // After the switch `focusTab` queues, so the sheet attaches to a shown window.
-        DispatchQueue.main.async { DispatchQueue.main.async { controller.promptTabTitle() } }
+        guard let target = windowsByID[id] ?? terminalWindow(id), let controller = target.terminalController,
+              let shown = hostingView.window ?? tabGroup?.selectedWindow else { return }
+        let alert = NSAlert()
+        alert.messageText = "Change Tab Title"
+        alert.informativeText = "Leave blank to restore the default."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
+        field.stringValue = controller.titleOverride ?? tabs.first { $0.id == id }?.title ?? target.title
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        // After the menu closes, so the sheet isn't begun mid-tracking.
+        DispatchQueue.main.async { [weak self, weak controller] in
+            alert.beginSheetModal(for: shown) { response in
+                guard response == .alertFirstButtonReturn, let controller else { return }
+                let title = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                controller.titleOverride = title.isEmpty ? nil : title
+                self?.manager.refreshAll()
+            }
+        }
     }
 
     func copyText(_ string: String) { copyToPasteboard(string) }
