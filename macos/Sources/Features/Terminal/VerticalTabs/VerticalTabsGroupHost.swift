@@ -141,6 +141,10 @@ final class VerticalTabsStore: ObservableObject {
     private var openTabIDs = Set<ObjectIdentifier>()
     /// The Inbox list, for checking where the pointer really is.
     weak var inboxListView: NSView?
+    /// Sent: open agent tabs by your last message to them (every window's tabs).
+    @Published var sent = VerticalTabs.SentState()
+    /// Sent's hover card: one panel for this sidebar, reused row to row.
+    let sentTooltip = VerticalTabsHoverTooltip()
     @Published var renamingID: VerticalTabs.RowID?
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]

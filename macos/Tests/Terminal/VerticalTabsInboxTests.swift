@@ -278,8 +278,7 @@ struct VerticalTabsInboxTests {
         let pin = 2 * gap + metrics.stepButtonWidth
         let narrow = VerticalTabsHistoryDrawer.HeaderTier.fitting(
             width: switcher + pin + 10, metrics: metrics, badge: "99+", position: "12/30", steps: true)
+        #expect(narrow.switcher == .full)
         #expect(!narrow.showsSteps && !narrow.showsPosition)
-        // The switcher and pin fit the narrowest sidebar.
-        #expect(switcher + pin <= 160 - 2 * VerticalTabsMetrics.sidebarGutter - metrics.rowPadding - 2)
     }
 }
