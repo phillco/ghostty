@@ -24,13 +24,13 @@ struct UpdateBadge: View {
         case .sparkle(.downloading(let download)):
             if let expectedLength = download.expectedLength, expectedLength > 0 {
                 let progress = min(1, max(0, Double(download.progress) / Double(expectedLength)))
-                ProgressRingView(progress: progress)
+                ProgressRingView(progress: progress, color: model.iconColor)
             } else {
                 Image(systemName: "arrow.down.circle")
             }
 
         case .sparkle(.extracting(let extracting)):
-            ProgressRingView(progress: min(1, max(0, extracting.progress)))
+            ProgressRingView(progress: min(1, max(0, extracting.progress)), color: model.iconColor)
 
         case .sparkle(.checking):
             if let iconName = model.iconName {
@@ -65,17 +65,20 @@ private struct ProgressRingView: View {
     /// The current progress value, ranging from 0.0 (empty) to 1.0 (complete)
     let progress: Double
 
+    /// The ring's color: the pill's icon color, so it reads on a vivid fill.
+    let color: Color
+
     /// The width of the progress ring stroke
     let lineWidth: CGFloat = 2
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.primary.opacity(0.2), lineWidth: lineWidth)
+                .stroke(color.opacity(0.3), lineWidth: lineWidth)
 
             Circle()
                 .trim(from: 0, to: progress)
-                .stroke(Color.primary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(.easeInOut(duration: 0.2), value: progress)
         }

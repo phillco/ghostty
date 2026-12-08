@@ -90,4 +90,66 @@ struct UpdateViewModelTests {
         viewModel.sparkleState = .checking(.init(cancel: {}))
         #expect(viewModel.maxWidthText == viewModel.text)
     }
+
+    // MARK: - Pill Color Tests
+
+    private func expectVivid(_ viewModel: UpdateViewModel, _ fill: Color) {
+        #expect(viewModel.backgroundColor == fill)
+        #expect(viewModel.foregroundColor == .white)
+        #expect(viewModel.iconColor == .white)
+    }
+
+    @Test func testSparkleReadyToInstallIsTeal() {
+        let viewModel = UpdateViewModel()
+        viewModel.sparkleState = .installing(.init(appcastItem: .empty(), retryTerminatingApplication: {}))
+        expectVivid(viewModel, UpdateViewModel.otaColor)
+        #expect(viewModel.offerIdentity != nil)
+    }
+
+    @Test func testSparkleUpdateAvailableIsTeal() {
+        let viewModel = UpdateViewModel()
+        viewModel.sparkleState = .updateAvailable(.init(appcastItem: .empty(), reply: { _ in }))
+        expectVivid(viewModel, UpdateViewModel.otaColor)
+    }
+
+    @Test func testSparkleDownloadingIsTeal() {
+        let viewModel = UpdateViewModel()
+        viewModel.sparkleState = .downloading(.init(cancel: {}, expectedLength: 1000, progress: 50))
+        expectVivid(viewModel, UpdateViewModel.otaColor)
+        #expect(viewModel.offerIdentity == nil)
+    }
+
+    @Test func testSparkleErrorIsRed() {
+        let viewModel = UpdateViewModel()
+        viewModel.sparkleState = .error(.init(
+            error: NSError(domain: "Test", code: 1), retry: {}, dismiss: {}))
+        expectVivid(viewModel, .red)
+    }
+
+    @Test func testStagedReadyIsBlue() {
+        let viewModel = UpdateViewModel()
+        viewModel.stagedState = .ready(IdleRestartTests.offer, dismissed: false)
+        expectVivid(viewModel, .blue)
+        #expect(viewModel.offerIdentity == "staged:\(IdleRestartTests.offer.key)")
+    }
+
+    @Test func testStagedInstallingIsBlue() {
+        let viewModel = UpdateViewModel()
+        viewModel.stagedState = .installing(IdleRestartTests.offer, idle: false)
+        expectVivid(viewModel, .blue)
+    }
+
+    @Test func testStagedFailedIsRed() {
+        let viewModel = UpdateViewModel()
+        viewModel.stagedState = .failed(IdleRestartTests.offer, reason: "boom")
+        expectVivid(viewModel, .red)
+    }
+
+    @Test func testCheckingStaysNeutral() {
+        let viewModel = UpdateViewModel()
+        viewModel.sparkleState = .checking(.init(cancel: {}))
+        #expect(viewModel.backgroundColor == Color(nsColor: .controlBackgroundColor))
+        #expect(viewModel.foregroundColor == .primary)
+        #expect(viewModel.offerIdentity == nil)
+    }
 }

@@ -11,8 +11,13 @@ struct UpdatePill: View {
     /// Task for auto-dismissing the "No Updates" state
     @State private var resetTask: Task<Void, Never>?
 
-    /// The font used for the pill text
-    private let textFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    /// Bumped to pulse the pill when a new update or build is offered.
+    @State private var pulse = 0
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The font used for the pill text (and to measure it).
+    private let textFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
 
     var body: some View {
         if !model.isHidden {
@@ -20,7 +25,10 @@ struct UpdatePill: View {
                 .popover(isPresented: $showPopover, arrowEdge: .bottom) {
                     UpdatePopoverView(model: model)
                 }
+                .modifier(UpdatePillPulse(trigger: pulse))
                 .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                .onAppear { pulseIfOffered() }
+                .onChange(of: model.offerIdentity) { _ in pulseIfOffered() }
                 .onChange(of: showPopover) { open in
                     model.isPopoverOpen = open
                 }
@@ -54,6 +62,7 @@ struct UpdatePill: View {
             HStack(spacing: 6) {
                 UpdateBadge(model: model)
                     .frame(width: 14, height: 14)
+                    .foregroundStyle(model.iconColor)
 
                 Text(model.text)
                     .font(Font(textFont))
@@ -75,10 +84,30 @@ struct UpdatePill: View {
         .accessibilityLabel(model.text)
     }
 
+    private func pulseIfOffered() {
+        guard !reduceMotion, model.offerIdentity != nil else { return }
+        pulse += 1
+    }
+
     /// Calculated width for the text to prevent resizing during progress updates
     private var textWidth: CGFloat? {
         let attributes: [NSAttributedString.Key: Any] = [.font: textFont]
         let size = (model.maxWidthText as NSString).size(withAttributes: attributes)
         return size.width
+    }
+}
+
+/// Two quick brightness beats (SpeechLab's update chip) each time `trigger` changes.
+private struct UpdatePillPulse: ViewModifier {
+    let trigger: Int
+
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) {
+            content.phaseAnimator([false, true, false, true, false], trigger: trigger) { view, lit in
+                view.brightness(lit ? 0.22 : 0)
+            } animation: { _ in .easeInOut(duration: 0.22) }
+        } else {
+            content
+        }
     }
 }

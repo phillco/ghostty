@@ -98,31 +98,49 @@ class UpdateViewModel: ObservableObject {
         return nil
     }
 
-    var iconColor: Color {
+    /// The pill's colors: vivid fills with white text and icon for anything to act on
+    /// (teal for Sparkle OTA, blue for a staged local build, red for a failure).
+    var pillStyle: PillStyle {
         switch presented {
-        case .hidden: return .secondary
-        case .sparkle(let state): return Self.sparkleIconColor(state)
-        case .staged(.failed): return .orange
-        case .staged(.ready): return .accentColor
-        case .staged: return .secondary
+        case .hidden: return .neutral
+        case .sparkle(let state): return Self.sparkleStyle(state)
+        case .staged(.failed): return .vivid(.red)
+        case .staged(.ready), .staged(.installing): return .vivid(.blue)
+        case .staged(.none): return .neutral
         }
     }
 
-    var backgroundColor: Color {
+    var iconColor: Color { pillStyle.icon }
+    var backgroundColor: Color { pillStyle.background }
+    var foregroundColor: Color { pillStyle.foreground }
+
+    /// Changes only when a different update or build is offered: what the pill pulses for.
+    var offerIdentity: String? {
         switch presented {
-        case .sparkle(let state): return Self.sparkleBackgroundColor(state)
-        case .staged(.failed): return .orange.opacity(0.2)
-        default: return Color(nsColor: .controlBackgroundColor)
+        case .hidden: return nil
+        case .sparkle(.updateAvailable(let update)): return "ota:\(update.appcastItem.displayVersionString)"
+        case .sparkle(.installing(let install)):
+            return install.appcastItem.map { "ota:\($0.displayVersionString)" }
+        case .sparkle: return nil
+        case .staged(let staged): return staged.offer.map { "staged:\($0.key)" }
         }
     }
 
-    var foregroundColor: Color {
-        switch presented {
-        case .sparkle(let state): return Self.sparkleForegroundColor(state)
-        case .staged(.failed): return .orange
-        default: return .primary
+    struct PillStyle: Equatable {
+        var background: Color
+        var foreground: Color
+        var icon: Color
+
+        static let neutral = PillStyle(
+            background: Color(nsColor: .controlBackgroundColor), foreground: .primary, icon: .primary)
+
+        static func vivid(_ fill: Color) -> PillStyle {
+            PillStyle(background: fill, foreground: .white, icon: .white)
         }
     }
+
+    /// Deep teal for Sparkle OTA: white on it is about 5:1 (`Color.teal` is about 2:1). SpeechLab's.
+    static let otaColor = Color(red: 0.05, green: 0.48, blue: 0.46)
 
     // MARK: Staged presentation
 
@@ -275,58 +293,18 @@ class UpdateViewModel: ObservableObject {
         }
     }
 
-    /// The color to apply to the icon for the current update state.
-    private static func sparkleIconColor(_ state: UpdateState) -> Color {
+    private static func sparkleStyle(_ state: UpdateState) -> PillStyle {
         switch state {
-        case .idle:
-            return .secondary
+        case .idle, .checking:
+            return .neutral
         case .permissionRequest:
-            return .white
-        case .checking:
-            return .secondary
-        case .updateAvailable:
-            return .accentColor
-        case .installing(let install):
-            // A staged background update: a quiet accent cue, not an alert.
-            return install.appcastItem != nil ? .accentColor : .secondary
-        case .downloading, .extracting:
-            return .secondary
+            return .vivid(Color(nsColor: NSColor.systemBlue.blended(withFraction: 0.3, of: .black) ?? .systemBlue))
         case .notFound:
-            return .secondary
+            return .vivid(Color(nsColor: NSColor.systemBlue.blended(withFraction: 0.5, of: .black) ?? .systemBlue))
+        case .updateAvailable, .downloading, .extracting, .installing:
+            return .vivid(otaColor)
         case .error:
-            return .orange
-        }
-    }
-
-    /// The background color for the update pill.
-    private static func sparkleBackgroundColor(_ state: UpdateState) -> Color {
-        switch state {
-        case .permissionRequest:
-            return Color(nsColor: NSColor.systemBlue.blended(withFraction: 0.3, of: .black) ?? .systemBlue)
-        case .updateAvailable:
-            return .accentColor
-        case .notFound:
-            return Color(nsColor: NSColor.systemBlue.blended(withFraction: 0.5, of: .black) ?? .systemBlue)
-        case .error:
-            return .orange.opacity(0.2)
-        default:
-            return Color(nsColor: .controlBackgroundColor)
-        }
-    }
-
-    /// The foreground (text) color for the update pill.
-    private static func sparkleForegroundColor(_ state: UpdateState) -> Color {
-        switch state {
-        case .permissionRequest:
-            return .white
-        case .updateAvailable:
-            return .white
-        case .notFound:
-            return .white
-        case .error:
-            return .orange
-        default:
-            return .primary
+            return .vivid(.red)
         }
     }
 }
