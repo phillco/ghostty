@@ -469,7 +469,6 @@ final class VerticalTabsGroupHost {
                 ?? focused?.initialWorkingDirectory ?? surfaces.first?.initialWorkingDirectory
             var agent: VerticalTabs.Agent.Summary?
             var agentEdge: VerticalTabs.Agent.EdgeMark?
-            var agentLastActive: Date?
             var hasLiveWork = false
             // The title is the focused split's, so its platform comes from that
             // split's session too, not whichever split's status ranks highest.
@@ -486,8 +485,13 @@ final class VerticalTabsGroupHost {
                 agent = VerticalTabs.Agent.summary(of: sessions)
                 hasLiveWork = VerticalTabs.Agent.hasLiveWork(sessions)
                 agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
-                agentLastActive = VerticalTabs.Agent.date(ms: sessions.compactMap(\.lastActivityMs).max())
                 titleSession = sessions.first
+            }
+            // Even panes hidden by zoom or by the split-row setting count.
+            let paneActivity = surfaces.map { surface in
+                let session = agents.isEmpty ? nil : agentSession(of: surface, agents: agents)
+                let agentLastActive = VerticalTabs.Agent.date(ms: session?.lastActivityMs)
+                return manager.surfaceTrack(for: surface).idleSince(agentLastActive: agentLastActive)
             }
             // `window.title` is the focused split's title: so is its placeholder
             // flag. A fallback title (no parsed text) is never a placeholder.
@@ -509,7 +513,7 @@ final class VerticalTabsGroupHost {
                 bell: controller?.bell ?? false,
                 isSelected: ObjectIdentifier(window) == selectedID,
                 lastActive: tracker.shownActive,
-                idleSince: [tracker.idleSince, agentLastActive].compactMap { $0 }.max(),
+                idleSince: tracker.idleSince(paneActivity: paneActivity),
                 claimedPinKey: tracker.claimedPinKey,
                 claimedPlacementKey: tracker.claimedPlacementKey,
                 agent: agent,
@@ -525,10 +529,6 @@ final class VerticalTabsGroupHost {
                 tab.title = focusedPane.title
                 tab.isProvisionalTitle = focusedPane.isProvisionalTitle
             }
-            // Any split's activity keeps the tab from Close Idle Tabs, whether
-            // or not its splits are drawn as rows.
-            let paneActivity = surfaces.compactMap { manager.surfaceActivity($0.id) }
-            tab.idleSince = ([tab.idleSince].compactMap { $0 } + paneActivity).max()
             return tab
         }
         tabs = VerticalTabs.dedupingPanes(tabs)
@@ -770,8 +770,8 @@ final class VerticalTabsGroupHost {
             // One split: the tab's own row, as that split. Its own activity
             // still counts (a split just moved here keeps its age).
             var pane = VerticalTabs.Pane(wholeTab: tab, id: .surface(leaves[0].id), surfaceID: leaves[0].id)
-            let own = manager.surfaceTrack(for: leaves[0]).lastActive
-            if let own, tracker.lastActive.map({ own > $0 }) ?? true {
+            let own = manager.surfaceTrack(for: leaves[0]).terminalActivity
+            if let own, tracker.terminalActivity.map({ own > $0 }) ?? true {
                 pane.lastActive = own
             }
             return [pane]
@@ -833,7 +833,7 @@ final class VerticalTabsGroupHost {
         pane.isFocusedPane = focus.isFocusedPane
         pane.isVisiblePartner = focus.isVisiblePartner
         pane.isPrimaryPane = focus.isPrimaryPane
-        pane.lastActive = [track.lastActive ?? tracker.shownActive, agentActive].compactMap { $0 }.max()
+        pane.lastActive = [track.terminalActivity ?? tracker.shownActive, agentActive].compactMap { $0 }.max()
         pane.agent = VerticalTabs.Agent.summary(of: sessions)
         pane.agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
         return pane

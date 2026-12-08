@@ -4,8 +4,6 @@ import Foundation
 import Testing
 @testable import Ghostty
 
-/// The sidebar's idle age (`WindowTracker.lastActive`) tracks terminal
-/// activity only: a title change or a bell, never focusing the tab.
 @MainActor
 struct VerticalTabsActivityTests {
     @MainActor
@@ -30,6 +28,15 @@ struct VerticalTabsActivityTests {
     }
 
     private let past = Date(timeIntervalSince1970: 1_000)
+    private let hour: TimeInterval = 3_600
+
+    private func eligible(_ f: Fixture, panes: [Date?] = [], now: Date) -> Bool {
+        let tab = VerticalTabs.Tab(
+            id: ObjectIdentifier(f.window), surfaceIDs: [], title: f.window.title,
+            idleSince: f.tracker.idleSince(paneActivity: panes))
+        let sections = VerticalTabs.Sections(open: [tab])
+        return sections.idleTabIDs(olderThan: hour, now: now, selectedID: nil) == [tab.id]
+    }
 
     @Test func reassigningTheSameTitleIsNotActivity() {
         let f = Fixture()
@@ -53,6 +60,21 @@ struct VerticalTabsActivityTests {
         #expect(f.changes == 1)
     }
 
+    @Test func windowTrackerIgnoresStartupTitles() {
+        let f = Fixture(title: "")
+        let placeholder = "Resuming \u{2063}…"
+        f.window.title = "zsh"
+        f.window.title = placeholder
+        f.window.title = "Still resuming \u{2063}…"
+        #expect(f.tracker.lastActive == nil)
+
+        let track = VerticalTabsSurfaceTrack(surface: nil, title: "")
+        #expect(!track.noteTitle("zsh"))
+        #expect(!track.noteTitle(placeholder))
+        #expect(!track.noteTitle("Decoded placeholder", isPlaceholder: true))
+        #expect(track.lastActive == nil)
+    }
+
     @Test func togglingTheBellPrefixIsNotActivity() {
         let f = Fixture()
         f.tracker.lastActive = past
@@ -65,13 +87,16 @@ struct VerticalTabsActivityTests {
         let f = Fixture()
         f.tracker.lastActive = past
         f.bell.send(true)
+        #expect(f.tracker.lastBell == nil)
         f.rings.send()
-        #expect(f.tracker.lastActive! > past)
+        #expect(f.tracker.lastBell! > past)
+        #expect(f.tracker.lastActive == past)
+        #expect(f.tracker.shownActive == f.tracker.lastBell)
 
         // A repeat ring while the badge is still set still counts.
-        f.tracker.lastActive = past
+        f.tracker.lastBell = past
         f.rings.send()
-        #expect(f.tracker.lastActive! > past)
+        #expect(f.tracker.lastBell! > past)
     }
 
     @Test func theBellBadgeAloneIsNotActivity() {
@@ -80,6 +105,7 @@ struct VerticalTabsActivityTests {
         f.bell.send(true)
         f.bell.send(false)  // focusing the tab clears the bell
         #expect(f.tracker.lastActive == past)
+        #expect(f.tracker.lastBell == nil)
         #expect(f.changes == 2)  // still refreshes so the badge shows and goes away
     }
 
@@ -101,16 +127,77 @@ struct VerticalTabsActivityTests {
         let tracker = fixture.tracker
         tracker.lastActive = past
         tracker.lastEntered = past
-        tracker.firstLeft = past
         let departure = past.addingTimeInterval(7_200)
         tracker.recordDeparture(at: departure, dwell: 1, directional: true)
-        #expect(tracker.idleSince == departure)
+        #expect(tracker.idleSince() == departure)
         #expect(tracker.shownActive == past)
 
         let glance = departure.addingTimeInterval(3_600)
         tracker.lastEntered = glance
         tracker.recordDeparture(at: glance.addingTimeInterval(0.5), dwell: 1, directional: true)
-        #expect(tracker.idleSince == glance)
+        #expect(tracker.idleSince() == departure)
+    }
+
+    @Test func restoredAgentUsesItsOwnActivityDespiteStartupTitleChanges() {
+        let f = Fixture(title: "")
+        let track = VerticalTabsSurfaceTrack(surface: nil, title: "")
+        let now = Date()
+        f.window.title = "zsh"
+        f.window.title = "claude"
+        #expect(f.tracker.lastActive != nil)
+        #expect(!track.noteTitle("zsh", now: now))
+        #expect(track.noteTitle("claude", now: now))
+        // Glancing at a restored tab for the first time also must not
+        // replace its actual activity with a newer firstLeft.
+        f.tracker.lastEntered = now
+        f.tracker.recordDeparture(at: now.addingTimeInterval(0.5), dwell: 1, directional: true)
+        #expect(f.tracker.firstLeft != nil)
+        let panes = [track.idleSince(agentLastActive: past)]
+        #expect(f.tracker.idleSince(paneActivity: panes) == past)
+        #expect(eligible(f, panes: panes, now: now))
+    }
+
+    @Test func mixedTabRespectsARecentlyActiveShellSplit() {
+        let f = Fixture()
+        let agent = VerticalTabsSurfaceTrack(surface: nil, title: "claude")
+        let shell = VerticalTabsSurfaceTrack(surface: nil, title: "zsh")
+        let now = past.addingTimeInterval(86_400)
+        let recent = now.addingTimeInterval(-60)
+        #expect(shell.noteTitle("vim", now: recent))
+        let panes = [agent.idleSince(agentLastActive: past), shell.idleSince(agentLastActive: nil)]
+        #expect(f.tracker.idleSince(paneActivity: panes) == recent)
+        #expect(!eligible(f, panes: panes, now: now))
+    }
+
+    @Test func aBellKeepsAnIdleAgentTabOpen() {
+        let f = Fixture()
+        let agent = VerticalTabsSurfaceTrack(surface: nil, title: "claude")
+        f.rings.send()
+        let ring = f.tracker.lastBell
+        let now = Date()
+        #expect(ring != nil)
+        #expect(!eligible(f, panes: [agent.idleSince(agentLastActive: past)], now: now))
+
+        // The split's own bell activity survives a move to a different tab.
+        agent.lastBell = ring
+        let destination = Fixture()
+        let panes = [agent.idleSince(agentLastActive: past)]
+        #expect(destination.tracker.idleSince(paneActivity: panes) == ring)
+        #expect(!eligible(destination, panes: panes, now: now))
+    }
+
+    @Test func untouchedShellUsesFirstLeftAtTheCutoff() {
+        let f = Fixture()
+        f.tracker.lastEntered = past.addingTimeInterval(-0.5)
+        f.tracker.recordDeparture(at: past, dwell: 1, directional: true)
+        #expect(f.tracker.idleSince(paneActivity: [nil]) == past)
+        #expect(!eligible(f, panes: [nil], now: past.addingTimeInterval(hour - 1)))
+        #expect(eligible(f, panes: [nil], now: past.addingTimeInterval(hour)))
+
+        // For a tab without a tracked pane, firstLeft never overrides its
+        // known terminal activity either.
+        f.tracker.lastActive = past.addingTimeInterval(-60)
+        #expect(f.tracker.idleSince() == f.tracker.lastActive)
     }
 
     @Test func titleChangeIsActivityRules() {
@@ -119,6 +206,6 @@ struct VerticalTabsActivityTests {
         #expect(!VerticalTabs.titleChangeIsActivity(from: "🔔 zsh", to: "zsh"))
         #expect(VerticalTabs.titleChangeIsActivity(from: "⠋ claude", to: "⠙ claude"))
         #expect(VerticalTabs.titleChangeIsActivity(from: "zsh", to: "vim"))
-        #expect(VerticalTabs.titleChangeIsActivity(from: nil, to: "zsh"))
+        #expect(!VerticalTabs.titleChangeIsActivity(from: nil, to: "zsh"))
     }
 }

@@ -142,7 +142,7 @@ final class VerticalTabsManager: NSObject {
             forName: .ghosttyBellDidRing, object: nil, queue: .main
         ) { [weak self] n in
             guard let surface = n.object as? Ghostty.SurfaceView else { return }
-            self?.surfaceTracks[surface.id]?.lastActive = Date()
+            self?.surfaceTracks[surface.id]?.lastBell = Date()
         })
 
         // `vertical-tabs-*` keys live-reload with the rest of the config.
@@ -356,17 +356,14 @@ final class VerticalTabsManager: NSObject {
         track.titleCancellable = MainActor.assumeIsolated {
             VerticalTabs.surfaceTitleChanges(title: surface.$title, isPlaceholder: surface.$isPlaceholderTitle)
         }
-            .sink { [weak self] title in self?.surfaceTitleDidChange(id, to: title.text) }
+            .sink { [weak self] title in self?.surfaceTitleDidChange(id, to: title) }
         surfaceTracks[id] = track
         return track
     }
 
-    /// The split's last title change or bell, if any.
-    func surfaceActivity(_ id: UUID) -> Date? { surfaceTracks[id]?.lastActive }
-
-    private func surfaceTitleDidChange(_ id: UUID, to title: String) {
+    private func surfaceTitleDidChange(_ id: UUID, to title: VerticalTabs.TerminalTitle) {
         guard isEnabled, let track = surfaceTracks[id] else { return }
-        track.noteTitle(title)
+        track.noteTitle(title.text, isPlaceholder: title.isPlaceholder)
         // An unfocused split's title never reaches its window's title.
         if let group = track.surface?.window?.tabGroup, let host = hosts[ObjectIdentifier(group)] {
             host.scheduleRefresh()
@@ -926,15 +923,24 @@ final class WindowTracker {
     var lastEntered: Date?
     /// Whether previous/next stepping made that selection; see `Agent.ackDwell`.
     var enteredDirectionally = false
-    /// Last real title change or bell. Focus deliberately doesn't count.
+    /// Latest real title change and bell ring, tracked separately.
     var lastActive: Date?
+    var lastBell: Date?
     /// The first time any switch left this tab, even a walk past it.
     var firstLeft: Date?
     /// Drives the idle age: activity, else when this tab was last left.
-    var shownActive: Date? { lastActive ?? lastLeft ?? firstLeft }
+    var terminalActivity: Date? { [lastActive, lastBell].compactMap { $0 }.max() }
+    var shownActive: Date? { terminalActivity ?? lastLeft ?? firstLeft }
     /// A sustained visit counts for closing even when the user leaves with Next Tab.
     private var lastSustainedDeparture: Date?
-    var idleSince: Date? { [lastActive, lastEntered, lastSustainedDeparture, firstLeft].compactMap { $0 }.max() }
+
+    func idleSince(paneActivity: [Date?] = []) -> Date? {
+        // The window title follows split focus, so it cannot tell which pane
+        // was active. Use it only if there are no panes to track.
+        let windowTitleActivity = paneActivity.isEmpty ? lastActive : nil
+        return (paneActivity + [windowTitleActivity, lastBell, lastSustainedDeparture])
+            .compactMap { $0 }.max() ?? firstLeft
+    }
 
     func recordDeparture(at date: Date, dwell: TimeInterval, directional: Bool) {
         let dwelled = lastEntered.map { date.timeIntervalSince($0) >= dwell } ?? true
@@ -1043,12 +1049,18 @@ final class WindowTracker {
         rings: AnyPublisher<Void, Never>?,
         onChange: @escaping () -> Void
     ) {
-        titleObservation = window.observe(\.title, options: [.old, .new]) { [weak self] _, change in
+        titleObservation = window.observe(\.title, options: [.old, .new]) { [weak self] window, change in
             // KVO fires on every assignment, even an unchanged one.
-            guard VerticalTabs.titleChangeIsActivity(from: change.oldValue, to: change.newValue) else { return }
+            guard change.oldValue != change.newValue else { return }
+            let controller = (window as? TerminalWindow)?.terminalController
+            let isPlaceholder = controller?.titleOverride == nil && controller?.focusedSurface?.isPlaceholderTitle == true
             // Spinner frames change the raw title often; record activity and let
             // the throttled refresh decide whether anything visible changed.
-            self?.lastActive = Date()
+            if VerticalTabs.titleChangeIsActivity(
+                from: change.oldValue, to: change.newValue, isPlaceholder: isPlaceholder
+            ) {
+                self?.lastActive = Date()
+            }
             onChange()
         }
         bellCancellable = bell?
@@ -1057,7 +1069,7 @@ final class WindowTracker {
             .sink { _ in onChange() }
         // Focusing the tab clears the badge; only a ring is activity.
         ringCancellable = rings?.sink { [weak self] in
-            self?.lastActive = Date()
+            self?.lastBell = Date()
             onChange()
         }
     }

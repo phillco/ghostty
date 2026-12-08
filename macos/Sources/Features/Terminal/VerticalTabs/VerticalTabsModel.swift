@@ -146,16 +146,17 @@ enum VerticalTabs {
         return Double(hash % 360) / 360
     }
 
-    /// Whether a window title change counts as activity for the idle age.
-    /// Ghostty reassigns unchanged titles (e.g. on focus) and toggles its bell
-    /// prefix when a bell rings or is cleared by focusing the tab; neither is.
+    /// Ignore startup titles, unchanged assignments and bell-prefix toggles.
     /// Spinner frames are real changes, so they count.
-    static func titleChangeIsActivity(from old: String?, to new: String?) -> Bool {
+    static func titleChangeIsActivity(from old: String?, to new: String?, isPlaceholder: Bool = false) -> Bool {
         func strip(_ title: String?) -> String? {
             guard let title else { return nil }
             return title.hasPrefix("🔔 ") ? String(title.dropFirst(2)) : title
         }
-        return strip(old) != strip(new)
+        guard !isPlaceholder, let old = strip(old), !old.isEmpty,
+              let new = strip(new), !new.isEmpty,
+              !new.unicodeScalars.contains(TerminalTitle.placeholderMarker) else { return false }
+        return old != new
     }
 
     /// A terminal (OSC 2) title with `ag`'s placeholder marker decoded.

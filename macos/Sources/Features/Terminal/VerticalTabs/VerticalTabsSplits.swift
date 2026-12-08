@@ -272,8 +272,10 @@ final class VerticalTabsSurfaceTrack {
     private(set) var lastTitle: String
     var lastPlatform: VerticalTabs.Platform?
     var lastPwd: String?
-    /// A real title change or bell; nil until one happens.
+    /// Latest real title change and bell ring, tracked separately.
     var lastActive: Date?
+    var lastBell: Date?
+    var terminalActivity: Date? { [lastActive, lastBell].compactMap { $0 }.max() }
     var titleCancellable: AnyCancellable?
     /// The split's PTY name: fixed for its life, so read once it exists.
     private var knownTTYName: String?
@@ -286,11 +288,17 @@ final class VerticalTabsSurfaceTrack {
     /// Records a new title; returns whether it counted as activity. The
     /// first title a new split gets (from nothing) doesn't count.
     @discardableResult
-    func noteTitle(_ title: String, now: Date = Date()) -> Bool {
+    func noteTitle(_ title: String, isPlaceholder: Bool = false, now: Date = Date()) -> Bool {
         defer { lastTitle = title }
-        guard !lastTitle.isEmpty, VerticalTabs.titleChangeIsActivity(from: lastTitle, to: title) else { return false }
+        guard VerticalTabs.titleChangeIsActivity(from: lastTitle, to: title, isPlaceholder: isPlaceholder)
+        else { return false }
         lastActive = now
         return true
+    }
+
+    /// Agent activity supersedes terminal title churn, but a bell always counts.
+    func idleSince(agentLastActive: Date?) -> Date? {
+        [agentLastActive ?? lastActive, lastBell].compactMap { $0 }.max()
     }
 
     /// The split's PTY device name, cached once known.
