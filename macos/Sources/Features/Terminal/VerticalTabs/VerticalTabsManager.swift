@@ -225,7 +225,7 @@ final class VerticalTabsManager: NSObject {
         }
         if !isEnabled {
             // Shortcut labels aren't kept up to date while vertical tabs are on.
-            for controller in Self.oneControllerPerTabGroup(terminalWindows) { controller.relabelTabs() }
+            TerminalController.relabelAllTabGroups()
         }
         layOutBackgroundTabs()
 
@@ -420,17 +420,6 @@ final class VerticalTabsManager: NSObject {
 
     private var terminalWindows: [TerminalWindow] {
         NSApp.windows.compactMap { $0 as? TerminalWindow }
-    }
-
-    /// One controller per tab group (or ungrouped window), for work that
-    /// covers a whole group at once such as relabeling its tabs.
-    static func oneControllerPerTabGroup(_ windows: [NSWindow]) -> [TerminalController] {
-        var seen = Set<ObjectIdentifier>()
-        return windows.compactMap { window in
-            guard let controller = window.windowController as? TerminalController else { return nil }
-            let key = window.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier(window)
-            return seen.insert(key).inserted ? controller : nil
-        }
     }
 
     /// Whether `window`'s tab group is being reordered by its sidebar: its

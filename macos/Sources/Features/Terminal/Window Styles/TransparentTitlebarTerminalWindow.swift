@@ -6,27 +6,12 @@ class TransparentTitlebarTerminalWindow: TerminalWindow {
     /// Stores the last surface configuration to reapply appearance when needed.
     /// This is necessary because various macOS operations (tab switching, tab bar
     /// visibility changes) can reset the titlebar appearance.
-    private var lastSurfaceConfig: Ghostty.SurfaceView.DerivedConfig?
+    private(set) var lastSurfaceConfig: Ghostty.SurfaceView.DerivedConfig?
 
-    /// KVO observation for tab group window changes.
-    private weak var observedTabGroup: NSWindowTabGroup?
-    private var tabGroupWindowsObservation: NSKeyValueObservation?
-    private var tabBarVisibleObservation: NSKeyValueObservation?
-
-    deinit {
-        tabGroupWindowsObservation?.invalidate()
-        tabBarVisibleObservation?.invalidate()
-    }
+    /// The pending delayed macOS 27 glass pass; a newer request replaces it.
+    private var glassWorkItem: DispatchWorkItem?
 
     // MARK: NSWindow
-
-    override func awakeFromNib() {
-        super.awakeFromNib()
-
-        // Setup all the KVO we will use, see the docs for the respective functions
-        // to learn why we need KVO.
-        setupKVO()
-    }
 
     override func becomeMain() {
         super.becomeMain()
@@ -44,6 +29,15 @@ class TransparentTitlebarTerminalWindow: TerminalWindow {
         }
     }
 
+    /// The group's windows, selection or tab bar changed (AppKit may have
+    /// replaced the tab bar and titlebar views): reapply our titlebar.
+    /// Only the selected tab gets this; see `TerminalTabGroupObserver`.
+    override func tabGroupDidChange() {
+        super.tabGroupDidChange()
+        guard let lastSurfaceConfig else { return }
+        syncAppearance(lastSurfaceConfig)
+    }
+
     override func update() {
         super.update()
 
@@ -58,19 +52,21 @@ class TransparentTitlebarTerminalWindow: TerminalWindow {
 
     // MARK: Appearance
 
-    override func syncAppearance(_ surfaceConfig: Ghostty.SurfaceView.DerivedConfig) {
-        super.syncAppearance(surfaceConfig)
-        // override appearance based on the terminal's background color
-        if let preferredBackgroundColor {
-            appearance = (preferredBackgroundColor.isLightColor ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua))
-        }
+    override func desiredAppearance(for surfaceConfig: Ghostty.SurfaceView.DerivedConfig) -> NSAppearance? {
+        // Match the terminal's background color.
+        guard let preferredBackgroundColor else { return super.desiredAppearance(for: surfaceConfig) }
+        return NSAppearance(named: preferredBackgroundColor.isLightColor ? .aqua : .darkAqua)
+    }
 
-        // Save our config in case we need to reapply
+    override func syncAppearance(_ surfaceConfig: Ghostty.SurfaceView.DerivedConfig) {
+        // Save our config in case we need to reapply, even while hidden: it's
+        // what this tab reapplies once selected.
         lastSurfaceConfig = surfaceConfig
 
-        // Every time we change appearance, set KVO up again in case any of our
-        // references changed (e.g. tabGroup is new).
-        setupKVO()
+        super.syncAppearance(surfaceConfig)
+
+        // The titlebar views are only worth fixing up on the tab that shows them.
+        guard isVisible, isSelectedTab else { return }
 
         if #available(macOS 26.0, *) {
             syncAppearanceTahoe(surfaceConfig)
@@ -96,22 +92,21 @@ class TransparentTitlebarTerminalWindow: TerminalWindow {
             let isTransparentTitlebar = derivedConfig.macosTitlebarStyle == .transparent ||
             derivedConfig.macosTitlebarStyle == .tabs
 
-            titlebarView.layer?.backgroundColor = (isGlassStyle && isTransparentTitlebar)
+            let color = (isGlassStyle && isTransparentTitlebar)
                 ? NSColor.clear.cgColor
                 : preferredBackgroundColor?.cgColor
+            if titlebarView.layer?.backgroundColor != color { titlebarView.layer?.backgroundColor = color }
         }
 
         // In all cases, we have to hide the background view since this has multiple subviews
         // that force a background color.
-        titlebarBackgroundView?.isHidden = true
+        if let titlebarBackgroundView, !titlebarBackgroundView.isHidden { titlebarBackgroundView.isHidden = true }
 
         if #available(macOS 27.0, *) {
             // Add some delay to cover the cases where:
             // 1. AppKit resets the style after exiting fullscreen
             // 2. AppKit resets the style after adding a new tab
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
-                self?.reduceTabBarBackgroundGoldenGate()
-            }
+            scheduleGlassPass()
         }
 
     }
@@ -131,6 +126,21 @@ class TransparentTitlebarTerminalWindow: TerminalWindow {
         titlebarAppearsTransparent = true
     }
 
+    /// Runs `reduceTabBarBackgroundGoldenGate` in 50ms, once per burst, if this
+    /// tab is still the one showing.
+    @available(macOS 27.0, *)
+    final func scheduleGlassPass() {
+        glassWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.glassWorkItem = nil
+            guard self.isVisible, self.isSelectedTab else { return }
+            self.reduceTabBarBackgroundGoldenGate()
+        }
+        glassWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50), execute: item)
+    }
+
     @available(macOS 27.0, *)
     final func reduceTabBarBackgroundGoldenGate() {
         titlebarContainer?.firstDescendant(withClassName: "NSSubduedGlassEffectView")?.subviews.first?.alphaValue = 0.5
@@ -140,80 +150,6 @@ class TransparentTitlebarTerminalWindow: TerminalWindow {
 
     private var titlebarBackgroundView: NSView? {
         titlebarContainer?.firstDescendant(withClassName: "NSTitlebarBackgroundView")
-    }
-
-    // MARK: Tab Group Observation
-
-    private func setupKVO() {
-        // This can run from one of the observation callbacks below. Replacing
-        // an observation before its callback returns leaves the window retained
-        // by AppKit, so always rebind on the next main-queue turn.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-
-            // Recheck because the tab group and observation state may have changed
-            // while this work was waiting on the main queue.
-            let currentTabGroup = self.tabGroup
-            let observationsValid = currentTabGroup == nil || (
-                self.tabGroupWindowsObservation != nil &&
-                self.tabBarVisibleObservation != nil
-            )
-
-            // Keep the existing observations when they already match.
-            guard self.observedTabGroup !== currentTabGroup || !observationsValid else { return }
-
-            self.observedTabGroup = currentTabGroup
-            self.setupTabGroupObservation()
-            self.setupTabBarVisibleObservation()
-        }
-    }
-
-    /// Monitors the tabGroup windows value for any changes and resyncs the appearance on change.
-    /// This is necessary because when the windows change, the tab bar and titlebar are recreated
-    /// which breaks our changes.
-    private func setupTabGroupObservation() {
-        // Remove existing observation if any
-        tabGroupWindowsObservation?.invalidate()
-        tabGroupWindowsObservation = nil
-
-        // Check if tabGroup is available
-        guard let tabGroup else { return }
-
-        // Set up KVO observation for the windows array. Whenever it changes
-        // we resync the appearance because it can cause macOS to redraw the
-        // tab bar.
-        tabGroupWindowsObservation = tabGroup.observe(
-            \.windows,
-             options: [.new]
-        ) { [weak self] _, _ in
-            // NOTE: At one point, I guarded this on only if we went from 0 to N
-            // or N to 0 under the assumption that the tab bar would only get
-            // replaced on those cases. This turned out to be false (Tahoe).
-            // It's cheap enough to always redraw this so we should just do it
-            // unconditionally.
-
-            guard let self else { return }
-            guard let lastSurfaceConfig else { return }
-            self.syncAppearance(lastSurfaceConfig)
-        }
-    }
-
-    /// Monitors the tab bar for visibility. This lets the "Show/Hide Tab Bar" manual menu item
-    /// to not break our appearance.
-    private func setupTabBarVisibleObservation() {
-        // Remove existing observation if any
-        tabBarVisibleObservation?.invalidate()
-        tabBarVisibleObservation = nil
-
-        // Set up KVO observation for isTabBarVisible
-        tabBarVisibleObservation = tabGroup?.observe(
-            \.isTabBarVisible,
-             options: [.new]
-        ) { [weak self] _, _ in
-            guard let self else { return }
-            guard let lastSurfaceConfig else { return }
-            self.syncAppearance(lastSurfaceConfig)
-        }
     }
 
     // MARK: macOS 13 to 15

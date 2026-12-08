@@ -37,15 +37,6 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         return nib
     }
 
-    /// This is set to true when we care about frame changes. This is a small optimization since
-    /// this controller registers a listener for ALL frame change notifications and this lets us bail
-    /// early if we don't care.
-    private var tabListenForFrame: Bool = false
-
-    /// This is the hash value of the last tabGroup.windows array. We use this to detect order
-    /// changes in the list.
-    private var tabWindowsHash: Int = 0
-
     /// The initial window presentation is deferred by one runloop turn in a few places so
     /// AppKit can settle tab/window state first. Close actions must cancel it to avoid
     /// re-showing a tab/window that was already closed.
@@ -127,11 +118,6 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             name: .ghosttyConfigDidChange,
             object: nil
         )
-        center.addObserver(
-            self,
-            selector: #selector(onFrameDidChange),
-            name: NSView.frameDidChangeNotification,
-            object: nil)
         center.addObserver(
             self,
             selector: #selector(onCloseWindow),
@@ -570,10 +556,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             }
         }
 
-        // It takes an event loop cycle until the macOS tabGroup state becomes
-        // consistent which causes our tab labeling to be off when the "+" button
-        // is used in the tab bar. This fixes that. If we can find a more robust
-        // solution we should do that.
+        // The group's own observer relabels and repairs chrome once it settles.
+        // When the "+" button is used it takes an extra event loop cycle for the
+        // tabGroup state to become consistent, so relabel again a little later.
+        TerminalTabGroupObserver.shared.track(window)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             controller.relabelTabs()
         }
@@ -707,30 +693,36 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         window.identifier = .init(String(describing: TerminalWindowRestoration.self))
     }
 
-    /// Update the accessory view of each tab according to the keyboard
-    /// shortcut that activates it (if any). This is called when the key window
-    /// changes, when a window is closed, and when tabs are reordered
-    /// with the mouse.
+    /// Update the accessory view of each tab in this window's group according to
+    /// the keyboard shortcut that activates it (if any).
     func relabelTabs() {
-        // We only listen for frame changes if we have more than 1 window,
-        // otherwise the accessory view doesn't matter.
-        tabListenForFrame = window?.tabbedWindows?.count ?? 0 > 1
+        guard let tabGroup = window?.tabGroup else { return }
+        Self.relabelTabs(in: tabGroup)
+    }
 
-        if let windows = window?.tabbedWindows as? [TerminalWindow] {
-            for (tab, window) in zip(1..., windows) {
-                // We need to clear any windows beyond this because they have had
-                // a keyEquivalent set previously.
-                guard tab <= 9 else {
-                    window.keyEquivalent = ""
-                    continue
-                }
+    /// Relabels every tab group once (not once per tab).
+    static func relabelAllTabGroups() {
+        var seen = Set<ObjectIdentifier>()
+        for controller in all {
+            guard let tabGroup = controller.window?.tabGroup,
+                  seen.insert(ObjectIdentifier(tabGroup)).inserted else { continue }
+            relabelTabs(in: tabGroup)
+        }
+    }
 
-                if let equiv = ghostty.config.keyboardShortcut(for: "goto_tab:\(tab)") {
-                    window.keyEquivalent = "\(equiv)"
-                } else {
-                    window.keyEquivalent = ""
-                }
-            }
+    /// Sets each tab's `goto_tab` shortcut label. `TerminalTabGroupObserver` calls
+    /// this whenever the group's windows change (added, closed, reordered).
+    /// Vertical tabs hide the native tab bar and number their own rows, so this
+    /// does nothing while they're on; turning them off relabels.
+    static func relabelTabs(in tabGroup: NSWindowTabGroup) {
+        guard !VerticalTabsManager.shared.isEnabled,
+              let config = (NSApp.delegate as? AppDelegate)?.ghostty.config else { return }
+        for (tab, window) in zip(1..., tabGroup.windows) {
+            guard let window = window as? TerminalWindow else { continue }
+            // Tabs past 9 have no shortcut, but may have had one before a move.
+            window.keyEquivalent = tab <= 9
+                ? config.keyboardShortcut(for: "goto_tab:\(tab)").map { "\($0)" }
+                : nil
         }
     }
 
@@ -744,21 +736,6 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             window.isOpaque = true
             window.isOpaque = false
         }
-    }
-
-    @objc private func onFrameDidChange(_ notification: NSNotification) {
-        // This is a huge hack to set the proper shortcut for tab selection
-        // on tab reordering using the mouse. There is no event, delegate, etc.
-        // as far as I can tell for when a tab is manually reordered with the
-        // mouse in a macOS-native tab group, so the way we detect it is setting
-        // the accessoryView "postsFrameChangedNotification" to true, listening
-        // for the view frame to change, comparing the windows list, and
-        // relabeling the tabs.
-        guard tabListenForFrame else { return }
-        guard let v = self.window?.tabbedWindows?.hashValue else { return }
-        guard tabWindowsHash != v else { return }
-        tabWindowsHash = v
-        self.relabelTabs()
     }
 
     override func syncAppearance() {
@@ -1433,7 +1410,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     override func windowWillClose(_ notification: Notification) {
         super.windowWillClose(notification)
         cancelPendingInitialPresentation()
-        self.relabelTabs()
+        // The surviving tabs relabel when the group observer sees this window leave.
 
         // If we remove a window, we reset the cascade point to the key window so that
         // the next window cascade's from that one.
@@ -1467,7 +1444,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     override func windowDidBecomeKey(_ notification: Notification) {
         super.windowDidBecomeKey(notification)
-        self.relabelTabs()
+        if let window { TerminalTabGroupObserver.shared.setNeedsRelabel(window) }
         self.fixTabBar()
     }
 

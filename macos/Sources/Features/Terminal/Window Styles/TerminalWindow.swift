@@ -245,6 +245,7 @@ class TerminalWindow: NSWindow {
 
     override func becomeMain() {
         super.becomeMain()
+        TerminalTabGroupObserver.shared.track(self)
 
         // Its possible we miss the accessory titlebar call so we check again
         // whenever the window becomes main. Both of these are idempotent.
@@ -306,6 +307,7 @@ class TerminalWindow: NSWindow {
         // it. This has been verified to work on macOS 12 to 26
         if isTabBar(childViewController) {
             childViewController.identifier = Self.tabBarIdentifier
+            TerminalTabGroupObserver.shared.track(self)
             tabBarDidAppear()
             VerticalTabsManager.shared.syncTabBar(of: self)
         }
@@ -597,17 +599,42 @@ class TerminalWindow: NSWindow {
         textfield.frame.size = properSize
     }
 
+    /// Whether this is the tab its group shows (or a window without tabs).
+    /// Other tabs aren't on screen: titlebar work for them waits until they're selected.
+    var isSelectedTab: Bool {
+        guard let tabGroup, tabGroup.windows.count > 1 else { return true }
+        return tabGroup.selectedWindow === self
+    }
+
+    /// Called (coalesced, on the next main-queue turn) on the selected tab when its
+    /// group's windows, selection or tab bar visibility change; AppKit may have
+    /// rebuilt titlebar views. See `TerminalTabGroupObserver`.
+    func tabGroupDidChange() {}
+
+    /// The window appearance for a surface config. Subclasses that match the
+    /// titlebar to the terminal background override this, so `syncAppearance`
+    /// sets `appearance` once rather than flipping it.
+    func desiredAppearance(for surfaceConfig: Ghostty.SurfaceView.DerivedConfig) -> NSAppearance? {
+        surfaceConfig.windowAppearance
+    }
+
     /// This is called by the controller when there is a need to reset the window appearance.
     func syncAppearance(_ surfaceConfig: Ghostty.SurfaceView.DerivedConfig) {
+        TerminalTabGroupObserver.shared.track(self)
+
         // If our window is not visible, then we do nothing. Some things such as blurring
         // have no effect if the window is not visible. Ultimately, we'll have this called
         // at some point when a surface becomes focused.
         guard isVisible else { return }
         defer { updateColorSchemeForSurfaceTree() }
 
-        // Basic properties
-        appearance = surfaceConfig.windowAppearance
-        hasShadow = surfaceConfig.macosWindowShadow
+        // Basic properties. Writes that change nothing still cost AppKit work
+        // (an appearance write re-resolves every view's appearance), so skip them.
+        let desired = desiredAppearance(for: surfaceConfig)
+        if appearance?.name != desired?.name {
+            appearance = desired
+        }
+        if hasShadow != surfaceConfig.macosWindowShadow { hasShadow = surfaceConfig.macosWindowShadow }
 
         // Window transparency only takes effect if our window is not native fullscreen.
         // In native fullscreen we disable transparency/opacity because the background
@@ -618,12 +645,13 @@ class TerminalWindow: NSWindow {
         if !styleMask.contains(.fullScreen) &&
             !forceOpaque &&
             (surfaceConfig.backgroundOpacity < 1 || surfaceConfig.backgroundBlur.isGlassStyle) {
-            isOpaque = false
+            if isOpaque { isOpaque = false }
 
             // This is weird, but we don't use ".clear" because this creates a look that
             // matches Terminal.app much more closer. This lets users transition from
             // Terminal.app more easily.
-            backgroundColor = .white.withAlphaComponent(0.001)
+            let clearish = NSColor.white.withAlphaComponent(0.001)
+            if backgroundColor != clearish { backgroundColor = clearish }
 
             // We don't need to set blur when using glass
             if !surfaceConfig.backgroundBlur.isGlassStyle, let appDelegate = NSApp.delegate as? AppDelegate {
@@ -632,10 +660,11 @@ class TerminalWindow: NSWindow {
                     Unmanaged.passUnretained(self).toOpaque())
             }
         } else {
-            isOpaque = true
+            if !isOpaque { isOpaque = true }
 
-            let backgroundColor = preferredBackgroundColor ?? NSColor(surfaceConfig.backgroundColor)
-            self.backgroundColor = backgroundColor.withAlphaComponent(1)
+            let backgroundColor = (preferredBackgroundColor ?? NSColor(surfaceConfig.backgroundColor))
+                .withAlphaComponent(1)
+            if self.backgroundColor != backgroundColor { self.backgroundColor = backgroundColor }
         }
     }
 

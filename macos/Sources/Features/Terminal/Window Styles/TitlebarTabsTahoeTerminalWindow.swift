@@ -54,6 +54,8 @@ class TitlebarTabsTahoeTerminalWindow: TransparentTitlebarTerminalWindow, NSTool
     // Called after new tab finishes adjusting and setupTabBar is called in order to prevent Tab Bar hiding/size bug that occurs with some interactions with Mac UI
     override func syncAppearance(_ surfaceConfig: Ghostty.SurfaceView.DerivedConfig) {
         super.syncAppearance(surfaceConfig)
+        // Only the selected tab holds the tab bar; the others have nothing to set up.
+        guard isVisible, isSelectedTab else { return }
         DispatchQueue.main.async {
             // HACK: wait a tick before doing anything, to avoid edge cases during startup... :/
             // If we don't do this then on launch windows with restored state with tabs will end
@@ -207,9 +209,7 @@ class TitlebarTabsTahoeTerminalWindow: TransparentTitlebarTerminalWindow, NSTool
         if #available(macOS 27.0, *) {
             // Add some delay to cover the case where:
             // AppKit resets the style after exiting fullscreen
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
-                self?.reduceTabBarBackgroundGoldenGate()
-            }
+            scheduleGlassPass()
         }
 
         // Setup an observer for the NSTabBar frame. When system appearance changes or
