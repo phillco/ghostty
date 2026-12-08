@@ -341,12 +341,14 @@ final class IdleRestarter {
         return .terminateNow
     }
 
-    /// A key press or click being handled right now started this quit.
-    static func quitIsUserInitiated(_ event: NSEvent?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        guard let event else { return false }
-        let userTypes: Set<NSEvent.EventType> = [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp,
-                                                 .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp]
-        return userTypes.contains(event.type) && now - event.timestamp < 2
+    /// The user pressed ⌘Q for this quit (the event being handled right now). Only an
+    /// explicit Quit counts: any other fresh input means they're back, and the gate vetoes.
+    /// A Quit menu click during the pending window is vetoed once; the next one goes
+    /// through, since a veto clears the pending quit.
+    nonisolated static func quitIsUserInitiated(_ event: NSEvent?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard let event, event.type == .keyDown, now - event.timestamp < 2 else { return false }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        return mods.contains(.command) && event.charactersIgnoringModifiers?.lowercased() == "q"
     }
 
     /// The candidate the quit was started for must still be the one on offer.

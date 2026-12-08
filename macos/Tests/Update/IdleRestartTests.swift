@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 import Sparkle
 @testable import Ghostty
 
@@ -234,5 +235,25 @@ struct AutoRestartLogTests {
         let e = Self.entry(at: Date(timeIntervalSince1970: 1_765_000_000))
         try AutoRestartLog.append(e, to: log)
         #expect(AutoRestartLog.last(in: log) == e)
+    }
+}
+
+struct IdleRestartQuitIntentTests {
+    static func key(_ chars: String, _ mods: NSEvent.ModifierFlags, at: TimeInterval = 100) -> NSEvent? {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: at, windowNumber: 0,
+                         context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false,
+                         keyCode: 12)
+    }
+
+    @Test func onlyCommandQCounts() {
+        #expect(IdleRestarter.quitIsUserInitiated(Self.key("q", .command), now: 100.5))
+        // Ordinary typing while a restart is pending must veto, not pass through.
+        #expect(!IdleRestarter.quitIsUserInitiated(Self.key("q", []), now: 100.5))
+        #expect(!IdleRestarter.quitIsUserInitiated(Self.key("w", .command), now: 100.5))
+        #expect(!IdleRestarter.quitIsUserInitiated(Self.key("q", .command), now: 110))
+        #expect(!IdleRestarter.quitIsUserInitiated(nil))
+        let click = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 100,
+                                       windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+        #expect(!IdleRestarter.quitIsUserInitiated(click, now: 100.5))
     }
 }
