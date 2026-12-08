@@ -125,10 +125,12 @@ struct IdleRestartTests {
         // Input arrived during the scan.
         var committed = false
         let active = IdleRestart.gate(Self.conditions(), resample: { (2, nil) }, stillCurrent: { nil },
+                                      saveSnapshot: { true }, revertSnapshot: {},
                                       commit: { committed = true; return true })
         #expect(active == .veto("active", Self.conditions(idle: 2)))
         // A sheet opened during the scan.
         let sheet = IdleRestart.gate(Self.conditions(), resample: { (700, "sheet") }, stillCurrent: { nil },
+                                     saveSnapshot: { true }, revertSnapshot: {},
                                      commit: { committed = true; return true })
         #expect(sheet == .veto("sheet", Self.conditions(ui: "sheet")))
         #expect(!committed)
@@ -140,10 +142,12 @@ struct IdleRestartTests {
         var committed = false
         let tabs = IdleRestart.gate(Self.conditions(blockers: ["fish (input)"]),
                                     resample: { resampled = true; return (700, nil) },
-                                    stillCurrent: { nil }, commit: { committed = true; return true })
+                                    stillCurrent: { nil }, saveSnapshot: { true }, revertSnapshot: {},
+                                    commit: { committed = true; return true })
         #expect(tabs == .veto("tabs", Self.conditions(blockers: ["fish (input)"])))
         #expect(!resampled && !committed)
         let gone = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { "staged build changed" },
+                                    saveSnapshot: { true }, revertSnapshot: {},
                                     commit: { committed = true; return true })
         #expect(gone == .veto("staged build changed", Self.conditions()))
         #expect(!committed)
@@ -152,9 +156,81 @@ struct IdleRestartTests {
     @MainActor
     @Test func gateVetoesWhenTheInstallerCantBeTold() {
         #expect(IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { nil },
+                                 saveSnapshot: { true }, revertSnapshot: {},
                                  commit: { false }) == .veto("installer gone", Self.conditions()))
         #expect(IdleRestart.gate(Self.conditions(), resample: { (800, nil) }, stillCurrent: { nil },
+                                 saveSnapshot: { true }, revertSnapshot: {},
                                  commit: { true }) == .commit(Self.conditions(idle: 800)))
+    }
+
+    @MainActor
+    @Test func gateVetoesBeforeCommittingWhenTheSnapshotFails() {
+        var committed = false
+        var reverted = false
+        let decision = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { nil },
+                                        saveSnapshot: { false }, revertSnapshot: { reverted = true },
+                                        commit: { committed = true; return true })
+        #expect(decision == .veto("window snapshot failed", Self.conditions()))
+        #expect(!committed && !reverted)
+    }
+
+    @MainActor
+    @Test func gateRevertsTheSnapshotWhenCommitFails() {
+        var steps: [String] = []
+        let decision = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { nil },
+                                        saveSnapshot: { steps.append("save"); return true },
+                                        revertSnapshot: { steps.append("revert") },
+                                        commit: { steps.append("commit"); return false })
+        #expect(decision == .veto("installer gone", Self.conditions()))
+        #expect(steps == ["save", "commit", "revert"])
+    }
+
+    @MainActor
+    @Test func gateSavesTheSnapshotBeforeCommitting() {
+        var steps: [String] = []
+        let decision = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { nil },
+                                        saveSnapshot: { steps.append("save"); return true },
+                                        revertSnapshot: { steps.append("revert") },
+                                        commit: { steps.append("commit"); return true })
+        #expect(decision == .commit(Self.conditions()))
+        #expect(steps == ["save", "commit"])
+    }
+
+    /// A snapshot that isn't running, or can't be written, can't back an idle quit; one
+    /// that saved keeps running (cleanQuit back to false) if the quit is called off.
+    @MainActor
+    @Test func windowSnapshotIdleQuitSave() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("window-snapshot.json")
+
+        #expect(WindowSnapshot(url: url, enabled: true).saveForIdleQuit(windowSaveState: "never"))
+        #expect(WindowSnapshot(url: url, enabled: false).saveForIdleQuit(windowSaveState: "always"))
+        // Enabled but never started: nothing to restore from.
+        #expect(!WindowSnapshot(url: url, enabled: true).saveForIdleQuit(windowSaveState: "always"))
+
+        // The snapshot's directory is a file: the write fails.
+        let blocker = dir.appendingPathComponent("blocked")
+        try Data().write(to: blocker)
+        let broken = WindowSnapshot(url: blocker.appendingPathComponent("window-snapshot.json"), enabled: true)
+        broken.startTimer()
+        defer { broken.stop() }
+        #expect(!broken.saveForIdleQuit(windowSaveState: "default"))
+
+        let snapshot = WindowSnapshot(url: url, enabled: true)
+        snapshot.startTimer()
+        defer { snapshot.stop() }
+        #expect(snapshot.saveForIdleQuit(windowSaveState: "default"))
+        #expect(try Self.cleanQuit(url) == true)
+        #expect(!snapshot.isQuitting)
+        snapshot.revertIdleQuitSave()
+        #expect(try Self.cleanQuit(url) == false)
+    }
+
+    static func cleanQuit(_ url: URL) throws -> Bool? {
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        return object?["cleanQuit"] as? Bool
     }
 
     @Test func statusLines() {

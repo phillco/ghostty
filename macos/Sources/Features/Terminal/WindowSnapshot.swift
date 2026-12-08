@@ -60,7 +60,17 @@ final class WindowSnapshot {
     private lazy var closedSurfaces = Set(previousSummary?.closedSurfaces ?? [])
     private var restorePolicy: WindowRestorePolicy?
 
+    private let urlOverride: URL?
+    private let enabledOverride: Bool?
+
+    /// Tests pass a snapshot location and force persistence on.
+    init(url: URL? = nil, enabled: Bool? = nil) {
+        urlOverride = url
+        enabledOverride = enabled
+    }
+
     private var url: URL? {
+        if let urlOverride { return urlOverride }
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
               let bundleID = Bundle.main.bundleIdentifier else { return nil }
         return dir.appendingPathComponent(bundleID).appendingPathComponent("window-snapshot.json")
@@ -68,6 +78,7 @@ final class WindowSnapshot {
 
     /// Debug builds opt in to snapshot persistence for restoration testing.
     private var enabled: Bool {
+        if let enabledOverride { return enabledOverride }
         #if DEBUG
         return ProcessInfo.processInfo.environment["GHOSTTY_WINDOW_SNAPSHOT"] == "1"
         #else
@@ -89,9 +100,32 @@ final class WindowSnapshot {
         guard enabled else { return }
         // A crash after startup must not use the previous quit's allowlist for new tabs.
         save()
-        timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { _ in
-            MainActor.assumeIsolated { WindowSnapshot.shared.save() }
+        startTimer()
+    }
+
+    func startTimer() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.save() }
         }
+    }
+
+    /// Before an unattended quit is committed: write the clean-quit snapshot now, so a
+    /// failed write (or a snapshot that isn't running) vetoes the quit instead of leaving
+    /// an older snapshot to judge the restored tabs. Keeps saving: the quit can still fail.
+    func saveForIdleQuit(windowSaveState: String) -> Bool {
+        guard enabled, windowSaveState != "never" else { return true }
+        guard timer != nil, !isQuitting else {
+            Self.logger.error("window snapshot not running; can't save before an idle quit")
+            return false
+        }
+        return save(cleanQuit: true)
+    }
+
+    /// The idle quit was called off after `saveForIdleQuit`: this session isn't quitting.
+    func revertIdleQuitSave() {
+        guard timer != nil, !isQuitting else { return }
+        save()
     }
 
     /// Saves after quit is confirmed, while all surviving windows are still open.
@@ -120,8 +154,10 @@ final class WindowSnapshot {
 
     // MARK: Save
 
-    private func save(cleanQuit: Bool = false) {
-        guard let url, archivePrevious() else { return }
+    /// Whether the snapshot on disk now matches the current windows.
+    @discardableResult
+    private func save(cleanQuit: Bool = false) -> Bool {
+        guard let url, archivePrevious() else { return false }
         let windows = groups().map { group in
             let origin = group.first?.window.map { [Double($0.frame.minX), Double($0.frame.maxY)] }
             return Window(origin: origin, tabs: group.map { controller in
@@ -136,14 +172,17 @@ final class WindowSnapshot {
         let snapshot = Snapshot(cleanQuit: cleanQuit, closedSurfaces: closedSurfaces.sorted(), windows: windows)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(snapshot), data != lastWritten else { return }
+        guard let data = try? encoder.encode(snapshot) else { return false }
+        guard data != lastWritten else { return true }
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
             lastWritten = data
+            return true
         } catch {
             Self.logger.error("window snapshot save failed: \(error, privacy: .public)")
+            return false
         }
     }
 

@@ -92,17 +92,24 @@ enum IdleRestart {
 
     /// The quit gate's order. `conditions` include the tab scan, which takes a while
     /// (process snapshot, `ag` round trips), so input or UI that arrived meanwhile is
-    /// sampled again (`resample`) before committing. `commit` tells a staged installer to
-    /// go ahead; if it can't be told (it exited or hung up), nobody would swap the build
-    /// or reopen Ghostty, so that vetoes too.
+    /// sampled again (`resample`) before committing. The relaunch restores tabs from the
+    /// window snapshot, so `saveSnapshot` must write a clean-quit one first; a failed write
+    /// vetoes. `commit` then tells a staged installer to go ahead; if it can't be told (it
+    /// exited or hung up), nobody would swap the build or reopen Ghostty, so that vetoes
+    /// too, and `revertSnapshot` marks the snapshot as not quitting again.
     @MainActor
     static func gate(_ conditions: Conditions, resample: () -> (inputIdle: TimeInterval, uiBusy: String?),
-                     stillCurrent: () -> String?, commit: () -> Bool) -> GateDecision {
+                     stillCurrent: () -> String?, saveSnapshot: () -> Bool,
+                     revertSnapshot: () -> Void, commit: () -> Bool) -> GateDecision {
         var conditions = conditions
         if let reason = conditions.vetoReason { return .veto(reason, conditions) }
         (conditions.inputIdle, conditions.uiBusy) = resample()
         if let reason = conditions.vetoReason ?? stillCurrent() { return .veto(reason, conditions) }
-        guard commit() else { return .veto("installer gone", conditions) }
+        guard saveSnapshot() else { return .veto("window snapshot failed", conditions) }
+        guard commit() else {
+            revertSnapshot()
+            return .veto("installer gone", conditions)
+        }
         return .commit(conditions)
     }
 
@@ -353,6 +360,11 @@ final class IdleRestarter {
             conditions(for: candidate),
             resample: { (Self.inputIdleSeconds(), uiBusyReason()) },
             stillCurrent: { stillCurrent(pending.kind) },
+            saveSnapshot: {
+                guard let config = config() else { return false }
+                return WindowSnapshot.shared.saveForIdleQuit(windowSaveState: config.windowSaveState)
+            },
+            revertSnapshot: { WindowSnapshot.shared.revertIdleQuitSave() },
             commit: {
                 guard case .staged = pending.kind else { return true }
                 return updateController?.stagedBuilds.commitIdleInstall() ?? false
