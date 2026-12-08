@@ -252,6 +252,18 @@ final class VerticalTabsStore: ObservableObject {
         }
     }
 
+    /// The row under the pointer (never published: only the middle-click
+    /// handler reads it, so hovering redraws nothing else).
+    private(set) var hoveredRowID: VerticalTabs.RowID?
+
+    func noteHover(_ id: VerticalTabs.RowID, inside: Bool) {
+        if inside {
+            hoveredRowID = id
+        } else if hoveredRowID == id {
+            hoveredRowID = nil
+        }
+    }
+
     func dismissHistoryPeek() -> Bool {
         guard isHistoryPeeking else { return false }
         isHistoryPeeking = false
@@ -398,6 +410,12 @@ final class VerticalTabsGroupHost {
     private var groupSeeded = false
     /// Catches a quick repeat click on a group's `+` (see `newTab(inGroup:)`).
     private var repeatClickMonitor: Any?
+    /// Middle-click closes the row under the pointer: one monitor for the
+    /// whole sidebar, not an AppKit view per row (each of which the sidebar
+    /// would carry along on every tab switch).
+    private var middleClickMonitor: Any?
+    /// The row a middle button went down on; its release closes it.
+    private var middleClickRow: VerticalTabs.RowID?
     /// Group by Project's sections as of the last refresh; empty while off.
     private(set) var projection = VerticalTabs.ProjectProjection()
     /// Each loose Open row's project section as of the last refresh
@@ -435,6 +453,11 @@ final class VerticalTabsGroupHost {
         hostingView = view
         store.host = self
 
+        middleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp]) {
+            [weak self] event in
+            self?.handleMiddleClick(event) ?? event
+        }
+
         windowsObservation = tabGroup.observe(\.windows, options: []) { [weak self] _, _ in
             // Our own reorder refreshes once it's done.
             guard let self, !self.isReordering, !self.pendingWindowsRefresh else { return }
@@ -452,7 +475,37 @@ final class VerticalTabsGroupHost {
         windowsObservation?.invalidate()
         windowsObservation = nil
         endRepeatClicks()
+        if let monitor = middleClickMonitor { NSEvent.removeMonitor(monitor) }
+        middleClickMonitor = nil
         hostingView.removeFromSuperview()
+    }
+
+    /// A middle click over a row closes it (its split, or the tab), on
+    /// release, as long as it went down on that row. Other buttons (back/
+    /// forward) and clicks outside the sidebar pass through.
+    private func handleMiddleClick(_ event: NSEvent) -> NSEvent? {
+        guard event.buttonNumber == 2 else { return event }
+        switch event.type {
+        case .otherMouseDown:
+            middleClickRow = nil
+            guard let row = store.hoveredRowID, isOverSidebar(event) else { return event }
+            middleClickRow = row
+            return nil
+        case .otherMouseUp:
+            guard let row = middleClickRow else { return event }
+            middleClickRow = nil
+            close(row)
+            return nil
+        default:
+            return event
+        }
+    }
+
+    /// Whether `event` is over this sidebar where it's shown.
+    private func isOverSidebar(_ event: NSEvent) -> Bool {
+        guard let window = hostingView.window, event.window === window else { return false }
+        let point = hostingView.convert(event.locationInWindow, from: nil)
+        return hostingView.bounds.contains(point)
     }
 
     // MARK: Placement

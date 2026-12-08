@@ -188,7 +188,7 @@ struct VerticalTabsSidebar: View {
                                 showsIcon: settings.config.showProjectIcons,
                                 trailing: item.id == controlsItem ? AnyView(controlsSlot) : nil
                             ) { row in
-                                AnyView(draggableRow(row))
+                                draggableRow(row)
                             }
                         case let .group(id, rows):
                             if let info = store.groups[id] { groupCard(info, rows: rows) }
@@ -266,10 +266,11 @@ struct VerticalTabsSidebar: View {
         VerticalTabsGroupCard(
             info: info, rows: rows, store: store, metrics: metrics,
             secondarySize: settings.secondaryFontSize, gap: settings.config.groupGap,
-            intensity: settings.config.groupIntensity, inactiveIntensity: settings.config.groupInactiveIntensity
+            intensity: settings.config.groupIntensity, inactiveIntensity: settings.config.groupInactiveIntensity,
+            isRenaming: store.renamingGroupID == info.id
         ) { row in
             // The card is the drop target for its rows.
-            AnyView(draggableRow(row, inCard: true))
+            draggableRow(row, inCard: true)
         }
     }
 
@@ -294,7 +295,8 @@ struct VerticalTabsSidebar: View {
 
     /// `inCard`: drawn inside its group's card.
     private func row(_ row: VerticalTabRow, inCard: Bool = false) -> some View {
-        VerticalTabRowView(row: row, store: store, style: rowStyle, inCard: inCard)
+        VerticalTabRowView(
+            row: row, store: store, style: rowStyle, isRenaming: store.renamingID == row.id, inCard: inCard)
             .contextMenu {
                 if row.edge == .unread || row.status == .unread || row.bell {
                     Button("Mark as Read") {
@@ -692,14 +694,20 @@ struct VerticalTabsRowPreview: View {
     @ObservedObject var settings: VerticalTabsSettings
 
     var body: some View {
-        VerticalTabRowView(row: row, store: store, style: VerticalTabRowStyle(settings: settings))
+        VerticalTabRowView(
+            row: row, store: store, style: VerticalTabRowStyle(settings: settings),
+            isRenaming: store.renamingID == row.id)
     }
 }
 
+/// Not an observer of `store`: a change to one row (a selection move, a
+/// title) re-renders only the rows whose own values changed, not all of them.
 private struct VerticalTabRowView: View {
     let row: VerticalTabRow
-    @ObservedObject var store: VerticalTabsStore
+    let store: VerticalTabsStore
     let style: VerticalTabRowStyle
+    /// This row's title is being edited (`store.renamingID`).
+    let isRenaming: Bool
     /// In a group card: the unread bar reaches past the card's border.
     var inCard = false
 
@@ -754,17 +762,20 @@ private struct VerticalTabRowView: View {
                 drag: store.drag, row: row.id, cornerRadius: style.metrics.cornerRadius, rowGap: style.metrics.rowGap)
         }
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            hovering = inside
+            // The sidebar's one middle-click handler closes the row under the pointer.
+            store.noteHover(row.id, inside: inside)
+        }
         .onTapGesture {
             guard store.renamingID != row.id else { return }
             store.host?.select(row.id)
         }
         // One button per row for VoiceOver and Full Keyboard Access (List gave us this).
-        .accessibilityElement(children: store.renamingID == row.id ? .contain : .combine)
+        .accessibilityElement(children: isRenaming ? .contain : .combine)
         .accessibilityAddTraits(row.isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.host?.select(row.id) }
         .accessibilityAction(named: row.isSplit ? "Close Split" : "Close Tab") { store.host?.close(row.id) }
-        .overlay(MiddleClickCatcher { store.host?.close(row.id) })
         .help(tooltip)
         // The gap between rows belongs to their drag and drop targets (outside
         // hover, clicks and middle-click close), so dropping on the indicator
@@ -824,7 +835,7 @@ private struct VerticalTabRowView: View {
     /// fits even the narrowest sidebar at the largest text size.
     @ViewBuilder
     private var compact: some View {
-        if store.renamingID == row.id {
+        if isRenaming {
             // One editor (a hover can't swap branches and reset the draft),
             // with the row to itself; Return and Esc finish it.
             HStack(spacing: style.metrics.itemSpacing) {
@@ -938,7 +949,7 @@ private struct VerticalTabRowView: View {
 
     @ViewBuilder
     private var lineOne: some View {
-        if store.renamingID == row.id {
+        if isRenaming {
             // One editor: a `ViewThatFits` would hold two and reset the draft.
             HStack(spacing: style.metrics.railSpacing) {
                 leading(leadingLayout)
@@ -1228,7 +1239,7 @@ private struct VerticalTabRowView: View {
     @ViewBuilder
     /// - Parameter measuredWidth: the ideal width `ViewThatFits` measures; nil for the text's own.
     private func title(minWidth: CGFloat, measuredWidth: CGFloat? = nil) -> some View {
-        if store.renamingID == row.id {
+        if isRenaming {
             TextField("Tab title", text: $renameText)
                 .textFieldStyle(.plain)
                 .font(.system(size: style.fontSize))
@@ -1533,42 +1544,6 @@ struct VerticalTabsWidthLimit: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
-    }
-}
-
-/// Catches middle clicks over a row without blocking anything else: hit testing
-/// only claims the point while a middle-button event is being dispatched.
-private struct MiddleClickCatcher: NSViewRepresentable {
-    let action: () -> Void
-
-    func makeNSView(context: Context) -> CatcherView {
-        let view = CatcherView()
-        view.action = action
-        return view
-    }
-
-    func updateNSView(_ view: CatcherView, context: Context) {
-        view.action = action
-    }
-
-    final class CatcherView: NSView {
-        var action: (() -> Void)?
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            // Only the middle button; extra buttons (3, 4: back/forward) pass through.
-            guard let event = NSApp.currentEvent, event.buttonNumber == 2 else { return nil }
-            switch event.type {
-            case .otherMouseDown, .otherMouseUp: return super.hitTest(point)
-            default: return nil
-            }
-        }
-
-        override func otherMouseDown(with event: NSEvent) {}
-
-        override func otherMouseUp(with event: NSEvent) {
-            guard event.buttonNumber == 2 else { return }
-            action?()
-        }
     }
 }
 

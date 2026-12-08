@@ -126,17 +126,21 @@ enum VerticalTabsGroupStyle {
 }
 
 /// A group's tinted card around its rows, or its collapsed pill.
-struct VerticalTabsGroupCard: View {
+/// Not an observer of `store` (like the rows): a selection elsewhere
+/// re-renders only the cards whose rows changed.
+struct VerticalTabsGroupCard<Row: View>: View {
     let info: VerticalTabGroupInfo
     let rows: [VerticalTabRow]
-    @ObservedObject var store: VerticalTabsStore
+    let store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
     let secondarySize: CGFloat
     let gap: CGFloat
     let intensity: Double
     let inactiveIntensity: Double
+    /// Its name is being edited (`store.renamingGroupID`).
+    let isRenaming: Bool
     /// Builds a member row (the card takes its drops).
-    let row: (VerticalTabRow) -> AnyView
+    @ViewBuilder let row: (VerticalTabRow) -> Row
 
     @State private var hovering = false
     /// Where the header and rows sit, for the card's one drop target.
@@ -160,7 +164,6 @@ struct VerticalTabsGroupCard: View {
     private func textTint(_ opacity: Double) -> Color {
         VerticalTabsGroupStyle.color(info.color, saturationScale: intensity).opacity(opacity)
     }
-    private var isRenaming: Bool { store.renamingGroupID == info.id }
     private var showsHeader: Bool { !info.name.isEmpty || isRenaming }
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: VerticalTabsGroupStyle.cornerRadius, style: .continuous)

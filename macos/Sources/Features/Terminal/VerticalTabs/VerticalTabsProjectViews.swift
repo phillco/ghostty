@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// A Group by Project section: a divider header, then its rows unless collapsed.
-struct VerticalTabsProjectSection: View {
+struct VerticalTabsProjectSection<Row: View>: View {
     let info: VerticalTabProjectInfo
     let store: VerticalTabsStore
     let metrics: VerticalTabsMetrics
@@ -12,7 +12,7 @@ struct VerticalTabsProjectSection: View {
     /// The sidebar's `+` and `⋯`, on the first header.
     var trailing: AnyView?
     /// Builds a member row.
-    let row: (VerticalTabRow) -> AnyView
+    @ViewBuilder let row: (VerticalTabRow) -> Row
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
