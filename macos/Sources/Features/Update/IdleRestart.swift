@@ -85,6 +85,27 @@ enum IdleRestart {
         }
     }
 
+    enum GateDecision: Equatable {
+        case commit(Conditions)
+        case veto(String, Conditions)
+    }
+
+    /// The quit gate's order. `conditions` include the tab scan, which takes a while
+    /// (process snapshot, `ag` round trips), so input or UI that arrived meanwhile is
+    /// sampled again (`resample`) before committing. `commit` tells a staged installer to
+    /// go ahead; if it can't be told (it exited or hung up), nobody would swap the build
+    /// or reopen Ghostty, so that vetoes too.
+    @MainActor
+    static func gate(_ conditions: Conditions, resample: () -> (inputIdle: TimeInterval, uiBusy: String?),
+                     stillCurrent: () -> String?, commit: () -> Bool) -> GateDecision {
+        var conditions = conditions
+        if let reason = conditions.vetoReason { return .veto(reason, conditions) }
+        (conditions.inputIdle, conditions.uiBusy) = resample()
+        if let reason = conditions.vetoReason ?? stillCurrent() { return .veto(reason, conditions) }
+        guard commit() else { return .veto("installer gone", conditions) }
+        return .commit(conditions)
+    }
+
     static func status(enabled: Bool, idleMinutes: Int, ineligibility: String?, blockers: [String]) -> Status {
         guard enabled else { return .off }
         if let ineligibility { return .ineligible(ineligibility) }
@@ -328,17 +349,25 @@ final class IdleRestarter {
         case .sparkle(let version): candidate = .sparkle(version: version)
         case .staged(let offer): candidate = .staged(offer)
         }
-        let conditions = conditions(for: candidate)
-        if let reason = conditions.vetoReason ?? stillCurrent(pending.kind) {
+        let decision = IdleRestart.gate(
+            conditions(for: candidate),
+            resample: { (Self.inputIdleSeconds(), uiBusyReason()) },
+            stillCurrent: { stillCurrent(pending.kind) },
+            commit: {
+                guard case .staged = pending.kind else { return true }
+                return updateController?.stagedBuilds.commitIdleInstall() ?? false
+            })
+        switch decision {
+        case .veto(let reason, let conditions):
             AppDelegate.logger.info("idle restart vetoed: \(reason, privacy: .public)")
             vetoed(pending.kind, reason: reason)
             refreshStatus(scanTabs: false, blockers: conditions.blockers)
             return .terminateCancel
+        case .commit(let conditions):
+            record(pending.kind, conditions: conditions)
+            pendingQuit = nil
+            return .terminateNow
         }
-        record(pending.kind, conditions: conditions)
-        pendingQuit = nil
-        if case .staged = pending.kind { updateController?.stagedBuilds.commitIdleInstall() }
-        return .terminateNow
     }
 
     /// The user pressed ⌘Q for this quit (the event being handled right now). Only an

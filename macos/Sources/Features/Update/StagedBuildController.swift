@@ -436,15 +436,39 @@ final class StagedBuildController {
         }
     }
 
-    private func sendConfirm(_ line: String) {
-        guard let fd = child?.confirmFD else { return }
+    /// Writes `line` and a newline in full. False on any error, including a peer that
+    /// hung up (the socket has `SO_NOSIGPIPE`, so that's `EPIPE`, not a signal).
+    nonisolated static func writeLine(_ line: String, to fd: Int32) -> Bool {
         let data = Array((line + "\n").utf8)
-        _ = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        var offset = 0
+        while offset < data.count {
+            let n = data.withUnsafeBytes { write(fd, $0.baseAddress! + offset, $0.count - offset) }
+            if n > 0 {
+                offset += n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    private func sendConfirm(_ line: String) -> Bool {
+        guard let fd = child?.confirmFD else { return false }
+        return Self.writeLine(line, to: fd)
     }
 
     /// The idle gate passed: the installer waits for this process to exit, then swaps.
-    func commitIdleInstall() {
-        sendConfirm("commit")
+    /// False when it couldn't be told; our end is then closed, so an installer still
+    /// waiting reads EOF and stands down (exit 4), and its exit clears the install state.
+    func commitIdleInstall() -> Bool {
+        if sendConfirm("commit") { return true }
+        child?.confirmSource?.cancel()
+        child?.confirmSource = nil
+        child?.confirmFD = nil
+        return false
     }
 
     /// The idle gate vetoed the quit: the installer exits 4 without touching anything.

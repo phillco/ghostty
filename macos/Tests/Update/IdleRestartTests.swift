@@ -118,6 +118,45 @@ struct IdleRestartTests {
         #expect(Self.conditions(conflict: "OTA update armed").vetoReason == "OTA update armed")
     }
 
+    // MARK: Gate
+
+    @MainActor
+    @Test func gateResamplesAfterTheTabScan() {
+        // Input arrived during the scan.
+        var committed = false
+        let active = IdleRestart.gate(Self.conditions(), resample: { (2, nil) }, stillCurrent: { nil },
+                                      commit: { committed = true; return true })
+        #expect(active == .veto("active", Self.conditions(idle: 2)))
+        // A sheet opened during the scan.
+        let sheet = IdleRestart.gate(Self.conditions(), resample: { (700, "sheet") }, stillCurrent: { nil },
+                                     commit: { committed = true; return true })
+        #expect(sheet == .veto("sheet", Self.conditions(ui: "sheet")))
+        #expect(!committed)
+    }
+
+    @MainActor
+    @Test func gateVetoesWithoutResamplingOrCommitting() {
+        var resampled = false
+        var committed = false
+        let tabs = IdleRestart.gate(Self.conditions(blockers: ["fish (input)"]),
+                                    resample: { resampled = true; return (700, nil) },
+                                    stillCurrent: { nil }, commit: { committed = true; return true })
+        #expect(tabs == .veto("tabs", Self.conditions(blockers: ["fish (input)"])))
+        #expect(!resampled && !committed)
+        let gone = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { "staged build changed" },
+                                    commit: { committed = true; return true })
+        #expect(gone == .veto("staged build changed", Self.conditions()))
+        #expect(!committed)
+    }
+
+    @MainActor
+    @Test func gateVetoesWhenTheInstallerCantBeTold() {
+        #expect(IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { nil },
+                                 commit: { false }) == .veto("installer gone", Self.conditions()))
+        #expect(IdleRestart.gate(Self.conditions(), resample: { (800, nil) }, stillCurrent: { nil },
+                                 commit: { true }) == .commit(Self.conditions(idle: 800)))
+    }
+
     @Test func statusLines() {
         #expect(IdleRestart.status(enabled: false, idleMinutes: 10, ineligibility: nil, blockers: []).text ==
                 "Auto-restart off in config")
