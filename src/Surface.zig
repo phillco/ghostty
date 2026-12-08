@@ -5101,13 +5101,13 @@ fn linkOpenAction(self: *Surface, alloc: Allocator, pos: apprt.CursorPos) !?Link
     }
 }
 
-/// The ID of the Kitty image whose Unicode placeholder (U+10EEEE) is at
-/// `pin`, or null if the cell isn't one. Placeholder cells may leave out
+/// The Kitty image and placement IDs of the Unicode placeholder (U+10EEEE)
+/// at `pin`, or null if the cell isn't one. Placeholder cells may leave out
 /// the image ID's high byte and continue the run to their left, so this
 /// decodes the row's runs up to the cell, like the renderer does.
 ///
 /// Requires the renderer state mutex is held.
-fn kittyImageIdAtPin(pin: terminal.Pin) ?u32 {
+fn kittyImageIdAtPin(pin: terminal.Pin) ?KittyCellRef {
     const kitty_unicode = terminal.kitty.graphics.unicode;
     const page = pin.node.page();
     const rac = pin.rowAndCell();
@@ -5130,12 +5130,19 @@ fn kittyImageIdAtPin(pin: terminal.Pin) ?u32 {
         run = curr.start();
     }
     const id = run.?.imageId();
-    return if (id == 0) null else id;
+    if (id == 0) return null;
+    return .{ .image_id = id, .placement_id = run.?.placement_id orelse 0 };
 }
 
-/// The stored image with this ID if its displayed pixels have arrived.
-fn liveKittyImage(screen: *const terminal.Screen, id: u32) ?terminal.kitty.graphics.Image {
-    const image = screen.kitty_images.imageById(id) orelse return null;
+const KittyCellRef = struct { image_id: u32, placement_id: u32 };
+
+/// The image a placeholder cell actually shows: like the renderer, this
+/// needs a virtual placement as well as the image, because Kitty can delete
+/// a placement and leave its pixels (and the now-blank cells) behind.
+fn liveKittyImage(screen: *const terminal.Screen, ref: KittyCellRef) ?terminal.kitty.graphics.Image {
+    const storage = &screen.kitty_images;
+    _ = storage.placeholderTarget(ref.image_id, ref.placement_id) orelse return null;
+    const image = storage.imageById(ref.image_id) orelse return null;
     _ = image.renderData().bytes() orelse return null;
     return image;
 }
@@ -5148,9 +5155,9 @@ fn liveKittyImage(screen: *const terminal.Screen, id: u32) ?terminal.kitty.graph
 fn kittyImageSnapshot(
     alloc: Allocator,
     screen: *const terminal.Screen,
-    id: u32,
+    ref: KittyCellRef,
 ) !?apprt.action.KittyImage {
-    const image = liveKittyImage(screen, id) orelse return null;
+    const image = liveKittyImage(screen, ref) orelse return null;
     const pixels = image.renderData().bytes().?;
     const format: apprt.action.KittyImage.Format = switch (image.format) {
         .gray => .gray,
@@ -7619,9 +7626,9 @@ test "Kitty placeholders: unlinked image cells hover and snapshot pixels" {
         }
     }.at;
     try testing.expectEqual(null, kittyImageIdAtPin(pin(surface, 0)));
-    try testing.expectEqual(0x0102_0304, kittyImageIdAtPin(pin(surface, 4)).?);
-    try testing.expectEqual(0x0102_0304, kittyImageIdAtPin(pin(surface, 5)).?);
-    try testing.expectEqual(9, kittyImageIdAtPin(pin(surface, 7)).?);
+    try testing.expectEqual(0x0102_0304, kittyImageIdAtPin(pin(surface, 4)).?.image_id);
+    try testing.expectEqual(0x0102_0304, kittyImageIdAtPin(pin(surface, 5)).?.image_id);
+    try testing.expectEqual(9, kittyImageIdAtPin(pin(surface, 7)).?.image_id);
 
     // Live image cells are links (pointer cursor); text and dead images aren't.
     try testing.expectEqual(input.Link.Action._kitty_image, (try surface.linkAtPos(.{ .x = 5, .y = 0 })).?.action);
@@ -7716,10 +7723,42 @@ test "Kitty placeholders: pending or mis-sized images are not snapshotted" {
         .format = .rgb,
         .data = .{ .complete = try alloc.dupe(u8, &.{ 1, 2, 3 }) },
     });
-    try testing.expectEqual(null, liveKittyImage(screen, 20));
-    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, 20));
-    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, 21));
-    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, 999));
+    for ([_]u32{ 20, 21 }) |id| {
+        try screen.kitty_images.addPlacement(testing.io, alloc, screen, id, 1, .{
+            .location = .{ .virtual = {} },
+            .columns = 1,
+            .rows = 1,
+        });
+    }
+    try testing.expectEqual(null, liveKittyImage(screen, .{ .image_id = 20, .placement_id = 0 }));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, .{ .image_id = 20, .placement_id = 0 }));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, .{ .image_id = 21, .placement_id = 0 }));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, .{ .image_id = 999, .placement_id = 0 }));
+}
+
+test "Kitty placeholders: cells whose placement was deleted are not clickable" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var mutex: std.Io.Mutex = .init;
+    const surface = try initKittyTestSurface(alloc, &mutex);
+    defer deinitKittyTestSurface(alloc, surface);
+    const screen = surface.io.terminal.screens.active;
+    // Pixels kept, but no placement: the renderer draws nothing here.
+    try screen.kitty_images.addImage(testing.io, alloc, screen, .{
+        .id = 30,
+        .width = 1,
+        .height = 1,
+        .format = .rgba,
+        .data = .{ .complete = try alloc.dupe(u8, &.{ 1, 2, 3, 4 }) },
+    });
+    var stream = surface.io.terminal.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b[38;2;0;0;30m\u{10EEEE}\u{0305}\u{0305}\x1b[0m ");
+    // A placement ID that doesn't exist for a live image.
+    stream.nextSlice("\x1b[38;2;2;3;4;58;2;0;0;7m\u{10EEEE}\u{0305}\u{0305}\u{030D}\x1b[0m");
+    try testing.expectEqual(null, try surface.linkAtPos(.{ .x = 0, .y = 0 }));
+    try testing.expectEqual(null, try surface.linkAtPos(.{ .x = 2, .y = 0 }));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, .{ .image_id = 30, .placement_id = 0 }));
 }
 
 test "keyEventIsCopyBinding finds only copy_to_clipboard" {
