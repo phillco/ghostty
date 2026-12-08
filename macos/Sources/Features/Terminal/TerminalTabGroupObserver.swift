@@ -25,6 +25,11 @@ final class TerminalTabGroupObserver {
         var observations: [NSKeyValueObservation] = []
         var scheduled = false
         var needsRelabel = false
+        var needsRepair = false
+        /// A tab button moved: relabel only if the group's order changed.
+        var needsOrderCheck = false
+        /// The order the labels were last set for.
+        var labeledOrder: [ObjectIdentifier] = []
         /// Frame observers on the selected tab bar's buttons (see above).
         var buttonObservers: [NSObjectProtocol] = []
         var watchedButtons: [ObjectIdentifier] = []
@@ -53,15 +58,15 @@ final class TerminalTabGroupObserver {
         entry.observations = [
             tabGroup.observe(\.windows, options: []) { [weak self, weak entry] _, _ in
                 guard let entry else { return }
-                self?.schedule(entry, relabel: true)
+                self?.schedule(entry, relabel: true, repair: true)
             },
             tabGroup.observe(\.isTabBarVisible, options: []) { [weak self, weak entry] _, _ in
                 guard let entry else { return }
-                self?.schedule(entry, relabel: false)
+                self?.schedule(entry, repair: true)
             },
             tabGroup.observe(\.selectedWindow, options: []) { [weak self, weak entry] _, _ in
                 guard let entry else { return }
-                self?.schedule(entry, relabel: false)
+                self?.schedule(entry, repair: true)
             },
         ]
         entries[key] = entry
@@ -75,19 +80,30 @@ final class TerminalTabGroupObserver {
         schedule(entry, relabel: true)
     }
 
-    private func schedule(_ entry: Entry, relabel: Bool) {
+    private func schedule(_ entry: Entry, relabel: Bool = false, repair: Bool = false, orderCheck: Bool = false) {
         if relabel { entry.needsRelabel = true }
+        if repair { entry.needsRepair = true }
+        if orderCheck { entry.needsOrderCheck = true }
         guard !entry.scheduled else { return }
         entry.scheduled = true
         DispatchQueue.main.async { [weak self, weak entry] in
             guard let entry else { return }
             entry.scheduled = false
-            let relabel = entry.needsRelabel
+            var relabel = entry.needsRelabel
+            let repair = entry.needsRepair
+            let orderCheck = entry.needsOrderCheck
             entry.needsRelabel = false
+            entry.needsRepair = false
+            entry.needsOrderCheck = false
             guard let tabGroup = entry.tabGroup else { return }
-            if relabel { TerminalController.relabelTabs(in: tabGroup) }
-            (tabGroup.selectedWindow as? TerminalWindow)?.tabGroupDidChange()
-            self?.watchTabButtons(entry, in: tabGroup)
+            let order = tabGroup.windows.map(ObjectIdentifier.init)
+            if orderCheck, order != entry.labeledOrder { relabel = true }
+            if relabel {
+                TerminalController.relabelTabs(in: tabGroup)
+                entry.labeledOrder = order
+            }
+            if repair { (tabGroup.selectedWindow as? TerminalWindow)?.tabGroupDidChange() }
+            if relabel || repair { self?.watchTabButtons(entry, in: tabGroup) }
         }
     }
 
@@ -107,8 +123,9 @@ final class TerminalTabGroupObserver {
             return NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification, object: button, queue: nil
             ) { [weak self, weak entry] _ in
+                // Widths change with every tab added; only a reorder matters.
                 guard let entry else { return }
-                self?.schedule(entry, relabel: true)
+                self?.schedule(entry, orderCheck: true)
             }
         }
     }
