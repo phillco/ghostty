@@ -50,6 +50,9 @@
 14. **[2026-12-08] OSC 133 behaviour differs per shell; test against real bytes.**
    Do instead: record a PTY transcript per keystroke (python `pty.fork`, answer `ESC[c`/`ESC[6n`, `TERM=xterm-256color` for zsh or it drops RPROMPT, `fish_history=…` so fish history stays clean) and replay it through `t.vtStream()` in a Zig test (see `promptState` fish/zsh/bash tests). Fish 4.x re-sends 133;B after redrawing its prompt; bash/zsh PS2 send `P;k=s`+B; right prompts land in `.input` cells. Live check: nas `~/tmp/autoupdate-e2e/fishe2e.sh` (fish 4.9.2 copy in `bin/`, config in `xdg-fish/`); key codes come out in nas's layout, and stray system dialogs can sit mid-window, so click the window's left edge to focus.
 
+15. **[2026-12-08] Darwin `AF_UNIX` datagram sockets deliver no `SO_TIMESTAMP(_MONOTONIC)` cmsg; zsh doesn't word-split `$var`.**
+   Do instead: stamp receipt on a private reader queue before hopping to main (`TabNavSocket`); pass test class lists to `rt.sh` as an array (`"${classes[@]}"`). Bench harness for the nav socket/scrub: `~/.local/share/ghostty-e2e/tabswitch-fix-20261208/harness/` (measure.py runs in Talon on nas).
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
