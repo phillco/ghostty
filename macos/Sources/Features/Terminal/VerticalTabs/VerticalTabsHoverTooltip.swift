@@ -68,11 +68,12 @@ struct DrawerHoverTooltip<ID: Hashable>: Equatable {
     }
 
     /// A click, scroll, mode switch or focus change: hide now, cold (the
-    /// next hover waits again). `suppressing` keeps that row quiet until left.
+    /// next hover waits again). `suppressing` keeps that row quiet until
+    /// left; a later dismiss never lifts an earlier row's quiet.
     mutating func dismiss(suppressing id: ID? = nil) -> Command {
         let wasShown = shownID != nil
         phase = .idle
-        suppressed = id
+        if let id { suppressed = id }
         return wasShown ? .hide : .nothing
     }
 
@@ -187,7 +188,7 @@ final class VerticalTabsHoverTooltip {
 
     @MainActor
     private func present(_ target: Target) {
-        guard let window = target.window, window.isVisible,
+        guard let window = target.window, window.isVisible, window.isKeyWindow, NSApp.isActive,
               let screen = window.screen ?? NSScreen.main else {
             run(machine.dismiss())
             return
@@ -465,9 +466,10 @@ struct SentTooltipTracker: NSViewRepresentable {
         }
 
         /// The row under the pointer, if the pointer is over this list's
-        /// visible part in its own window.
+        /// visible part in its own window, and that window is where you are
+        /// (a refresh behind another app or window never arms the card).
         func targetUnderPointer() -> VerticalTabsHoverTooltip.Target? {
-            guard let window, window.isVisible, rowHeight > 0 else { return nil }
+            guard let window, window.isVisible, window.isKeyWindow, NSApp.isActive, rowHeight > 0 else { return nil }
             let mouse = NSEvent.mouseLocation
             guard NSWindow.windowNumber(at: mouse, belowWindowWithWindowNumber: 0) == window.windowNumber
             else { return nil }

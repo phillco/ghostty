@@ -279,6 +279,18 @@ struct VerticalTabsSentTests {
         #expect(machine.dismiss() == .nothing)
     }
 
+    @Test func aPlainDismissKeepsAClickedRowQuiet() {
+        var machine = Machine()
+        _ = machine.hover(1, now: now)
+        _ = machine.fire(now: now.addingTimeInterval(0.2))
+        // The mouse-down quiets the row; the click's own dismiss follows.
+        _ = machine.dismiss(suppressing: 1)
+        _ = machine.dismiss()
+        #expect(machine.suppressed == 1)
+        #expect(machine.hover(1, now: now.addingTimeInterval(0.3)) == .nothing)
+        #expect(machine.pendingID == nil)
+    }
+
     // MARK: Hover card placement
 
     private let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
