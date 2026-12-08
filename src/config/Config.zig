@@ -3730,6 +3730,12 @@ keybind: Keybinds = .{},
 /// title emphasis and collapsed-group unread dots. Changes apply on config reload.
 @"vertical-tabs-unread-style": VerticalTabsUnreadStyle = .@"bar-and-wash",
 
+/// macOS only. How a vertical tab shows an agent session's unsent draft:
+/// `icon` (a pencil beside the jobs pill), `italic` (an italic title),
+/// `both`, or `off`. A provisional auto-title stays italic regardless.
+/// Changes apply on config reload.
+@"vertical-tabs-draft-style": VerticalTabsDraftStyle = .icon,
+
 /// macOS only. Opacity of read, unselected two-line titles, clamped to
 /// 0.2–1. `1` keeps titles at full opacity. Changes apply on config reload.
 @"vertical-tabs-read-title-opacity": f64 = 0.74,
@@ -5991,6 +5997,14 @@ pub const VerticalTabsUnreadStyle = enum {
     bar,
     wash,
     none,
+};
+
+/// See vertical-tabs-draft-style
+pub const VerticalTabsDraftStyle = enum {
+    icon,
+    italic,
+    both,
+    off,
 };
 
 pub const WindowPaddingColor = enum {

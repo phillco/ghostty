@@ -45,6 +45,14 @@ final class VerticalTabsSettings: ObservableObject {
         var showsWash: Bool { self == .barAndWash || self == .wash }
     }
 
+    /// `vertical-tabs-draft-style`: how a row shows an unsent draft.
+    enum DraftStyle: String, CaseIterable {
+        case icon, italic, both, off
+
+        var showsIcon: Bool { self == .icon || self == .both }
+        var italicizes: Bool { self == .italic || self == .both }
+    }
+
     /// `vertical-tabs-new-tab-position`: where Cmd+T puts a tab.
     enum NewTabPosition: String, CaseIterable {
         /// `window-new-tab-position`.
@@ -194,6 +202,7 @@ final class VerticalTabsSettings: ObservableObject {
         var groupInactiveIntensity: Double = 0.5
         var unreadStyle: UnreadStyle = .barAndWash
         var readTitleOpacity: Double = 0.74
+        var draftStyle: DraftStyle = .icon
     }
 
     static let defaultWidth: CGFloat = 240
@@ -597,6 +606,7 @@ extension VerticalTabsSettings.ConfigValues {
             groupIntensity: config.verticalTabsGroupIntensity,
             groupInactiveIntensity: config.verticalTabsGroupInactiveIntensity,
             unreadStyle: config.verticalTabsUnreadStyle,
-            readTitleOpacity: config.verticalTabsReadTitleOpacity)
+            readTitleOpacity: config.verticalTabsReadTitleOpacity,
+            draftStyle: config.verticalTabsDraftStyle)
     }
 }

@@ -163,6 +163,8 @@ extension VerticalTabs.Agent {
         var autoTitleCleared: Bool = false
         /// A suggested rename after a pivot; only applied on request (`resolveTitle`).
         var suggestedTitle: String = ""
+        /// The composer holds unsent text: `hasDraft`, or a turn-0 session's `draft` object.
+        var hasDraft: Bool = false
 
         init(
             key: String, status: Status = .unknown, awaitingKind: String = "", errorDetail: String = "",
@@ -171,7 +173,8 @@ extension VerticalTabs.Agent {
             note: Note? = nil, childJobs: [ChildJob] = [], bgTasks: [BackgroundTask] = [], waitSinceMs: Int64? = nil,
             provider: String = "", peerName: String = "", title: String = "",
             manualTitle: Bool = false, autoTitle: String = "", autoTitleProvisional: Bool? = nil,
-            autoTitleState: String = "", autoTitleCleared: Bool = false, suggestedTitle: String = ""
+            autoTitleState: String = "", autoTitleCleared: Bool = false, suggestedTitle: String = "",
+            hasDraft: Bool = false
         ) {
             self.key = key
             self.status = status
@@ -196,6 +199,7 @@ extension VerticalTabs.Agent {
             self.autoTitleState = autoTitleState
             self.autoTitleCleared = autoTitleCleared
             self.suggestedTitle = suggestedTitle
+            self.hasDraft = hasDraft
         }
 
         init(from decoder: Decoder) throws {
@@ -224,12 +228,15 @@ extension VerticalTabs.Agent {
             autoTitleState = try c.decodeIfPresent(String.self, forKey: .autoTitleState) ?? ""
             autoTitleCleared = try c.decodeIfPresent(Bool.self, forKey: .autoTitleCleared) ?? false
             suggestedTitle = try c.decodeIfPresent(String.self, forKey: .suggestedTitle) ?? ""
+            let draftObject = try c.contains(.draft) && !c.decodeNil(forKey: .draft)
+            hasDraft = try c.decodeIfPresent(Bool.self, forKey: .hasDraft) == true || draftObject
         }
 
         private enum CodingKeys: String, CodingKey {
             case key, provider, nativeId, peerName, title, status, awaitingKind, errorDetail, turnSinceMs, lastPromptMs
             case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs, bgTasks, waitSinceMs
             case manualTitle, autoTitle, autoTitleProvisional, autoTitleState, autoTitleCleared, suggestedTitle
+            case hasDraft, draft
         }
 
         /// Whether `autoTitle` is a draft title (italic): `autoTitleProvisional`,
@@ -594,6 +601,8 @@ extension VerticalTabs.Agent {
         var tasks: [String] = []
         /// Active child jobs' names, as `jobs` counts them.
         var jobNames: [String] = []
+        /// Any split's composer holds an unsent draft (a pencil beside `⚙N`).
+        var hasDraft = false
 
         /// An `active` note draws nothing on its own; the tooltip has its text.
         var isEmpty: Bool { (kind == nil || kind == .active) && icon == nil && progress == nil && jobs == 0 }
@@ -740,6 +749,8 @@ extension VerticalTabs.Agent {
         for job in jobs {
             details.append("⚙ \(job.name)" + (job.agent.map { " [\($0)]" } ?? "") + " — \(job.status)")
         }
+        let hasDraft = unique.contains(where: \.hasDraft)
+        if hasDraft { details.append("Unsent draft") }
 
         let primaryNote = liveNote(primary)
         // The earliest wait among waiting splits; without one, the last activity.
@@ -770,7 +781,8 @@ extension VerticalTabs.Agent {
                 primaryNoteText: primaryNote.flatMap { oneLine($0.text) },
                 primaryProgress: primaryNote?.progress,
                 tasks: tasks.map(\.shownLabel),
-                jobNames: jobs.map(\.name)),
+                jobNames: jobs.map(\.name),
+                hasDraft: hasDraft),
             details: details,
             primaryKey: primary.key,
             errorDetail: display == .error ? oneLine(primary.errorDetail) ?? "" : "",

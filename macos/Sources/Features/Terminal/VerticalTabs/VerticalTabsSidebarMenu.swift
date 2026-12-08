@@ -144,6 +144,11 @@ final class VerticalTabsSidebarMenu: NSObject {
             (title, Change(key: "vertical-tabs-unread-style", value: style.rawValue) { $0.unreadStyle == style },
              config.unreadStyle == style)
         }), to: menu)
+        addSubmenu("Draft Indicator", choicesMenu(VerticalTabsSettings.DraftStyle.allCases.map { style in
+            (style.rawValue.capitalized,
+             Change(key: "vertical-tabs-draft-style", value: style.rawValue) { $0.draftStyle == style },
+             config.draftStyle == style)
+        }), to: menu)
         return menu
     }
 

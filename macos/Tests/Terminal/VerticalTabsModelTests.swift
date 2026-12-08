@@ -858,10 +858,14 @@ struct VerticalTabsModelTests {
         #expect(show == [
             "Platform Icons", "Project Icons", "Large Project Icons", "Project Labels", "Idle Time",
             "Shortcuts", "Jobs", "Splits", "-", "Activity Indicator", "Unread Style",
+            "Draft Indicator",
         ])
         let unread = menu.item(withTitle: "Show")?.submenu?.item(withTitle: "Unread Style")?.submenu
         #expect(unread?.items.map(\.title) == ["Bar & Wash", "Bar", "Wash", "None"])
         #expect(unread?.items.first?.state == .on)
+        let draft = menu.item(withTitle: "Show")?.submenu?.item(withTitle: "Draft Indicator")?.submenu
+        #expect(draft?.items.map(\.title) == ["Icon", "Italic", "Both", "Off"])
+        #expect(draft?.items.first?.state == .on)
     }
 
     @MainActor @Test func sidebarMenuGatesIconToggles() {

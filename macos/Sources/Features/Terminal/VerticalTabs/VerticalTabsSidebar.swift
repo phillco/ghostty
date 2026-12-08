@@ -644,6 +644,7 @@ private struct VerticalTabRowStyle: Equatable {
     let activityIndicator: Bool
     let unreadStyle: VerticalTabsSettings.UnreadStyle
     let readTitleOpacity: Double
+    var draftStyle: VerticalTabsSettings.DraftStyle = .icon
     /// `vertical-tabs-large-project-icons`, and the sidebar is wide enough.
     let largeProjectIcons: Bool
     let showPlatformIcons: Bool
@@ -680,6 +681,7 @@ extension VerticalTabRowStyle {
             activityIndicator: config.activityIndicator,
             unreadStyle: config.unreadStyle,
             readTitleOpacity: config.readTitleOpacity,
+            draftStyle: config.draftStyle,
             largeProjectIcons: config.largeProjectIcons && settings.width >= VerticalTabsMetrics.largeProjectIconMinWidth,
             showPlatformIcons: config.showPlatformIcons,
             showProjectIcons: config.showProjectIcons)
@@ -797,6 +799,9 @@ private struct VerticalTabRowView: View {
 
     private var hasBadge: Bool { !row.badge.isEmpty }
 
+    /// The pencil beside `⚙N`, per `vertical-tabs-draft-style`.
+    private var showsDraftMark: Bool { row.badge.hasDraft && style.draftStyle.showsIcon }
+
     /// Selected: a raised neutral pill with a soft rim. Otherwise an unread
     /// reply's blue wash, under the hover tint.
     @ViewBuilder
@@ -879,6 +884,7 @@ private struct VerticalTabRowView: View {
                 VerticalTabsAgentBadges.BadgeView(badge: row.badge, detail: badge, metrics: style.metrics)
             }
             if row.bell { bell }
+            if showsDraftMark { VerticalTabsAgentBadges.DraftMark(metrics: style.metrics) }
             if pill, let folder { FolderPill(folder: folder, style: style) }
             if let split = row.split {
                 // Hover overlays `[◫] [×]` instead of reflowing the row.
@@ -1161,6 +1167,7 @@ private struct VerticalTabRowView: View {
         // `Waiting · 2 jobs` already says it, unless one is blocked.
         let showJobs = style.showJobs && row.badge.jobs > 0
             && !VerticalTabsAgentBadges.hidesJobsPill(status, badge: row.badge)
+        let showDraft = showsDraftMark
         let spacing = style.metrics.itemSpacing
         let hasLeading = layout.showsInlineStatus || primary != nil || parts.word || progress != nil || folder != nil
         return HStack(spacing: 0) {
@@ -1191,9 +1198,10 @@ private struct VerticalTabRowView: View {
             // up to the single gap. The inner ideal widths still rank the fallbacks.
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if row.bell || showJobs || trailing != .none {
+            if row.bell || showDraft || showJobs || trailing != .none {
                 HStack(spacing: spacing) {
                     if row.bell { bell }
+                    if showDraft { VerticalTabsAgentBadges.DraftMark(metrics: style.metrics) }
                     if showJobs {
                         VerticalTabsAgentBadges.JobsPill(
                             count: row.badge.jobs, blocked: row.badge.hasBlockedJob, metrics: style.metrics)
@@ -1256,7 +1264,7 @@ private struct VerticalTabRowView: View {
         } else {
             Text(row.title)
                 .font(.system(size: style.fontSize, weight: titleWeight))
-                .italic(row.isProvisionalTitle)
+                .italic(row.isProvisionalTitle || (row.badge.hasDraft && style.draftStyle.italicizes))
                 .foregroundStyle(Color.primary.opacity(titleOpacity))
                 .lineLimit(1)
                 .truncationMode(.tail)

@@ -65,6 +65,44 @@ struct VerticalTabsAgentTests {
         #expect(state.sessions["c"]?.hasNewActivity == false)
     }
 
+    @Test func decodesHasDraftFromTheFlagOrADraftObject() throws {
+        var state = Agent.Snapshot()
+        state.apply(try frame(#"""
+        {"type":"snapshot","sessions":[{"key":"flag","status":"idle","hasDraft":true},\#
+        {"key":"legacy","status":"idle","draft":{"text":"half a thought","generation":3}},\#
+        {"key":"neither","status":"idle"},{"key":"off","status":"idle","hasDraft":false,"draft":null}]}
+        """#))
+        #expect(state.sessions["flag"]?.hasDraft == true)
+        #expect(state.sessions["legacy"]?.hasDraft == true)
+        #expect(state.sessions["neither"]?.hasDraft == false)
+        #expect(state.sessions["off"]?.hasDraft == false)
+    }
+
+    @Test func anySplitsDraftMarksTheTab() throws {
+        var drafting = session("b", .idle)
+        drafting.hasDraft = true
+        let summary = try #require(Agent.summary(of: [session("a", .working), drafting]))
+        #expect(summary.badge.hasDraft)
+        #expect(summary.details.contains("Unsent draft"))
+        // A draft alone draws no note badge: the pencil is its own mark.
+        #expect(summary.badge.isEmpty)
+        let clean = try #require(Agent.summary(of: [session("a", .working), session("b", .idle)]))
+        #expect(!clean.badge.hasDraft)
+        #expect(!clean.details.contains("Unsent draft"))
+    }
+
+    @Test func draftStyleConfigKeyDefaultsToIconAndLiveReloads() throws {
+        let config = try TemporaryConfig("")
+        #expect(VerticalTabsSettings.ConfigValues(config).draftStyle == .icon)
+        for style in VerticalTabsSettings.DraftStyle.allCases {
+            try config.reload("vertical-tabs-draft-style = \(style.rawValue)")
+            #expect(VerticalTabsSettings.ConfigValues(config).draftStyle == style)
+        }
+        typealias Style = VerticalTabsSettings.DraftStyle
+        #expect(Style.allCases.filter(\.showsIcon) == [.icon, .both])
+        #expect(Style.allCases.filter(\.italicizes) == [.italic, .both])
+    }
+
     @Test func decodesErrorStatusAndDetail() throws {
         var state = Agent.Snapshot()
         state.apply(try frame(#"""

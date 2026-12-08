@@ -204,6 +204,10 @@ extension Ghostty {
             configEnum("vertical-tabs-unread-style") ?? .barAndWash
         }
 
+        var verticalTabsDraftStyle: VerticalTabsSettings.DraftStyle {
+            configEnum("vertical-tabs-draft-style") ?? .icon
+        }
+
         var verticalTabsReadTitleOpacity: Double {
             boundedDouble("vertical-tabs-read-title-opacity", default: 0.74, in: 0.2...1)
         }

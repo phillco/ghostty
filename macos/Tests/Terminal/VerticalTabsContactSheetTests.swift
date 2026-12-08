@@ -56,7 +56,7 @@ struct VerticalTabsContactSheetTests {
         #expect(image.pixelsWide == Int(tile.size.width * 2))
         #expect(Snapshot.inkFraction(image) > 0.02)
 
-        for tile in Sheet.waitingTiles(fixture) {
+        for tile in Sheet.waitingTiles(fixture) + Sheet.draftTiles(fixture) {
             #expect(Snapshot.inkFraction(try Snapshot.render(tile.view, size: tile.size)) > 0.02)
         }
 
@@ -77,6 +77,11 @@ struct VerticalTabsContactSheetTests {
         let url = URL(fileURLWithPath: out)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try png.write(to: url)
+
+        let drafts = Sheet.draftView(fixture)
+        let draftImage = try Snapshot.render(drafts.view, size: drafts.size)
+        let draftPNG = try #require(draftImage.representation(using: .png, properties: [:]))
+        try draftPNG.write(to: url.deletingPathExtension().appendingPathExtension("drafts.png"))
     }
 }
 
@@ -238,6 +243,43 @@ private final class Fixture {
         return store
     }
 
+    /// Unsent drafts from real `agentd` sessions: alone, beside `⚙2`, on a
+    /// split, and a provisional (already italic) title; one clean row for contrast.
+    func draftStore() -> VerticalTabsStore {
+        typealias Agent = VerticalTabs.Agent
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        func agentRow(_ title: String, shortcut: Int, provisional: Bool = false,
+                      _ sessions: [Agent.Session]) -> VerticalTabRow {
+            let summary = Agent.summary(of: sessions)
+            var row = self.row(title, platform: .claude, folder: "ghostty", project: nil, icon: Self.ghostty,
+                               status: summary?.display, age: Agent.ageText(summary: summary, fallback: nil,
+                                                                             now: Date()), shortcut: shortcut)
+            row.badge = summary?.badge ?? .init()
+            row.details = summary?.details ?? []
+            row.isProvisionalTitle = provisional
+            return row
+        }
+        let rows = [
+            agentRow("Draft alone", shortcut: 1, [
+                .init(key: "d1", status: .idle, lastReplyMs: nowMs - 240_000, hasDraft: true)]),
+            agentRow("Draft beside jobs", shortcut: 2, [
+                .init(key: "d2", status: .idle, lastReplyMs: nowMs - 120_000,
+                      childJobs: [.init(name: "a"), .init(name: "b")], hasDraft: true)]),
+            agentRow("Split draft, working", shortcut: 3, [
+                .init(key: "d3", status: .working, turnSinceMs: nowMs - 40_000,
+                      note: .init(state: "active", text: "xcodebuild test on studio")),
+                .init(key: "d3b", status: .idle, hasDraft: true)]),
+            agentRow("Provisional title", shortcut: 4, provisional: true, [
+                .init(key: "d4", status: .idle, lastReplyMs: nowMs - 60_000, hasDraft: true)]),
+            agentRow("No draft, jobs", shortcut: 5, [
+                .init(key: "d5", status: .idle, lastReplyMs: nowMs - 300_000,
+                      childJobs: [.init(name: "a"), .init(name: "b")])]),
+        ]
+        let store = VerticalTabsStore()
+        store.open = rows
+        return store
+    }
+
     /// A flat list: standalone rows with their own project icons, and a group card.
     func flatStore(history: Bool = false) -> VerticalTabsStore {
         let group = UUID()
@@ -377,13 +419,35 @@ private enum Sheet {
         ]
     }
 
+    static func draftTiles(_ fixture: Fixture) -> [Tile] {
+        VerticalTabsSettings.DraftStyle.allCases.flatMap { style in
+            [false, true].map { compact in
+                var config = VerticalTabsSettings.ConfigValues.flat(platform: true, large: false, compact: compact)
+                config.draftStyle = style
+                return sidebar("Draft: \(style.rawValue), \(compact ? "compact" : "two-line")", fixture.draftStore(),
+                               fixture.settings(config), height: compact ? 200 : 290)
+            }
+        }
+    }
+
+    /// Only the draft indicator styles, for comparing them side by side.
+    static func draftView(_ fixture: Fixture) -> (view: AnyView, size: CGSize) {
+        let tiles = draftTiles(fixture)
+        return grid([("Two-line", tiles.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)),
+                     ("Compact", tiles.enumerated().filter { $0.offset % 2 == 1 }.map(\.element))])
+    }
+
     static func view(_ fixture: Fixture) -> (view: AnyView, size: CGSize) {
-        let columns: [(String, [Tile])] = [
+        grid([
             ("Group by Project", groupedTiles(fixture)),
             ("Flat list, large & small icons", flatTiles(fixture)),
             ("Compact & History", compactTiles(fixture) + drawerTiles(fixture)),
             ("Working · Awaiting · Waiting · Idle", waitingTiles(fixture)),
-        ]
+            ("Unsent drafts", draftTiles(fixture).enumerated().filter { $0.offset % 2 == 0 }.map(\.element)),
+        ])
+    }
+
+    private static func grid(_ columns: [(String, [Tile])]) -> (view: AnyView, size: CGSize) {
         let gap: CGFloat = 28
         let labelHeight: CGFloat = 22
         let heights = columns.map { column in

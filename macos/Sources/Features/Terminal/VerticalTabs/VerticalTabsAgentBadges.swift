@@ -348,6 +348,21 @@ enum VerticalTabsAgentBadges {
         }
     }
 
+    /// An unsent draft in the composer, Slack-style: a quiet pencil that doesn't
+    /// compete with the amber and red attention marks.
+    struct DraftMark: View {
+        let metrics: VerticalTabsMetrics
+
+        var body: some View {
+            Image(systemName: "pencil")
+                .font(.system(size: metrics.secondarySize, weight: .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .help("Unsent draft")
+                .accessibilityLabel("Unsent draft")
+        }
+    }
+
     /// A note's state glyph, with its progress and the active job count.
     struct BadgeView: View {
         let badge: VerticalTabs.Agent.Badge
