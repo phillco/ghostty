@@ -103,6 +103,17 @@ glyph_glossary: glyph.Glossary = .empty,
 kitty_dnd: ?*kitty.dnd.State = null,
 
 /// These are just a packed set of flags we may set on the terminal.
+/// What OSC 133 commands say about the shell, independent of screen rows.
+/// A full reset (RIS) leaves this alone: a program resetting the display
+/// doesn't end the shell integration or the command it runs.
+shell_integration: struct {
+    /// Any OSC 133 prompt or command mark was seen.
+    seen: bool = false,
+    /// Between OSC 133;C (command output starts) and the next 133;D or
+    /// prompt mark.
+    command_running: bool = false,
+} = .{},
+
 flags: packed struct {
     // This supports a Kitty extension where programs using semantic
     // prompts (OSC133) can annotate their new prompts with `redraw=0` to
@@ -2158,6 +2169,12 @@ pub fn semanticPrompt(
     cmd: osc.Command.SemanticPrompt,
 ) !void {
     switch (cmd.action) {
+        .fresh_line => {},
+        .end_input_start_output => self.shell_integration = .{ .seen = true, .command_running = true },
+        else => self.shell_integration = .{ .seen = true, .command_running = false },
+    }
+
+    switch (cmd.action) {
         .fresh_line => try self.semanticPromptFreshLine(),
 
         .fresh_line_new_prompt => {
@@ -2316,17 +2333,12 @@ pub const PromptState = enum {
     no_integration,
 };
 
-/// See `PromptState`. Marks count from either screen, so a full-screen
-/// program started from an integrated shell reads as busy.
+/// See `PromptState`. Uses the OSC 133 commands themselves (`C` starts a
+/// command, `D` or a new prompt ends it), so a command that hasn't moved the
+/// cursor off its prompt row, or that resets the display, still reads busy.
 pub fn promptState(self: *Terminal) PromptState {
-    const seen = seen: {
-        for ([_]ScreenSet.Key{ .primary, .alternate }) |key| {
-            const screen = self.screens.get(key) orelse continue;
-            if (screen.semantic_prompt.seen) break :seen true;
-        }
-        break :seen false;
-    };
-    if (!seen) return .no_integration;
+    if (!self.shell_integration.seen) return .no_integration;
+    if (self.shell_integration.command_running) return .busy;
     return if (self.cursorIsAtPrompt()) .at_prompt else .busy;
 }
 
@@ -16617,7 +16629,9 @@ test "Terminal: promptState" {
     for ("$ ") |c| try t.print(c);
     try t.semanticPrompt(.init(.end_prompt_start_input));
     try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // 133;C: busy at once, even with the cursor still on the prompt row.
     try t.semanticPrompt(.init(.end_input_start_output));
+    try testing.expectEqual(PromptState.busy, t.promptState());
     try t.linefeed();
     try testing.expectEqual(PromptState.busy, t.promptState());
 
@@ -16626,6 +16640,15 @@ test "Terminal: promptState" {
     try testing.expectEqual(PromptState.busy, t.promptState());
     try t.switchScreenMode(.@"1049", false);
     try testing.expectEqual(PromptState.busy, t.promptState());
+
+    // A display reset doesn't end the command or the integration.
+    t.fullReset();
+    try testing.expectEqual(PromptState.busy, t.promptState());
+
+    // 133;D then a new prompt: back at the prompt.
+    try t.semanticPrompt(.init(.end_command));
+    try t.semanticPrompt(.init(.prompt_start));
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
 }
 
 test "Terminal: cursorIsAtPrompt alternate screen" {
