@@ -1572,12 +1572,18 @@ final class VerticalTabsGroupHost {
     func jumpHistory(to window: ObjectIdentifier) {
         // After the click, like `select`, so the sidebar isn't reparented mid-event.
         // The entry is found then, by tab: a prune or promotion may have moved it.
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 let history = TabHistory.shared
-                guard let index = history.tabs.firstIndex(where: {
+                let entries = history.tabs
+                guard let index = entries.firstIndex(where: {
                     ($0 as? TerminalController)?.window.map(ObjectIdentifier.init) == window
                 }) else { return }
+                // A row click is deliberate, but History keeps its own focus
+                // and unread handling. Back and Forward don't mark a pick.
+                if let target = (entries[index] as? TerminalController)?.window as? TerminalWindow {
+                    self?.manager.tracker(for: target).noteExplicitPick()
+                }
                 history.jump(to: index)
             }
         }

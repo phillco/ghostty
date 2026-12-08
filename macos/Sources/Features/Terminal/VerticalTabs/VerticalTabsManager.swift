@@ -339,7 +339,9 @@ final class VerticalTabsManager: NSObject {
     /// reply acks without the dwell, even if a walk landed on it before.
     /// A picked split acks only once it has focus, never the split before it.
     func markExplicitSelection(_ window: TerminalWindow, surface: Ghostty.SurfaceView? = nil) {
-        tracker(for: window).noteExplicitPick()
+        let track = tracker(for: window)
+        track.noteExplicitPick()
+        track.enteredDirectionally = false
         pick = surface.map { .init(window: ObjectIdentifier(window), surfaceID: $0.id, since: Date()) }
     }
 
@@ -1084,7 +1086,6 @@ final class WindowTracker {
     }
 
     func noteExplicitPick() {
-        enteredDirectionally = false
         explicitlyPicked = true
     }
 

@@ -186,6 +186,20 @@ struct VerticalTabsActivityTests {
         #expect(!eligible(f, panes: panes, now: now))
     }
 
+    @Test func aHistoryPickProtectsTheVisitWithoutChangingUnreadDwell() {
+        let f = Fixture()
+        f.tracker.noteUnvisitedBackground(at: past)
+        let arrival = past.addingTimeInterval(2 * hour)
+        let leave = arrival.addingTimeInterval(10)
+        f.tracker.recordArrival(at: arrival, directional: true)
+        // Clicking the History row for the current tab may not move focus.
+        f.tracker.noteExplicitPick()
+        #expect(f.tracker.enteredDirectionally)
+        f.tracker.recordDeparture(at: leave, dwell: 30, directional: true)
+        #expect(f.tracker.idleSince(paneActivity: [nil]) == leave)
+        #expect(!eligible(f, panes: [nil], now: leave))
+    }
+
     @Test func aBellKeepsAnIdleAgentTabOpen() {
         let f = Fixture()
         let agent = VerticalTabsSurfaceTrack(surface: nil, title: "claude")
