@@ -704,9 +704,13 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     static func relabelAllTabGroups() {
         var seen = Set<ObjectIdentifier>()
         for controller in all {
-            guard let tabGroup = controller.window?.tabGroup,
+            // Lone windows have no labels (and mustn't build a tab group).
+            guard let window = controller.window, window.tabbedWindows != nil,
+                  let tabGroup = window.tabGroup,
                   seen.insert(ObjectIdentifier(tabGroup)).inserted else { continue }
             relabelTabs(in: tabGroup)
+            // Also (re)starts watching the native tab bar once vertical tabs turn off.
+            TerminalTabGroupObserver.shared.setNeedsRelabel(window)
         }
     }
 
