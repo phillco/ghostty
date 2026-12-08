@@ -1,4 +1,5 @@
 import Testing
+import AppKit
 import Foundation
 import SwiftUI
 import Sparkle
@@ -123,26 +124,49 @@ struct UpdateViewModelTests {
         let viewModel = UpdateViewModel()
         viewModel.sparkleState = .error(.init(
             error: NSError(domain: "Test", code: 1), retry: {}, dismiss: {}))
-        expectVivid(viewModel, .red)
+        expectVivid(viewModel, UpdateViewModel.errorColor)
     }
 
     @Test func testStagedReadyIsBlue() {
         let viewModel = UpdateViewModel()
         viewModel.stagedState = .ready(IdleRestartTests.offer, dismissed: false)
-        expectVivid(viewModel, .blue)
+        expectVivid(viewModel, UpdateViewModel.stagedColor)
         #expect(viewModel.offerIdentity == "staged:\(IdleRestartTests.offer.key)")
     }
 
     @Test func testStagedInstallingIsBlue() {
         let viewModel = UpdateViewModel()
         viewModel.stagedState = .installing(IdleRestartTests.offer, idle: false)
-        expectVivid(viewModel, .blue)
+        expectVivid(viewModel, UpdateViewModel.stagedColor)
     }
 
     @Test func testStagedFailedIsRed() {
         let viewModel = UpdateViewModel()
         viewModel.stagedState = .failed(IdleRestartTests.offer, reason: "boom")
-        expectVivid(viewModel, .red)
+        expectVivid(viewModel, UpdateViewModel.errorColor)
+    }
+
+    /// WCAG 2.x contrast of white text on `fill`, from its sRGB components.
+    private func contrastAgainstWhite(_ fill: Color) throws -> Double {
+        let srgb = try #require(NSColor(fill).usingColorSpace(.sRGB))
+        func linear(_ c: CGFloat) -> Double {
+            let c = Double(c)
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(srgb.redComponent)
+            + 0.7152 * linear(srgb.greenComponent)
+            + 0.0722 * linear(srgb.blueComponent)
+        return 1.05 / (luminance + 0.05)
+    }
+
+    @Test(arguments: [
+        ("ota", UpdateViewModel.otaColor),
+        ("staged", UpdateViewModel.stagedColor),
+        ("error", UpdateViewModel.errorColor),
+    ])
+    func testVividFillsMeetWCAGAAAgainstWhite(name: String, fill: Color) throws {
+        let ratio = try contrastAgainstWhite(fill)
+        #expect(ratio >= 4.5, "\(name) fill is only \(ratio):1 against white")
     }
 
     @Test func testCheckingStaysNeutral() {

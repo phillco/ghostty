@@ -104,8 +104,8 @@ class UpdateViewModel: ObservableObject {
         switch presented {
         case .hidden: return .neutral
         case .sparkle(let state): return Self.sparkleStyle(state)
-        case .staged(.failed): return .vivid(.red)
-        case .staged(.ready), .staged(.installing): return .vivid(.blue)
+        case .staged(.failed): return .vivid(Self.errorColor)
+        case .staged(.ready), .staged(.installing): return .vivid(Self.stagedColor)
         case .staged(.none): return .neutral
         }
     }
@@ -141,6 +141,10 @@ class UpdateViewModel: ObservableObject {
 
     /// Deep teal for Sparkle OTA: white on it is about 5:1 (`Color.teal` is about 2:1). SpeechLab's.
     static let otaColor = Color(red: 0.05, green: 0.48, blue: 0.46)
+    /// Deep blue for a staged fork build: white on it is about 5.6:1 (`Color.blue` is about 3.5:1).
+    static let stagedColor = Color(red: 0.09, green: 0.39, blue: 0.82)
+    /// Deep crimson for failures: white on it is about 6.1:1 (`Color.red` is about 3.3:1).
+    static let errorColor = Color(red: 0.74, green: 0.14, blue: 0.14)
 
     // MARK: Staged presentation
 
@@ -304,7 +308,7 @@ class UpdateViewModel: ObservableObject {
         case .updateAvailable, .downloading, .extracting, .installing:
             return .vivid(otaColor)
         case .error:
-            return .vivid(.red)
+            return .vivid(errorColor)
         }
     }
 }
