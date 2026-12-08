@@ -261,18 +261,24 @@ final class VerticalTabsStore: ObservableObject {
 
     /// The row whose accessibility element is (or contains) `element`.
     func row(atAccessibilityElement element: Any?) -> VerticalTabs.RowID? {
-        var current = element
-        for _ in 0..<12 {
-            guard let object = current as? NSObject, let node = object as? NSAccessibilityProtocol else { return nil }
-            if object.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
-               let identifier = node.accessibilityIdentifier() as String?,
+        var current = element as? NSObject
+        for _ in 0..<16 {
+            guard let node = current else { return nil }
+            if let identifier = Self.accessibility(node, "accessibilityIdentifier") as? String,
                let id = rowsByAccessibilityIdentifier[identifier] {
                 return id
             }
-            guard object.responds(to: #selector(NSAccessibilityProtocol.accessibilityParent)) else { return nil }
-            current = node.accessibilityParent()
+            current = Self.accessibility(node, "accessibilityParent") as? NSObject
         }
         return nil
+    }
+
+    /// An accessibility getter by selector: SwiftUI's hit-test results answer
+    /// NSAccessibility's methods without Swift seeing them as conforming.
+    private static func accessibility(_ node: NSObject, _ getter: String) -> Any? {
+        let selector = NSSelectorFromString(getter)
+        guard node.responds(to: selector) else { return nil }
+        return node.perform(selector)?.takeUnretainedValue()
     }
 
     func dismissHistoryPeek() -> Bool {
