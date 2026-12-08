@@ -16819,6 +16819,44 @@ test "Terminal: promptState needs OSC 133;B" {
     try testing.expectEqual(PromptState.input, t.promptState());
 }
 
+test "Terminal: promptState after a resize clears the prompt for redraw" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 20, .rows = 10 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // Unsent text, then a resize: the cleared cells don't prove it's gone.
+    s.nextSlice("\x1b]133;A\x07$ \x1b]133;B\x07echo hi");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    try t.resize(alloc, .{ .cols = 20, .rows = 11 });
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // The shell redraws its prompt and the text.
+    s.nextSlice("\r\x1b]133;A\x07$ \x1b]133;B\x07echo hi");
+    try testing.expectEqual(PromptState.input, t.promptState());
+
+    // An empty prompt waits for the redraw's B too.
+    s.nextSlice("\x1b]133;C\x07\r\n\x1b]133;D\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    try t.resize(alloc, .{ .cols = 20, .rows = 10 });
+    try testing.expectEqual(PromptState.input, t.promptState());
+    s.nextSlice("\r$ \x1b]133;B\x07");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+
+    // A multi-line command (PS2): the redraw's B can't vouch for the
+    // earlier lines, so it stays input until the next prompt.
+    s.nextSlice("echo \"a\r\n\x1b]133;P;k=s\x07> \x1b]133;B\x07");
+    try t.resize(alloc, .{ .cols = 20, .rows = 11 });
+    s.nextSlice("\r\x1b]133;P;k=s\x07> \x1b]133;B\x07");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // A second resize and redraw still can't vouch for them.
+    try t.resize(alloc, .{ .cols = 20, .rows = 10 });
+    s.nextSlice("\r\x1b]133;P;k=s\x07> \x1b]133;B\x07");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    s.nextSlice("\x1b]133;C\x07\r\n\x1b]133;D\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+}
+
 test "Terminal: promptState input wrapping and right prompt edge cases" {
     const alloc = testing.allocator;
     var t = try init(testing.io, alloc, .{ .cols = 20, .rows = 6 });

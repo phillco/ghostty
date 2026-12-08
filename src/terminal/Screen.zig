@@ -98,6 +98,10 @@ prompt_input_continued: bool = false,
 /// returns to input without moving `prompt_input_start` to the right edge.
 prompt_right_open: bool = false,
 
+/// The input of a multi-line command was cleared for the shell to redraw,
+/// so which earlier lines held unsent text is unknown until the next prompt.
+prompt_input_lost: bool = false,
+
 /// Dirty flags for the renderer.
 dirty: Dirty = .{},
 
@@ -2411,6 +2415,13 @@ fn clearPromptForRedraw(
     if (redraw != .false and
         self.cursor.semantic_content != .output)
     prompt: {
+        // Blank cells after clearing aren't an empty line editor: forget the
+        // input start until the shell's redraw sends B again.
+        // A later resize keeps an earlier loss: only a new prompt clears it.
+        const lost = self.prompt_input_lost or self.prompt_input_continued;
+        self.clearPromptInputStart();
+        self.prompt_input_lost = lost;
+
         switch (redraw) {
             .false => unreachable,
 
@@ -3103,6 +3114,7 @@ pub fn clearPromptInputStart(self: *Screen) void {
     self.prompt_input_start = null;
     self.prompt_input_continued = false;
     self.prompt_right_open = false;
+    self.prompt_input_lost = false;
 }
 
 /// Record OSC 133;B (or I) at the cursor. The first B of a prompt starts
@@ -3144,6 +3156,7 @@ pub fn markPromptRight(self: *Screen) void {
 /// still counts. A right prompt counts too unless the shell marks it with
 /// OSC 133;P;k=r: position alone can't tell it from typed text.
 pub fn promptInputIsEmpty(self: *const Screen) bool {
+    if (self.prompt_input_lost) return false;
     const start = self.prompt_input_start orelse return false;
     if (start.garbage) return false;
 
