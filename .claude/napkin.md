@@ -56,6 +56,9 @@
 16. **[2026-12-08] Talon's `mouse_click(button=2)` and `key("cmd-[")` never reached Ghostty on nas; History needs a 2 s dwell.**
    Do instead: post real CGEvents from a tiny Swift helper run by the Talon harness (`midclick`, `cmdkey` in `~/.local/share/ghostty-e2e/tabswitch-fix-20261208/harness/`). Let a base tab sit >2 s (`tab-history-visit-dwell`) before testing Back. SwiftUI's `accessibilityHitTest` nodes answer AX getters only by selector (`perform`), not via `as? NSAccessibilityProtocol`. Studio has no zig: build the xcframework locally and rsync it (stage.sh excludes it).
 
+17. **[2026-12-08] Drawer hover/timing checks on nas: run the whole sequence inside one Talon script.**
+   Do instead: `~/.local/share/ghostty-e2e/vtabs-sent/harness/scen.sh STEPS` (move/sleep/cap/click/scroll/key in-process; `DEBUGN=150` forces the Inbox badge in Debug, `LIMIT=3` makes the drawer scroll). Talon captures take ~150ms, so compare warm against a cold control; never report a capture time as latency.
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
