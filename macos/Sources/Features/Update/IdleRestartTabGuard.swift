@@ -10,8 +10,9 @@ import Darwin
 ///   so it blocks);
 /// - an idle `ag` session that resumes after the restart: login shell plus `ag` alone on
 ///   the tty, window restoration on and this surface's window in the snapshot, a resume
-///   record that runs `ag`, and `ag` itself reporting nothing unsent (draft, attachments,
-///   queued steers, open dialog) and no turn running.
+///   record that runs `ag`, and `ag` itself reporting no open dialog and no turn running.
+///   Unless `ag` says it persists drafts across restarts (`persistsDrafts`), its draft,
+///   attachments and queued steers must be empty too.
 ///
 /// Anything else (ssh, tmux, editors, direct claude/codex, unreadable state) blocks, so a
 /// failed probe fails closed.
@@ -111,24 +112,28 @@ enum IdleRestartTabGuard {
         var dialog: String?
         var draftText: String
         var hasAttachments: Bool
+        /// `ag` saves its draft, attachments and queued steers and restores them on resume,
+        /// so a restart loses none of them. Absent (older `ag`): false.
+        var persistsDrafts = false
 
         /// Nil when a SIGHUP loses nothing; otherwise the blocking label.
         var blockingLabel: String? {
             if !ready || hostPid <= 0 { return "ag (not ready)" }
             if let dialog, !dialog.isEmpty { return "ag (dialog open)" }
-            if !steerText.isEmpty || othersCount > 0 { return "ag (queued)" }
-            if !draftText.isEmpty || hasAttachments { return "ag (unsent draft)" }
+            if !persistsDrafts {
+                if !steerText.isEmpty || othersCount > 0 { return "ag (queued)" }
+                if !draftText.isEmpty || hasAttachments { return "ag (unsent draft)" }
+            }
             if let status, !["idle", "error", "interrupted"].contains(status) { return "ag (running)" }
             return nil
         }
 
-        /// Parses both replies; nil if either is missing or not `ok`.
-        static func parse(state: Data, draft: Data) -> AgSessionState? {
+        /// Parses the `state` reply alone; nil unless it's `ok`. The draft fields start
+        /// empty: `parse(state:draft:)` fills them unless `persistsDrafts`.
+        static func parse(state: Data) -> AgSessionState? {
             guard let stateReply = try? JSONSerialization.jsonObject(with: state) as? [String: Any],
                   stateReply["ok"] as? Bool == true,
-                  let s = stateReply["state"] as? [String: Any],
-                  let draftReply = try? JSONSerialization.jsonObject(with: draft) as? [String: Any],
-                  draftReply["ok"] as? Bool == true else { return nil }
+                  let s = stateReply["state"] as? [String: Any] else { return nil }
             let steer = s["steer"] as? [String: Any]
             return AgSessionState(
                 ready: s["ready"] as? Bool ?? false,
@@ -137,8 +142,23 @@ enum IdleRestartTabGuard {
                 steerText: steer?["text"] as? String ?? "",
                 othersCount: (s["others"] as? [Any])?.count ?? 0,
                 dialog: s["dialog"] as? String,
-                draftText: draftReply["text"] as? String ?? "",
-                hasAttachments: draftReply["hasAttachments"] as? Bool ?? true)
+                draftText: "",
+                hasAttachments: false,
+                persistsDrafts: s["persistsDrafts"] as? Bool ?? false)
+        }
+
+        /// Parses both replies. The `getDraft` reply is ignored when `ag` persists drafts;
+        /// otherwise nil if it's missing or not `ok`, and a missing `hasAttachments` counts
+        /// as attachments (fail closed).
+        static func parse(state: Data, draft: Data?) -> AgSessionState? {
+            guard var parsed = parse(state: state) else { return nil }
+            if parsed.persistsDrafts { return parsed }
+            guard let draft,
+                  let draftReply = try? JSONSerialization.jsonObject(with: draft) as? [String: Any],
+                  draftReply["ok"] as? Bool == true else { return nil }
+            parsed.draftText = draftReply["text"] as? String ?? ""
+            parsed.hasAttachments = draftReply["hasAttachments"] as? Bool ?? true
+            return parsed
         }
     }
 
@@ -169,8 +189,10 @@ enum IdleRestartTabGuard {
                 let line = Data("{\"id\":\"\(id)\",\"op\":\"\(op)\"}\n".utf8)
                 return try? ClarcSocket.request(path: endpoint.socketPath, line: line, id: id, deadline: deadline)
             }
-            guard let state = ask("state"), let draft = ask("getDraft") else { return nil }
-            return AgSessionState.parse(state: state, draft: draft)
+            guard let state = ask("state"), let parsed = AgSessionState.parse(state: state) else { return nil }
+            // A draft `ag` persists can't be lost, so don't spend the deadline asking.
+            if parsed.persistsDrafts { return parsed }
+            return AgSessionState.parse(state: state, draft: ask("getDraft"))
         }
     }
 

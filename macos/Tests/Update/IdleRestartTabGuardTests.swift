@@ -167,6 +167,49 @@ struct IdleRestartTabGuardTests {
         #expect(Self.classify([Self.login, Self.fish, Self.ag], ag: probe) == .blocking("ag (unreachable)"))
     }
 
+    @Test func agPersistingDraftsAllowsUnsentState() {
+        var probe = FakeAg()
+        func with(_ change: (inout TabGuard.AgSessionState) -> Void) -> TabGuard.Verdict {
+            var state = FakeAg().state!
+            state.persistsDrafts = true
+            change(&state)
+            probe.state = state
+            return Self.classify([Self.login, Self.fish, Self.ag], ag: probe)
+        }
+        #expect(with { $0.draftText = "half a thought"; $0.hasAttachments = true } == .safe)
+        #expect(with { $0.steerText = "also do x"; $0.othersCount = 2 } == .safe)
+        #expect(with { $0.draftText = "x"; $0.dialog = "permission" } == .blocking("ag (dialog open)"))
+        #expect(with { $0.draftText = "x"; $0.status = "thinking" } == .blocking("ag (running)"))
+        #expect(with { $0.ready = false } == .blocking("ag (not ready)"))
+    }
+
+    @Test func parsesPersistsDrafts() throws {
+        func state(_ persists: String) -> Data {
+            Data(#"{"id":"s","ok":true,"state":{"ready":true,"hostPid":7,"status":"idle",\#(persists)"steer":{"text":"go"},"others":[1]}}"#.utf8)
+        }
+        let draft = Data(#"{"id":"d","ok":true,"text":"wip","hasAttachments":true}"#.utf8)
+        let failed = Data(#"{"id":"d","ok":false,"error":"rejected"}"#.utf8)
+
+        // Persisting `ag`: the draft reply is ignored, even missing or failed.
+        let persisting = state(#""persistsDrafts":true,"#)
+        let parsed = try #require(TabGuard.AgSessionState.parse(state: persisting))
+        #expect(parsed.persistsDrafts)
+        #expect(parsed.blockingLabel == nil)
+        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: nil)?.blockingLabel == nil)
+        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: failed)?.blockingLabel == nil)
+        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: draft)?.blockingLabel == nil)
+
+        // Older `ag` (absent) or explicit false keeps the old protection.
+        for legacy in [state(""), state(#""persistsDrafts":false,"#)] {
+            #expect(TabGuard.AgSessionState.parse(state: legacy)?.persistsDrafts == false)
+            #expect(TabGuard.AgSessionState.parse(state: legacy, draft: nil) == nil)
+            #expect(TabGuard.AgSessionState.parse(state: legacy, draft: failed) == nil)
+            #expect(TabGuard.AgSessionState.parse(state: legacy, draft: draft)?.blockingLabel == "ag (queued)")
+        }
+        let noQueue = Data(#"{"id":"s","ok":true,"state":{"ready":true,"hostPid":7,"status":"idle"}}"#.utf8)
+        #expect(TabGuard.AgSessionState.parse(state: noQueue, draft: draft)?.blockingLabel == "ag (unsent draft)")
+    }
+
     @Test func parsesAgReplies() throws {
         let state = Data(#"""
         {"id":"s","ok":true,"state":{"ready":true,"hostPid":4242,"status":"idle","dialog":null,
