@@ -740,6 +740,7 @@ pub const Application = extern struct {
             .move_split_to_new_window_background,
             .tab_history_back,
             .tab_history_forward,
+            .next_unread_tab,
             .user_input,
             .quick_look_kitty_image,
             => return false,

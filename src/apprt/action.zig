@@ -393,6 +393,10 @@ pub const Action = union(Key) {
     /// macOS only.
     quick_look_kitty_image: KittyImage.Ref,
 
+    /// Go to the next tab or split needing attention (an unread reply,
+    /// a prompt awaiting you, an error or a bell), across windows. macOS only.
+    next_unread_tab,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -473,6 +477,7 @@ pub const Action = union(Key) {
         tab_history_forward,
         user_input,
         quick_look_kitty_image,
+        next_unread_tab,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");

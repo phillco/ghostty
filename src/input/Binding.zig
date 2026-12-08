@@ -580,6 +580,11 @@ pub const Action = union(enum) {
     /// Go forward through tab focus history across windows. macOS only.
     tab_history_forward,
 
+    /// Go to the next tab or split needing attention (an unread agent reply,
+    /// a prompt awaiting you, an error or a bell), across windows, cycling
+    /// through all of them. macOS only.
+    next_unread_tab,
+
     /// Moves a tab by a relative offset.
     ///
     /// Positive values move the tab forwards, and negative values move it
@@ -1398,6 +1403,7 @@ pub const Action = union(enum) {
             .show_gtk_inspector,
             .tab_history_back,
             .tab_history_forward,
+            .next_unread_tab,
             => .app,
 
             // These are app but can be special-cased in a surface context.

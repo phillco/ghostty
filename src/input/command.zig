@@ -444,6 +444,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Go forward in tab history across windows."),
         }},
 
+        .next_unread_tab => comptime &.{.{
+            .action = .next_unread_tab,
+            .title = i18n.N_("Next Unread Tab"),
+            .description = i18n.N_("Go to the next tab or split needing attention."),
+        }},
+
         .move_tab => comptime &.{
             .{
                 .action = .{ .move_tab = -1 },

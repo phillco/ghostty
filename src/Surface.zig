@@ -5598,6 +5598,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             // value for performable bindings and the originating window.
             inline .tab_history_back,
             .tab_history_forward,
+            .next_unread_tab,
             => |_, tag| return try self.rt_app.performAction(
                 .{ .surface = self },
                 @field(apprt.action.Action.Key, @tagName(tag)),

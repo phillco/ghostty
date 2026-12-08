@@ -7750,6 +7750,11 @@ pub const Keybinds = struct {
             );
             try self.set.put(
                 alloc,
+                .{ .key = .{ .unicode = 'u' }, .mods = .{ .super = true } },
+                .next_unread_tab,
+            );
+            try self.set.put(
+                alloc,
                 .{ .key = .{ .physical = .arrow_up }, .mods = .{ .super = true, .alt = true } },
                 .{ .goto_split = .up },
             );
@@ -12054,6 +12059,20 @@ test "macOS tab history shortcuts" {
         }).?;
         try testing.expectEqual(action, binding.value_ptr.leaf.action);
     }
+}
+
+test "macOS next unread tab shortcut" {
+    if (comptime !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    const binding = cfg.keybind.set.get(.{
+        .key = .{ .unicode = 'u' },
+        .mods = .{ .super = true },
+    }).?;
+    try testing.expectEqual(inputpkg.Binding.Action.next_unread_tab, binding.value_ptr.leaf.action);
+    try testing.expectEqual(.app, (inputpkg.Binding.Action{ .next_unread_tab = {} }).scope());
 }
 
 test "link configuration defaults and always underlines" {
