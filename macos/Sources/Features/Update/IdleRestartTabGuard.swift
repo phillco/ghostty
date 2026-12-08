@@ -6,7 +6,8 @@ import Darwin
 ///
 /// - its process exited;
 /// - an idle shell: one known interactive shell and nothing else on its tty, at a prompt
-///   (or, without shell integration, not on the alternate screen);
+///   whose line editor OSC 133 proves empty (a shell without integration can't prove it,
+///   so it blocks);
 /// - an idle `ag` session that resumes after the restart: login shell plus `ag` alone on
 ///   the tty, window restoration on, a resume record that runs `ag`, and `ag` itself
 ///   reporting nothing unsent (draft, attachments, queued steers, open dialog) and no turn
@@ -202,7 +203,6 @@ enum IdleRestartTabGuard {
         /// The tty's foreground process group.
         var foregroundPGID: Int32?
         var promptState: Ghostty.Surface.PromptState
-        var isAlternateScreen: Bool
     }
 
     enum Verdict: Equatable {
@@ -236,10 +236,10 @@ enum IdleRestartTabGuard {
             switch surface.promptState {
             case .atPrompt:
                 return .safe
-            case .noIntegration where !surface.isAlternateScreen:
-                return .safe
+            case .input:
+                return .blocking("\(shell.comm) (input)")
             case .noIntegration:
-                return .blocking("\(shell.comm) (full-screen)")
+                return .blocking("\(shell.comm) (no integration)")
             case .busy:
                 return .blocking("\(shell.comm) (busy)")
             }
@@ -346,8 +346,7 @@ extension IdleRestartTabGuard {
                     processExited: view.processExited,
                     ttyName: model?.ttyName,
                     foregroundPGID: model?.foregroundPID.flatMap { Int32(exactly: $0) },
-                    promptState: model?.promptState ?? .busy,
-                    isAlternateScreen: model?.isAlternateScreen ?? true))
+                    promptState: model?.promptState ?? .busy))
             }
         }
         return facts

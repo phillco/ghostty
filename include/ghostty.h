@@ -165,6 +165,7 @@ typedef enum {
   GHOSTTY_PROMPT_STATE_AT_PROMPT = 0,
   GHOSTTY_PROMPT_STATE_BUSY = 1,
   GHOSTTY_PROMPT_STATE_NO_INTEGRATION = 2,
+  GHOSTTY_PROMPT_STATE_INPUT = 3,
 } ghostty_prompt_state_e;
 
 // This is a packed struct (see src/input/mouse.zig) but the C standard
@@ -1261,7 +1262,6 @@ GHOSTTY_API void ghostty_surface_update_config(ghostty_surface_t, ghostty_config
 GHOSTTY_API bool ghostty_surface_needs_confirm_quit(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_process_exited(ghostty_surface_t);
 GHOSTTY_API ghostty_prompt_state_e ghostty_surface_prompt_state(ghostty_surface_t);
-GHOSTTY_API bool ghostty_surface_is_alternate_screen(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);

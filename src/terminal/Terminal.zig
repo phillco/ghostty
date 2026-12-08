@@ -2174,6 +2174,24 @@ pub fn semanticPrompt(
         else => self.shell_integration = .{ .seen = true, .command_running = false },
     }
 
+    // Where the prompt's input starts, for `promptState`.
+    switch (cmd.action) {
+        .fresh_line => {},
+        .fresh_line_new_prompt,
+        .new_command,
+        .end_input_start_output,
+        .end_command,
+        => self.screens.active.clearPromptInputStart(),
+        .prompt_start => switch (cmd.readOption(.prompt_kind) orelse .initial) {
+            .initial => self.screens.active.clearPromptInputStart(),
+            .continuation, .secondary => self.screens.active.markPromptContinuation(),
+            .right => {},
+        },
+        .end_prompt_start_input,
+        .end_prompt_start_input_terminate_eol,
+        => try self.screens.active.markPromptInputStart(),
+    }
+
     switch (cmd.action) {
         .fresh_line => try self.semanticPromptFreshLine(),
 
@@ -2322,15 +2340,21 @@ pub const SemanticPrompt = enum {
     command,
 };
 
-/// Whether the shell is waiting at a prompt, as far as OSC 133 can tell.
+/// Whether the shell is waiting at an empty prompt, as far as OSC 133 can
+/// tell. Matches ghostty_prompt_state_e.
 pub const PromptState = enum {
-    /// Semantic prompt marks were seen and the cursor is at a prompt.
+    /// At a prompt whose line editor is provably empty: OSC 133;B marked
+    /// where input starts and no input cell after it has text.
     at_prompt,
     /// Semantic prompt marks were seen but the cursor is in output (or
     /// on the alternate screen): something is running.
     busy,
     /// No semantic prompt marks were ever seen: no shell integration.
     no_integration,
+    /// At a prompt, but the line editor isn't provably empty: the user
+    /// typed something they haven't submitted, or the prompt never sent
+    /// OSC 133;B (fish before 4.0, custom prompts).
+    input,
 };
 
 /// See `PromptState`. Uses the OSC 133 commands themselves (`C` starts a
@@ -2339,7 +2363,8 @@ pub const PromptState = enum {
 pub fn promptState(self: *Terminal) PromptState {
     if (!self.shell_integration.seen) return .no_integration;
     if (self.shell_integration.command_running) return .busy;
-    return if (self.cursorIsAtPrompt()) .at_prompt else .busy;
+    if (!self.cursorIsAtPrompt()) return .busy;
+    return if (self.screens.active.promptInputIsEmpty()) .at_prompt else .input;
 }
 
 /// Returns true if the cursor is currently at a prompt. Another way to look
@@ -16625,7 +16650,8 @@ test "Terminal: promptState" {
     try t.linefeed();
     t.carriageReturn();
     try t.semanticPrompt(.init(.prompt_start));
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // No 133;B yet: the line editor can't be proven empty.
+    try testing.expectEqual(PromptState.input, t.promptState());
     for ("$ ") |c| try t.print(c);
     try t.semanticPrompt(.init(.end_prompt_start_input));
     try testing.expectEqual(PromptState.at_prompt, t.promptState());
@@ -16645,10 +16671,148 @@ test "Terminal: promptState" {
     t.fullReset();
     try testing.expectEqual(PromptState.busy, t.promptState());
 
-    // 133;D then a new prompt: back at the prompt.
+    // 133;D then a new prompt: back at the prompt, empty once B arrives.
     try t.semanticPrompt(.init(.end_command));
     try t.semanticPrompt(.init(.prompt_start));
+    try testing.expectEqual(PromptState.input, t.promptState());
+    try t.semanticPrompt(.init(.end_prompt_start_input));
     try testing.expectEqual(PromptState.at_prompt, t.promptState());
+}
+
+test "Terminal: promptState fish 4.9.2 with fish_right_prompt" {
+    // Recorded from a real PTY (80 columns) with Ghostty's shell
+    // integration; OSC 7/2 noise trimmed.
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 10 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // Empty two-line prompt with a right prompt: provably empty.
+    s.nextSlice("\x1b]133;A;click_events=1\x1b\\L1 prompt\x0d\x0a> \x1b]133;B\x1b\\\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // Typed `echo hi`: the right prompt is redrawn after every key.
+    s.nextSlice("echo \x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7Chi\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[9C\x1b[7Decho \x1b[36mhi\x1b[39m\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[9C");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // Cursor moved left: the text after it still counts.
+    s.nextSlice("\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[8C\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7C");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // Line cleared (ctrl-a ctrl-k).
+    s.nextSlice("\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // `echo a\\` then Enter: a second line of the same command.
+    s.nextSlice("echo \x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7Ca\\\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[K\x1b[2C\x1b[Aecho \x1b[36;4ma\\\x1b[39;24m\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[2C");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // `b`, Enter: the command runs and a new empty prompt follows.
+    s.nextSlice("\x1b[?2004l\x1b[?2031l\x1b[>4;0m\x1b>\x1b[A\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[2C\x1b[36;4mb\x1b[39;24m\x0d\x1b[3C\x0d\x0a\x1b[m\x1b]133;C;cmdline_url=echo%20a%5C%0Ab\x1b\\\x1b[0 q\x1b]133;C\x07\x1b]0;echo a\\ b ~/s/p/g/2026-12-08-ghostty-auto-update-fixes\x1b\\\x1b[m\x0dab\x0d\x0a\x1b]133;D;0\x1b\\\x1b]133;D;0\x07\x1b[?25h\x1b[2m\xe2\x8f\x8e\x1b[m                                                                               \x0d\xe2\x8f\x8e \x0d\x1b[K\x1b[5 q\x1b]133;D\x07\x1b]133;A;click_events=1\x07\x1b]0;~/s/p/g/2026-12-08-ghostty-auto-update-fixes\x1b\\\x1b[m\x1b]11;?\x1b\\\x1b[6n\x1b[0c\x1b[?2004h\x1b[?2031h\x1b[>4;1m\x1b=\x1b[K\x1b]133;A;click_events=1\x1b\\L1 prompt\x0d\x0a> \x1b]133;B\x1b\\\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+}
+
+test "Terminal: promptState zsh 5.9 with RPROMPT" {
+    // Recorded from a real PTY (80 columns) with Ghostty's shell
+    // integration; OSC 7/2 noise trimmed.
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 10 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // Empty prompt; RPROMPT ends one column short of the edge.
+    s.nextSlice("\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;A;cl=line\x07% \x1b]133;B\x07\x1b[K\x1b[72CRIGHT\x1b[77D\x1b[5 q\x1b[?2004h");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // Typed `echo hi`.
+    s.nextSlice("e\x08echo hi");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // Cursor moved left.
+    s.nextSlice("\x08\x08");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // Line cleared (ctrl-e ctrl-u): zsh overwrites with spaces.
+    s.nextSlice("\x1b[2C\x08\x08\x08\x08\x08\x08\x08       \x08\x08\x08\x08\x08\x08\x08");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // `echo "a` then Enter: PS2 (k=s) holds the unfinished command.
+    s.nextSlice("e\x08echo \"a\x1b[5 q\x1b[?2004l\x0d\x0d\x0a\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;P;k=s\x07dquote> \x1b]133;B\x07\x1b[K\x1b[5 q\x1b[?2004h");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // `b"`, Enter: the command runs and a new empty prompt follows.
+    s.nextSlice("b\x08b\"\x1b[5 q\x1b[?2004l\x0d\x0d\x0a\x1b]133;C\x07\x1b[0 qa\x0d\x0ab\x0d\x0a\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                                                                               \x0d \x0d\x1b]133;D;0\x07\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;A;cl=line\x07% \x1b]133;B\x07\x1b[K\x1b[72CRIGHT\x1b[77D\x1b[5 q\x1b[?2004h");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+}
+
+test "Terminal: promptState bash 5.3" {
+    // Recorded from a real PTY (80 columns) with Ghostty's shell
+    // integration; OSC 7/2 noise trimmed.
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 10 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // Empty prompt.
+    s.nextSlice("\x1b]133;A;redraw=last;cl=line;aid=64849\x07\x1b[?2004h\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[5 q");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // Typed `echo hi`.
+    s.nextSlice("echo hi");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // Cursor moved left.
+    s.nextSlice("\x08\x08");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // Line cleared: readline redraws the prompt (P;k=i, B) and blanks.
+    s.nextSlice("\x0d\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[5 qecho hi\x0d\x0d\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[5 q       \x0d\x0d\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[5 q");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // `echo "a` then Enter: PS2 (k=s) holds the unfinished command.
+    s.nextSlice("echo \"a\x0d\x0a\x1b[?2004l\x0d\x1b[?2004h\x1b]133;P;k=s\x07> \x1b]133;B\x07");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    // `b"`, Enter: the command runs and a new empty prompt follows.
+    s.nextSlice("b\"\x0d\x0a\x1b[?2004l\x0d\x01\x1b[0 q\x02\x1b]133;C;\x07a\x0d\x0ab\x0d\x0a\x1b]133;D;0;aid=64849\x07\x1b]133;A;redraw=last;cl=line;aid=64849\x07\x1b[?2004h\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[5 q");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+}
+
+test "Terminal: promptState needs OSC 133;B" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 20, .rows = 3 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // A prompt without B can't prove its line editor is empty.
+    s.nextSlice("\x1b]133;A\x07$ ");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    s.nextSlice("\x1b]133;B\x07");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+
+    // A new prompt forgets the old B.
+    s.nextSlice("\x1b]133;C\x07\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+    try testing.expectEqual(PromptState.input, t.promptState());
+}
+
+test "Terminal: promptState input wrapping and right prompt edge cases" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 20, .rows = 4 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    // A wide-character right prompt is still a right prompt.
+    s.nextSlice("\x1b]133;A\x07$ \x1b]133;B\x07\x1b[14C日本\r\x1b[2C");
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+
+    // Text right after the prompt that runs to the edge is typed input.
+    s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    s.nextSlice("abcdefghijklmnopqr");
+    try testing.expectEqual(PromptState.input, t.promptState());
+
+    // A leading space then one long word to the edge: typed, whether the
+    // cursor is after it or moved back to the start.
+    s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    s.nextSlice(" /usr/local/bin");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    s.nextSlice("\r\x1b[2C");
+    try testing.expectEqual(PromptState.input, t.promptState());
+
+    // Input that soft-wraps onto the next row is typed input even when
+    // the first row's tail looks like a right prompt.
+    s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    s.nextSlice("              abcdx");
+    try testing.expectEqual(PromptState.input, t.promptState());
 }
 
 test "Terminal: cursorIsAtPrompt alternate screen" {

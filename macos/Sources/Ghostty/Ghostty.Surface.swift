@@ -162,10 +162,12 @@ extension Ghostty {
             return ttyName.isEmpty ? nil : ttyName
         }
 
-        /// Whether the shell is at a prompt, as far as OSC 133 marks tell.
+        /// Whether the shell is at an empty prompt, as far as OSC 133 marks tell.
         enum PromptState: Equatable {
-            /// At a prompt (or the child exited).
+            /// At a prompt whose line editor is provably empty (or the child exited).
             case atPrompt
+            /// At a prompt, but not provably empty: unsubmitted text, or no OSC 133;B.
+            case input
             /// Shell integration is active and something is running.
             case busy
             /// No OSC 133 marks were ever seen on this surface.
@@ -177,14 +179,9 @@ extension Ghostty {
             switch ghostty_surface_prompt_state(surface) {
             case GHOSTTY_PROMPT_STATE_AT_PROMPT: return .atPrompt
             case GHOSTTY_PROMPT_STATE_BUSY: return .busy
+            case GHOSTTY_PROMPT_STATE_INPUT: return .input
             default: return .noIntegration
             }
-        }
-
-        /// True while a full-screen program has the alternate screen.
-        @MainActor
-        var isAlternateScreen: Bool {
-            ghostty_surface_is_alternate_screen(surface)
         }
 
         /// Send a mouse button event to the terminal.

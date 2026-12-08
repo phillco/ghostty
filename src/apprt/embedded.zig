@@ -1944,12 +1944,8 @@ pub const CAPI = struct {
             .at_prompt => 0,
             .busy => 1,
             .no_integration => 2,
+            .input => 3,
         };
-    }
-
-    /// Returns true if the alternate screen is active.
-    export fn ghostty_surface_is_alternate_screen(surface: *Surface) bool {
-        return surface.core_surface.isAlternateScreen();
     }
 
     /// Returns true if the surface has a selection.

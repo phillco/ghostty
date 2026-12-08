@@ -15,10 +15,10 @@ struct IdleRestartTabGuardTests {
     static let login = proc(100, 1, "login")
     static let fish = proc(101, 100, "fish")
 
-    static func surface(prompt: Ghostty.Surface.PromptState = .atPrompt, alt: Bool = false, exited: Bool = false,
+    static func surface(prompt: Ghostty.Surface.PromptState = .atPrompt, exited: Bool = false,
                         tty: String? = "/dev/ttys005", fg: Int32? = 100) -> TabGuard.SurfaceFacts {
         TabGuard.SurfaceFacts(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, processExited: exited,
-                       ttyName: tty, foregroundPGID: fg, promptState: prompt, isAlternateScreen: alt)
+                       ttyName: tty, foregroundPGID: fg, promptState: prompt)
     }
 
     struct FakeAg: TabGuard.AgProbe {
@@ -47,11 +47,17 @@ struct IdleRestartTabGuardTests {
         #expect(Self.classify([Self.login, Self.fish], surface: Self.surface(prompt: .busy)) == .blocking("fish (busy)"))
     }
 
-    @Test func noIntegrationShellNeedsPrimaryScreen() {
-        #expect(Self.classify([Self.login, Self.fish], surface: Self.surface(prompt: .noIntegration)) == .safe)
-        #expect(Self.classify([Self.login, Self.fish], surface: Self.surface(prompt: .noIntegration, alt: true)) ==
-                .blocking("fish (full-screen)"))
+    @Test func unsubmittedInputBlocks() {
+        // Typed but not submitted (or no OSC 133;B to prove the prompt empty).
+        #expect(Self.classify([Self.login, Self.fish], surface: Self.surface(prompt: .input)) == .blocking("fish (input)"))
     }
+
+    @Test func noIntegrationShellBlocks() {
+        // Without OSC 133 nothing proves the line editor is empty.
+        #expect(Self.classify([Self.login, Self.proc(101, 100, "sh")], surface: Self.surface(prompt: .noIntegration)) ==
+                .blocking("sh (no integration)"))
+    }
+
 
     @Test func backgroundAndStoppedJobsBlock() {
         // `sleep &` at the prompt.

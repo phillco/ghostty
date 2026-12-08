@@ -83,6 +83,17 @@ else
 /// Semantic prompt (OSC133) state.
 semantic_prompt: SemanticPrompt = .disabled,
 
+/// Where the current prompt's input starts: the cursor at its first OSC
+/// 133;B (or I). Tracked so it follows scrolling and reflow; null when
+/// the current prompt hasn't sent B yet, or after OSC 133;A/C/D. See
+/// `promptInputIsEmpty`. Not copied by `clone`.
+prompt_input_start: ?*Pin = null,
+
+/// A continuation prompt (OSC 133;P;k=s or k=c) followed the input start,
+/// so the shell is collecting more lines of the same command (bash/zsh
+/// PS2). Its B must not move `prompt_input_start` past the earlier lines.
+prompt_input_continued: bool = false,
+
 /// Dirty flags for the renderer.
 dirty: Dirty = .{},
 
@@ -439,6 +450,8 @@ pub fn memoryUsage(self: *const Screen) MemoryUsage {
 /// - Disables protection mode
 ///
 pub fn reset(self: *Screen) void {
+    self.clearPromptInputStart();
+
     // Reset our pages
     self.pages.reset();
 
@@ -3078,6 +3091,112 @@ pub fn cursorSetSemanticContent(self: *Screen, t: union(enum) {
             };
         },
     }
+}
+
+/// Forget the current prompt's input start (OSC 133;A, C, D, or reset).
+pub fn clearPromptInputStart(self: *Screen) void {
+    if (self.prompt_input_start) |p| self.pages.untrackPin(p);
+    self.prompt_input_start = null;
+    self.prompt_input_continued = false;
+}
+
+/// Record OSC 133;B (or I) at the cursor. The first B of a prompt starts
+/// its input. A later B moves the start along, since shells re-send B
+/// when they redraw the prompt (fish does on most keystrokes) and the
+/// redrawn prompt text is tagged as input. The exception is a B after a
+/// continuation prompt: the lines before it are part of the same,
+/// unsubmitted command.
+pub fn markPromptInputStart(self: *Screen) Allocator.Error!void {
+    if (self.prompt_input_start) |p| {
+        if (self.prompt_input_continued) return;
+        p.* = self.cursor.page_pin.*;
+        return;
+    }
+    self.prompt_input_start = try self.pages.trackPin(self.cursor.page_pin.*);
+}
+
+/// A continuation prompt (k=s or k=c) began. Bash and zsh send one for each
+/// PS2 line of a multi-line command.
+pub fn markPromptContinuation(self: *Screen) void {
+    if (self.prompt_input_start != null) self.prompt_input_continued = true;
+}
+
+/// Whether the current prompt's line editor is provably empty: OSC 133;B
+/// was seen for it, and no input cell from there to the bottom of the
+/// screen has text. Input cells end with the screen, not the cursor, so
+/// text typed then moved left of, or wrapped or continued onto later rows,
+/// still counts.
+///
+/// One run of text is not counted as input: a right prompt (fish's
+/// `fish_right_prompt`, zsh's `RPROMPT`). Shells print it after B, so it is
+/// tagged as input, but it is right-aligned on the first input row (ending
+/// in the last few columns, before an indent such as zsh's
+/// ZLE_RPROMPT_INDENT) and separated from the typed text by blanks.
+pub fn promptInputIsEmpty(self: *const Screen) bool {
+    const start = self.prompt_input_start orelse return false;
+    if (start.garbage) return false;
+
+    var first_row = true;
+    var row_it = start.rowIterator(.right_down, null);
+    while (row_it.next()) |row_pin| {
+        const rac = row_pin.rowAndCell();
+        const cells = row_pin.node.page().getCells(rac.row);
+        const from: usize = if (first_row) start.x else 0;
+        defer first_row = false;
+
+        // The last input text on the row, as [run_start, run_end).
+        var run_start: ?usize = null;
+        var run_end: usize = 0;
+        var texts: usize = 0;
+        var x: usize = cells.len;
+        while (x > from) {
+            x -= 1;
+            const cell = cells[x];
+            // A wide character's spacer belongs to its run.
+            if (cell.wide == .spacer_tail or cell.wide == .spacer_head) continue;
+            if (cell.semantic_content != .input or !cellHasVisibleText(cell)) {
+                if (run_start != null) break;
+                continue;
+            }
+            if (run_start == null) run_end = x + 1;
+            run_start = x;
+        }
+        const last_start = run_start orelse continue;
+
+        // Count everything before the last run as typed text.
+        for (cells[from..last_start]) |cell| {
+            if (cell.semantic_content == .input and cellHasVisibleText(cell)) texts += 1;
+        }
+
+        // The cursor never rests inside or after a right prompt, and an
+        // empty line editor leaves a wide gap before it. Text that fails
+        // either test (` /a/long/path` typed with a leading space) is input.
+        const cursor_after = row_pin.node == self.cursor.page_pin.node and
+            row_pin.y == self.cursor.page_pin.y and
+            self.cursor.x >= last_start;
+        const right_prompt = first_row and
+            !rac.row.wrap and
+            !cursor_after and
+            run_end + right_prompt_max_indent >= cells.len and
+            last_start >= from + right_prompt_min_gap;
+        if (!right_prompt or texts > 0) return false;
+    }
+    return true;
+}
+
+/// Columns a right prompt may leave free at the end of its row (zsh's
+/// ZLE_RPROMPT_INDENT defaults to 1).
+const right_prompt_max_indent = 2;
+
+/// Blank columns a right prompt needs between it and the input start.
+const right_prompt_min_gap = 4;
+
+fn cellHasVisibleText(cell: pagepkg.Cell) bool {
+    if (!cell.hasText()) return false;
+    return switch (cell.codepoint()) {
+        ' ', '\t', 0xA0 => false,
+        else => true,
+    };
 }
 
 /// Set the selection to the given selection. If this is a tracked selection
