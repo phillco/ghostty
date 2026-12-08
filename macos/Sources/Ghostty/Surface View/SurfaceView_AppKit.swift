@@ -1221,6 +1221,11 @@ extension Ghostty {
             quickLook(with: event)
         }
 
+        /// Clears the bell badge without focusing (Mark as Read).
+        func clearBell() {
+            bell = false
+        }
+
         override func keyDown(with event: NSEvent) {
             guard let surface = self.surface else {
                 self.interpretKeyEvents([event])

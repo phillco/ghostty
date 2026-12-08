@@ -35,6 +35,14 @@ final class VerticalTabsManager: NSObject {
     private var surfaceTracks: [UUID: VerticalTabsSurfaceTrack] = [:]
     /// A split picked in a sidebar, until it has focus; see `Agent.Pick`.
     private var pick: VerticalTabs.Agent.Pick?
+    /// Bumped by every tab/split jump: a newer one cancels an older one's
+    /// wait for an unzoomed split to attach.
+    private var focusGeneration = 0
+    /// `next_unread_tab`'s last ring and the jump in flight, so a burst of
+    /// presses walks on from where the last one went before focus lands.
+    private var unreadRing: [VerticalTabs.InboxTarget] = []
+    private var unreadJump: (target: VerticalTabs.InboxTarget, at: Date)?
+    private static let unreadJumpSettle: TimeInterval = 1
 
     /// How long a closed tab's group membership waits for an undo.
     private var groupUndoGrace: TimeInterval {
@@ -335,6 +343,22 @@ final class VerticalTabsManager: NSObject {
         pick = surface.map { .init(window: ObjectIdentifier(window), surfaceID: $0.id, since: Date()) }
     }
 
+    /// A step (`next_unread_tab`) landed here: its reply waits out the
+    /// dwell, even when the tab is already selected in its own window (no
+    /// `windowDidBecomeMain` arrival marks it then). A picked split holds
+    /// off the split it replaces while an unzoom settles.
+    func markDirectionalSelection(_ window: TerminalWindow, surface: Ghostty.SurfaceView? = nil) {
+        tracker(for: window).enteredDirectionally = true
+        pick = surface.map { .init(window: ObjectIdentifier(window), surfaceID: $0.id, since: Date()) }
+    }
+
+    func beginFocusJump() -> Int {
+        focusGeneration += 1
+        return focusGeneration
+    }
+
+    func isCurrentFocusJump(_ generation: Int) -> Bool { generation == focusGeneration }
+
     /// A tab no sidebar shows: italic when its focused split's terminal title
     /// is `ag`'s placeholder (that split's title is `window.title`), never
     /// for a rename (a split's own rename clears its flag) or a fallback title.
@@ -447,6 +471,10 @@ final class VerticalTabsManager: NSObject {
         if previous !== window {
             tracker(for: window).lastEntered = now
             tracker(for: window).enteredDirectionally = directional
+        } else if directional {
+            // A jump from another window into the tab its own window already
+            // shows: still a step, so it keeps the dwell.
+            tracker(for: window).enteredDirectionally = true
         }
         host.lastSelectedWindow = window
         // No `lastActive` stamp: a glance or a walk past a tab isn't activity.
@@ -562,8 +590,7 @@ final class VerticalTabsManager: NSObject {
         }
         // Per window, the same in every sidebar: resolved once.
         let now = Date()
-        let base: [VerticalTabs.HistoryEntry?] = windows.map { window in
-            guard let window else { return nil }
+        func entry(_ window: TerminalWindow) -> VerticalTabs.HistoryEntry {
             let id = ObjectIdentifier(window)
             let tab = shown[id]
             let parsed = VerticalTabs.parseTitle(window.title)
@@ -580,6 +607,18 @@ final class VerticalTabsManager: NSObject {
                 edge: tab?.agentEdge,
                 bell: tab?.bell ?? false)
         }
+        let base: [VerticalTabs.HistoryEntry?] = windows.map { $0.map(entry) }
+        let inbox = inboxRows(now: now, entry: entry)
+        let open = Set(hosts.values.flatMap { $0.tabGroup?.windows.map(ObjectIdentifier.init) ?? [] })
+        for host in hosts.values {
+            let rows = inbox.map { row in
+                var row = row
+                row.entry.inOtherWindow = host.terminalWindow(row.id) == nil
+                return row
+            }
+            host.store.setInbox(.init(rows: rows, needsYouCount: VerticalTabs.needsYouCount(rows.map(\.item))),
+                                open: open)
+        }
         for host in hosts.values {
             let entries: [VerticalTabs.HistoryEntry?] = zip(windows, base).map { window, entry in
                 guard let window, var entry else { return nil }
@@ -592,6 +631,101 @@ final class VerticalTabsManager: NSObject {
                 hasPendingVisit: history.hasPendingVisit)
             if host.store.history != state { host.store.history = state }
         }
+    }
+
+    // MARK: Inbox
+
+    /// Hosts in a stable order: registration, never dictionary order.
+    private var orderedHosts: [VerticalTabsGroupHost] {
+        hosts.values.filter { $0.tabGroup != nil }.sorted { $0.serial < $1.serial }
+    }
+
+    /// The host whose window holds tab `id`.
+    func owningHost(of id: ObjectIdentifier) -> VerticalTabsGroupHost? {
+        orderedHosts.first { $0.terminalWindow(id) != nil }
+    }
+
+    /// One live pass over every window's splits (optimistic reads applied).
+    func attentionTabs() -> [VerticalTabs.TabAttention] {
+        let agents = displayedAgentSnapshot
+        return orderedHosts.flatMap { $0.attention(agents: agents) }
+    }
+
+    /// The Inbox's rows, with History's row content and each reason's age.
+    private func inboxRows(
+        now: Date, entry: (TerminalWindow) -> VerticalTabs.HistoryEntry
+    ) -> [VerticalTabs.InboxRow] {
+        let items = VerticalTabs.inboxItems(attentionTabs())
+        return items.compactMap { item in
+            guard let window = owningHost(of: item.id)?.terminalWindow(item.id) else { return nil }
+            var row = VerticalTabs.InboxRow(item: item, entry: entry(window))
+            row.entry.age = VerticalTabs.inboxAge(item, now: now)
+            return row
+        }
+    }
+
+    /// The split with focus where the user is looking: the key (else main)
+    /// terminal window's first responder, else its controller's focused split.
+    private var currentTarget: VerticalTabs.InboxTarget? {
+        guard let window = (NSApp.keyWindow as? TerminalWindow) ?? mainTerminalWindow,
+              let controller = window.terminalController else { return nil }
+        let responder = window.firstResponder as? Ghostty.SurfaceView
+        let surface = responder.flatMap { r in controller.surfaceTree.contains { $0 === r } ? r : nil }
+            ?? controller.focusedSurface
+        return .init(windowID: ObjectIdentifier(window), surfaceID: surface?.id)
+    }
+
+    /// `next_unread_tab`: the next needy split after the focused one, from
+    /// a live pass (never the drawer's coalesced Inbox), stepping like
+    /// previous/next so a tab glanced past keeps its unread mark. False
+    /// when nothing needs you, or only the split already focused.
+    @discardableResult
+    func nextUnreadTab() -> Bool {
+        guard isEnabled else { return false }
+        let ring = VerticalTabs.unreadRing(attentionTabs())
+        var current = currentTarget
+        let now = Date()
+        // A burst outruns the focus change: walk on from the jump in flight.
+        if let jump = unreadJump, now.timeIntervalSince(jump.at) < Self.unreadJumpSettle, current != jump.target {
+            current = jump.target
+        }
+        let previous = unreadRing
+        unreadRing = ring
+        guard let target = VerticalTabs.nextUnreadTarget(ring: ring, current: current, previous: previous),
+              let host = owningHost(of: target.windowID),
+              host.focusTab(target.windowID, surface: target.surfaceID, policy: .directional)
+        else { return false }
+        unreadJump = (target, now)
+        return true
+    }
+
+    /// Mark as Read: acks every unread reply in tab `windowID` (or just
+    /// split `surfaceID`) and clears its bells, without moving focus.
+    func markTabRead(windowID: ObjectIdentifier, surfaceID: UUID? = nil) {
+        guard let window = owningHost(of: windowID)?.terminalWindow(windowID)
+                ?? terminalWindows.first(where: { ObjectIdentifier($0) == windowID }),
+              let controller = window.terminalController else { return }
+        let surfaces = controller.surfaceTree.filter { surfaceID == nil || $0.id == surfaceID }
+        let sessions = agentSnapshot.isEmpty ? [] : surfaces.compactMap {
+            agentSnapshot.session(for: VerticalTabsGroupHost.agentTerminal($0))
+        }
+        let now = Date()
+        for reply in VerticalTabs.Agent.unreadReplies(sessions) {
+            let token = VerticalTabs.Agent.ackToken(key: reply.key, replyId: reply.replyId)
+            ackSent[token] = .init(count: (ackSent[token]?.count ?? 0) + 1, last: now)
+            agentClient?.ackReply(key: reply.key, replyId: reply.replyId)
+            optimisticReads[token] = now
+        }
+        MainActor.assumeIsolated { surfaces.forEach { $0.clearBell() } }
+        scheduleOptimisticExpiry()
+        refreshAll()
+    }
+
+    /// Whether Mark as Read has anything to do for tab `windowID` (or split `surfaceID`).
+    func canMarkRead(windowID: ObjectIdentifier, surfaceID: UUID? = nil) -> Bool {
+        attentionTabs().first { $0.windowID == windowID }?.splits.contains {
+            (surfaceID == nil || $0.surfaceID == surfaceID) && ($0.isUnread || $0.bell)
+        } ?? false
     }
 
     /// Live surface keys outside `host`'s window, and every key seen since

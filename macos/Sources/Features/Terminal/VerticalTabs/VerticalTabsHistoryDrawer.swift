@@ -1,8 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// The History drawer docked under the tab list: `TabHistory` newest first,
-/// with Back/Forward in its header. Folds down to the header bar.
+/// The drawer docked under the tab list: History (`TabHistory` newest
+/// first, with Back/Forward) or Inbox (tabs that need you, finished, or
+/// still working; see `VerticalTabsInbox.swift`), switched in its header.
+/// Folds down to the header bar.
 struct VerticalTabsHistoryDrawer: View {
     @ObservedObject var store: VerticalTabsStore
     @ObservedObject var settings: VerticalTabsSettings
@@ -16,17 +18,27 @@ struct VerticalTabsHistoryDrawer: View {
         Metrics(sidebarFontSize: settings.fontSize, override: settings.config.historyFontSize)
     }
     private var isOpen: Bool { settings.historyPinned || store.isHistoryPeeking }
+    private var isInbox: Bool { settings.drawerMode == .inbox }
+    /// Rows the list sizes for: an Inbox held under the pointer keeps its height.
+    private var rowCount: Int {
+        isInbox ? max(1, store.inboxFreeze?.rowCount ?? store.inbox.rows.count) : history.rows.count
+    }
+    /// A list to show, and to resize: an empty Inbox shows one muted line, never a handle.
+    private var hasList: Bool { isInbox || !history.rows.isEmpty }
+    private var isResizable: Bool {
+        isInbox ? !(store.inbox.rows.isEmpty && store.inboxFreeze == nil) : !history.rows.isEmpty
+    }
     private var viewport: Viewport {
         .init(
-            metrics: metrics, sidebarHeight: sidebarSize.height, rows: history.rows.count,
+            metrics: metrics, sidebarHeight: sidebarSize.height, rows: rowCount,
             defaultRows: settings.config.historyLimit, defaultShare: settings.config.historyMaxHeight)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if isOpen, !history.rows.isEmpty {
-                list
+            if isOpen, hasList {
+                if isInbox { inboxList } else { list }
             }
         }
         .background(Color.black.opacity(colorScheme == .dark ? 0.14 : 0.035))
@@ -35,7 +47,7 @@ struct VerticalTabsHistoryDrawer: View {
             Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
         }
         .overlay(alignment: .top) {
-            if isOpen, !history.rows.isEmpty {
+            if isOpen, isResizable {
                 HistoryResizeHandle(resize: resize, reset: { settings.setHistoryHeight(nil) })
                     .frame(height: 6)
                     .offset(y: -2)
@@ -45,8 +57,14 @@ struct VerticalTabsHistoryDrawer: View {
                     }
             }
         }
+        .background { if store.inboxFreeze != nil { InboxFreezeMonitor(store: store) } }
         .onChange(of: settings.historyPinned) { _ in dismissPeek() }
-        .onChange(of: history.currentID) { _ in dismissPeek() }
+        // A visit closes a History peek; the Inbox stays for triage.
+        .onChange(of: history.currentID) { _ in if !isInbox { dismissPeek() } }
+        .onChange(of: settings.drawerMode) { _ in store.thawInbox() }
+        .onChange(of: isOpen) { open in if !open { store.thawInbox() } }
+        // Not a thaw: a tab switch moving the sidebar between windows
+        // disappears it too, and a held Inbox must outlive that.
         .onDisappear(perform: dismissPeek)
         // Rows come and go in one frame, like the tab list.
         .transaction { $0.animation = nil }
@@ -54,23 +72,49 @@ struct VerticalTabsHistoryDrawer: View {
 
     // MARK: Header
 
-    private var header: some View {
-        HStack(spacing: 4) {
-            if settings.historyPinned {
-                headerLabel
-            } else {
-                Button { store.isHistoryPeeking.toggle() } label: { headerLabel }
-                    .buttonStyle(.plain)
-                    .help(store.isHistoryPeeking ? "Hide History" : "Peek at History")
-            }
+    /// The header's own sizes: never the rows' font (which can run large),
+    /// so the switcher fits a narrow sidebar.
+    private var headerMetrics: Metrics { Metrics(sidebarFontSize: settings.fontSize) }
 
-            headerButton("chevron.left", enabled: history.canGoBack, help: "Back (⌘[ or Mouse Back)") {
-                dismissPeek()
-                store.host?.historyBack()
+    private var headerTier: HeaderTier {
+        HeaderTier.fitting(
+            width: sidebarSize.width - 2 * VerticalTabsMetrics.sidebarGutter - headerMetrics.rowPadding - 2,
+            metrics: headerMetrics, badge: VerticalTabs.inboxBadge(store.inbox.needsYouCount),
+            position: isInbox ? nil : history.position.map { "\($0.current)/\($0.count)" },
+            steps: !isInbox)
+    }
+
+    private var header: some View {
+        let tier = headerTier
+        let metrics = headerMetrics
+        return HStack(spacing: HeaderTier.spacing) {
+            DrawerModeSwitcher(
+                mode: settings.drawerMode, badge: VerticalTabs.inboxBadge(store.inbox.needsYouCount),
+                metrics: metrics, select: selectMode)
+            if tier.showsPosition, let position = history.position {
+                Text("\(position.current)/\(position.count)")
+                    .font(.system(size: metrics.fontSize - 0.5).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
             }
-            headerButton("chevron.right", enabled: history.canGoForward, help: "Forward (⌘] or Mouse Forward)") {
-                dismissPeek()
-                store.host?.historyForward()
+            if settings.historyPinned {
+                Spacer(minLength: 0)
+            } else {
+                Button { store.isHistoryPeeking.toggle() } label: {
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(store.isHistoryPeeking ? "Hide Drawer" : (isInbox ? "Peek at Inbox" : "Peek at History"))
+            }
+            if tier.showsSteps {
+                headerButton("chevron.left", enabled: history.canGoBack, help: "Back (⌘[ or Mouse Back)") {
+                    dismissPeek()
+                    store.host?.historyBack()
+                }
+                headerButton("chevron.right", enabled: history.canGoForward, help: "Forward (⌘] or Mouse Forward)") {
+                    dismissPeek()
+                    store.host?.historyForward()
+                }
             }
             headerButton(
                 settings.historyPinned ? "pin.fill" : "pin",
@@ -91,25 +135,23 @@ struct VerticalTabsHistoryDrawer: View {
         }
     }
 
-    private var headerLabel: some View {
-        HStack(spacing: metrics.spacing) {
-            Text("History")
-                .font(.system(size: metrics.fontSize + 0.5, weight: .semibold))
-            if let position = history.position {
-                Text("\(position.current)/\(position.count)")
-                    .font(.system(size: metrics.fontSize - 0.5).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer(minLength: 0)
+    /// A segment click: the other mode switches (and peeks, if unpinned);
+    /// the active one folds or peeks like the header bar.
+    private func selectMode(_ mode: VerticalTabsSettings.DrawerMode) {
+        guard mode != settings.drawerMode else {
+            if !settings.historyPinned { store.isHistoryPeeking.toggle() }
+            return
         }
-        .frame(maxHeight: .infinity)
-        .contentShape(Rectangle())
+        store.thawInbox()
+        settings.drawerMode = mode
+        if !settings.historyPinned { store.isHistoryPeeking = true }
     }
 
     private func headerButton(
         _ symbol: String, enabled: Bool = true, help: String, rotation: Double = 0, action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let metrics = headerMetrics
+        return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: metrics.fontSize - 1, weight: .semibold))
                 .rotationEffect(.degrees(rotation))
@@ -164,6 +206,7 @@ struct VerticalTabsHistoryDrawer: View {
                             store.host?.jumpHistory(to: row.id)
                         }
                         .id(row.id)
+                        .contextMenu { DrawerRowMenu(store: store, id: row.id, entry: row.entry) }
                     }
                 }
                 .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
@@ -182,6 +225,64 @@ struct VerticalTabsHistoryDrawer: View {
     private func scrollToCurrent(_ proxy: ScrollViewProxy, anchor: UnitPoint?) {
         guard let id = history.currentID else { return }
         proxy.scrollTo(id, anchor: anchor)
+    }
+
+    private var inboxList: some View {
+        let height = viewport.height(preferred: dragHeight ?? settings.historyHeight)
+        let display = settings.config.historyDisplay.forInbox
+        let freeze = store.inboxFreeze
+        let columns = freeze?.columns ?? store.inbox.columns(display)
+        let layout = RowLayout(
+            metrics: metrics, columns: columns, display: display, width: sidebarSize.width, tier: freeze?.tier)
+        let rows = store.displayedInbox
+        return ScrollView(.vertical) {
+            VStack(spacing: 0) {
+                if rows.isEmpty {
+                    Text("No agent sessions")
+                        .font(.system(size: metrics.fontSize))
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, minHeight: metrics.rowHeight, alignment: .leading)
+                        .padding(.leading, metrics.rowPadding + metrics.markerWidth + metrics.spacing)
+                }
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    HistoryRowView(
+                        row: .init(entry: row.entry, entryIndex: index, role: .back), layout: layout,
+                        hasPendingVisit: false, inbox: row.item
+                    ) {
+                        openInbox(row)
+                    }
+                    .overlay(alignment: .top) {
+                        // On the row's edge, taking no height: short lists never scroll for it.
+                        if VerticalTabs.inboxDivider(above: index, in: rows) {
+                            Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.6))
+                                .frame(height: 0.5)
+                                .padding(.horizontal, metrics.rowPadding)
+                        }
+                    }
+                    .contextMenu { DrawerRowMenu(store: store, id: row.id, entry: row.entry) }
+                }
+            }
+            .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
+            .padding(.bottom, metrics.listBottomPadding)
+        }
+        .frame(height: height, alignment: .top)
+        .background(InboxListAnchor(store: store))
+        .onHover { inside in
+            if inside {
+                store.freezeInbox(columns: columns, tier: layout.tier)
+            } else {
+                store.pointerLeftInbox()
+            }
+        }
+    }
+
+    /// An Inbox row's click: its tab, at the split that needs you, acked
+    /// at once. The rows hold still under the pointer meanwhile.
+    private func openInbox(_ row: VerticalTabs.InboxRow) {
+        let manager = VerticalTabsManager.shared
+        guard let owner = manager.owningHost(of: row.id) else { return }
+        if !settings.historyPinned { dismissPeek() }
+        owner.focusTab(row.id, surface: row.item.surfaceID, policy: .explicit)
     }
 
     struct Viewport {
@@ -245,7 +346,7 @@ struct VerticalTabsHistoryDrawer: View {
         let tier: VerticalTabs.HistoryWidthTier
 
         init(metrics: Metrics, columns: VerticalTabs.HistoryColumns, display: VerticalTabs.HistoryDisplay,
-             width: CGFloat) {
+             width: CGFloat, tier frozen: VerticalTabs.HistoryWidthTier? = nil) {
             self.metrics = metrics
             self.columns = columns
             self.display = display
@@ -256,7 +357,7 @@ struct VerticalTabsHistoryDrawer: View {
             if columns.platform { fixed += metrics.glyphWidth + spacing }
             if columns.projectIcon { fixed += metrics.projectIconSize + spacing }
             if columns.otherWindow { fixed += metrics.otherWindowWidth + spacing }
-            tier = .fitting(
+            tier = frozen ?? .fitting(
                 width: width, fixed: fixed, titleFloor: metrics.titleFloor,
                 folder: columns.folder ? metrics.folderMaxWidth + spacing : 0,
                 age: columns.age ? metrics.ageWidth + spacing : 0)
@@ -264,6 +365,205 @@ struct VerticalTabsHistoryDrawer: View {
 
         var showsFolder: Bool { columns.folder && tier >= .full }
         var showsAge: Bool { columns.age && tier >= .age }
+    }
+
+    /// What the header fits: the mode switcher and pin always; then Back
+    /// and Forward; then `current/count`.
+    struct HeaderTier: Equatable {
+        var showsSteps: Bool
+        var showsPosition: Bool
+
+        static let spacing: CGFloat = 2
+
+        static func fitting(
+            width: CGFloat, metrics: Metrics, badge: String?, position: String?, steps: Bool
+        ) -> Self {
+            // Switcher, the (empty) bar between, pin; each extra takes its gap.
+            let button = metrics.stepButtonWidth + spacing
+            var used = DrawerModeSwitcher.width(metrics: metrics, badge: badge) + spacing + button
+            var tier = HeaderTier(showsSteps: false, showsPosition: false)
+            if steps, used + 2 * button <= width {
+                used += 2 * button
+                tier.showsSteps = true
+            }
+            if let position, tier.showsSteps || !steps {
+                let text = DrawerModeSwitcher.textWidth(position, size: metrics.fontSize - 0.5, weight: .regular)
+                if used + text + spacing <= width { tier.showsPosition = true }
+            }
+            return tier
+        }
+    }
+}
+
+/// `History | Inbox 3`: the drawer's two modes, the Inbox counting tabs that need you.
+struct DrawerModeSwitcher: View {
+    let mode: VerticalTabsSettings.DrawerMode
+    let badge: String?
+    let metrics: VerticalTabsHistoryDrawer.Metrics
+    let select: (VerticalTabsSettings.DrawerMode) -> Void
+
+    static let titles: [(VerticalTabsSettings.DrawerMode, String)] = [(.history, "History"), (.inbox, "Inbox")]
+
+    static func textWidth(_ text: String, size: CGFloat, weight: NSFont.Weight) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
+    }
+
+    private static func padding(_ metrics: VerticalTabsHistoryDrawer.Metrics) -> CGFloat { (metrics.fontSize * 0.5).rounded() }
+    private static let badgeGap: CGFloat = 3
+    private static let badgePadding: CGFloat = 3
+
+    /// The switcher's width with `badge`, for the header's tiers.
+    static func width(metrics: VerticalTabsHistoryDrawer.Metrics, badge: String?) -> CGFloat {
+        let size = metrics.fontSize
+        var total = 2 + 2 * 2 * padding(metrics)
+        total += textWidth("History", size: size, weight: .semibold) + textWidth("Inbox", size: size, weight: .semibold)
+        if let badge {
+            total += textWidth(badge, size: metrics.fontSize - 1.5, weight: .semibold) + 2 * badgePadding + badgeGap
+        }
+        return total
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Self.titles, id: \.0) { pair in
+                let item = pair.0
+                Button { select(item) } label: { segment(item, pair.1) }
+                    .buttonStyle(.plain)
+                    .help(item == .history ? "Tab History" : "Inbox: tabs that need you, finished, or working")
+                    .accessibilityAddTraits(item == mode ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(1)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .fixedSize()
+    }
+
+    private func segment(_ item: VerticalTabsSettings.DrawerMode, _ title: String) -> some View {
+        let active = item == mode
+        return HStack(spacing: Self.badgeGap) {
+            Text(title)
+                .font(.system(size: metrics.fontSize, weight: .semibold))
+                .foregroundStyle(active ? Color.primary : Color.secondary)
+            if item == .inbox, let badge {
+                Text(badge)
+                    .font(.system(size: metrics.fontSize - 1.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, Self.badgePadding)
+                    .background(Capsule().fill(Color(nsColor: .systemBlue)))
+                    .accessibilityLabel("\(badge) need you")
+            }
+        }
+        .padding(.horizontal, Self.padding(metrics))
+        .padding(.vertical, 1.5)
+        .background { if active { Capsule().fill(Color.primary.opacity(0.12)) } }
+        .contentShape(Capsule())
+    }
+}
+
+/// The Inbox list's view, so a hover's end can check where the pointer really is.
+private struct InboxListAnchor: NSViewRepresentable {
+    let store: VerticalTabsStore
+
+    func makeNSView(context: Context) -> NSView { PassthroughView() }
+
+    func updateNSView(_ view: NSView, context: Context) { store.inboxListView = view }
+
+    final class PassthroughView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// Thaws a held Inbox once its tab group stops being where the user is
+/// (another app, another window). A tab switch within the group is a
+/// resign too, and keeps it.
+private struct InboxFreezeMonitor: NSViewRepresentable {
+    let store: VerticalTabsStore
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) { view.store = store }
+
+    final class MonitorView: NSView {
+        weak var store: VerticalTabsStore?
+        private var observers: [NSObjectProtocol] = []
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard observers.isEmpty else { return }
+            let center = NotificationCenter.default
+            for name in [NSWindow.didResignKeyNotification, NSApplication.didResignActiveNotification] {
+                observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    DispatchQueue.main.async { self?.check() }
+                })
+            }
+        }
+
+        private func check() {
+            guard let store else { return }
+            let group = store.host?.tabGroup
+            if !NSApp.isActive || group == nil || NSApp.keyWindow?.tabGroup !== group { store.thawInbox() }
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+}
+
+/// A drawer row's menu: Mark as Read and the tab's own actions, sent to the
+/// sidebar of the window holding it.
+private struct DrawerRowMenu: View {
+    let store: VerticalTabsStore
+    let id: ObjectIdentifier
+    let entry: VerticalTabs.HistoryEntry
+
+    var body: some View {
+        let manager = VerticalTabsManager.shared
+        let owner = manager.owningHost(of: id)
+        if entry.needsRead {
+            Button("Mark as Read") { manager.markTabRead(windowID: id) }
+            Divider()
+        }
+        if let owner {
+            Button(owner.isPinned(id) ? "Unpin Tab" : "Pin Tab") { owner.togglePin(id) }
+            if owner === store.host {
+                Button("Rename Tab…") { owner.beginRename(tab: id, surface: nil) }
+            }
+            Divider()
+            groupItems(owner)
+            Divider()
+            Button("Copy Title") { owner.copyText(entry.title) }
+            Button("Copy ID") { owner.copyID(tab: id, surface: nil) }
+            Divider()
+            Button("Close Tab") { owner.closeTab(id) }
+        }
+    }
+
+    @ViewBuilder
+    private func groupItems(_ owner: VerticalTabsGroupHost) -> some View {
+        let group = owner.groupID(of: id)
+        if group == nil {
+            Button("New Group") { owner.newGroup(with: id) }
+        }
+        let others = owner.store.groupOrder.filter { $0 != group }.compactMap { owner.store.groups[$0] }
+        if !others.isEmpty {
+            Menu("Add to Group") {
+                ForEach(others) { other in
+                    Button {
+                        owner.addToGroup(id, group: other.id)
+                    } label: {
+                        Label {
+                            Text(other.name.isEmpty ? "Unnamed Group" : other.name)
+                        } icon: {
+                            Image(nsImage: VerticalTabsGroupStyle.swatch(other.color))
+                        }
+                    }
+                }
+            }
+        }
+        if group != nil {
+            Button("Remove from Group") { owner.removeFromGroup(id) }
+        }
     }
 }
 
@@ -375,6 +675,8 @@ private struct HistoryRowView: View {
     let layout: VerticalTabsHistoryDrawer.RowLayout
     /// The current row is the tab glanced away from: clicking it goes back.
     let hasPendingVisit: Bool
+    /// Drawn in the Inbox: every row clickable, a working one dimmed.
+    var inbox: VerticalTabs.InboxItem?
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -383,8 +685,8 @@ private struct HistoryRowView: View {
     private var metrics: VerticalTabsHistoryDrawer.Metrics { layout.metrics }
     private var columns: VerticalTabs.HistoryColumns { layout.columns }
     private var entry: VerticalTabs.HistoryEntry { row.entry }
-    private var isCurrent: Bool { row.role == .current }
-    private var isClickable: Bool { !isCurrent || hasPendingVisit }
+    private var isCurrent: Bool { inbox == nil && row.role == .current }
+    private var isClickable: Bool { inbox != nil || !isCurrent || hasPendingVisit }
 
     var body: some View {
         HStack(spacing: metrics.spacing) {
@@ -517,6 +819,7 @@ private struct HistoryRowView: View {
     }
 
     private var textOpacity: Double {
+        if let inbox { return inbox.bucket == .working ? 0.45 : 0.92 }
         switch row.role {
         case .forward: return 0.5
         case .current: return 1
@@ -557,10 +860,26 @@ private struct HistoryRowView: View {
         if let status = entry.status, let text = Self.statusText(status) { lines.append(text) }
         if let edge = VerticalTabsAgentBadges.edgeText(entry.edge) { lines.append(edge) }
         if entry.bell { lines.append("Bell") }
-        if let age = entry.age { lines.append("Idle \(age)") }
+        if let inbox {
+            if let age = entry.age { lines.append(Self.reasonText(inbox.reason, age: age)) }
+        } else if let age = entry.age {
+            lines.append("Idle \(age)")
+        }
         if entry.inOtherWindow { lines.append("In another window") }
         if isCurrent, hasPendingVisit { lines.append("Click to return; the focused tab isn't in history yet") }
         return lines.joined(separator: "\n")
+    }
+
+    private static func reasonText(_ reason: VerticalTabs.InboxReason, age: String) -> String {
+        let ago = age == "now" ? "just now" : "\(age) ago"
+        switch reason {
+        case .awaiting: return "Awaiting you for \(age)"
+        case .working: return "Working for \(age)"
+        case .error: return "Failed \(ago)"
+        case .unread: return "Replied \(ago)"
+        case .bell: return "Rang \(ago)"
+        case .finished: return "Finished \(ago)"
+        }
     }
 
     private static func statusText(_ status: VerticalTabs.Agent.Display) -> String? {

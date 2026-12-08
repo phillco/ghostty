@@ -29,6 +29,14 @@ final class VerticalTabsSettings: ObservableObject {
         }
     }
 
+    /// What the drawer under the tab list shows, in every window.
+    enum DrawerMode: String, CaseIterable {
+        /// `TabHistory`, newest first, with Back/Forward.
+        case history
+        /// Tabs that need you, finished, or are working; see `VerticalTabsInbox.swift`.
+        case inbox
+    }
+
     enum UnreadStyle: String {
         case barAndWash = "bar-and-wash"
         case bar, wash, none
@@ -204,6 +212,7 @@ final class VerticalTabsSettings: ObservableObject {
         static let historyPinned = "VerticalTabsHistoryPinned"
         static let historyHeight = "VerticalTabsHistoryHeight"
         static let historyHeightLimit = "VerticalTabsHistoryHeightOverridesConfig"
+        static let drawerMode = "VerticalTabsDrawerMode"
         static let pins = "VerticalTabsPins"
         static let pinsSeen = "VerticalTabsPinsSeen"
         /// JSON `[VerticalTabs.Group]`.
@@ -291,6 +300,11 @@ final class VerticalTabsSettings: ObservableObject {
     /// An unpinned drawer peeks per sidebar. Only its pinned state is shared.
     @Published var historyPinned: Bool {
         didSet { save(historyPinned, Key.historyPinned) }
+    }
+
+    /// History or Inbox, in every window. Only the user switches it.
+    @Published var drawerMode: DrawerMode {
+        didSet { save(drawerMode.rawValue, Key.drawerMode) }
     }
 
     /// A user-set cap on the rows' viewport, in points, until the configured row limit changes.
@@ -420,6 +434,7 @@ final class VerticalTabsSettings: ObservableObject {
         let range = Self.defaultWidthRange
         width = min(max(Self.savedWidth(in: defaults), range.lowerBound), range.upperBound)
         historyPinned = stored.historyPinned
+        drawerMode = stored.drawerMode
         historyHeight = stored.historyHeight
         pins = stored.pins
         pinsSeen = stored.pinsSeen
@@ -441,6 +456,7 @@ final class VerticalTabsSettings: ObservableObject {
         if enabled != stored.enabled { enabled = stored.enabled }
         loadWidth()
         if historyPinned != stored.historyPinned { historyPinned = stored.historyPinned }
+        if drawerMode != stored.drawerMode { drawerMode = stored.drawerMode }
         let storedLimit = defaults.object(forKey: Key.historyHeightLimit) as? Int
         let height = !configApplied || storedLimit == config.historyLimit ? stored.historyHeight : nil
         if historyHeight != height { historyHeight = height }
@@ -458,6 +474,7 @@ final class VerticalTabsSettings: ObservableObject {
     private struct Stored {
         let enabled: Bool
         let historyPinned: Bool
+        let drawerMode: DrawerMode
         let historyHeight: CGFloat?
         let pins: VerticalTabs.Pins
         let pinsSeen: [String: Double]
@@ -475,6 +492,7 @@ final class VerticalTabsSettings: ObservableObject {
             enabled = defaults.bool(forKey: Key.enabled)
             historyPinned = defaults.object(forKey: Key.historyPinned) as? Bool
                 ?? !defaults.bool(forKey: Key.historyCollapsed)
+            drawerMode = defaults.string(forKey: Key.drawerMode).flatMap(DrawerMode.init(rawValue:)) ?? .history
             let height = defaults.double(forKey: Key.historyHeight)
             historyHeight = height.isFinite && height > 0 ? CGFloat(height) : nil
             let storedOrder = defaults.stringArray(forKey: Key.projectOrder) ?? []

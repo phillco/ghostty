@@ -296,6 +296,12 @@ struct VerticalTabsSidebar: View {
     private func row(_ row: VerticalTabRow, inCard: Bool = false) -> some View {
         VerticalTabRowView(row: row, store: store, style: rowStyle, inCard: inCard)
             .contextMenu {
+                if row.edge == .unread || row.status == .unread || row.bell {
+                    Button("Mark as Read") {
+                        VerticalTabsManager.shared.markTabRead(windowID: row.tabID, surfaceID: row.surfaceID)
+                    }
+                    Divider()
+                }
                 if row.isSplit {
                     Button("Move Split to New Tab") { store.host?.moveSplitToNewTab(row.id) }
                     Divider()

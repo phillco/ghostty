@@ -56,6 +56,7 @@ class AppDelegate: NSObject,
     @IBOutlet private var menuBringAllToFront: NSMenuItem?
     @IBOutlet private var menuTabHistoryBack: NSMenuItem?
     @IBOutlet private var menuTabHistoryForward: NSMenuItem?
+    @IBOutlet private var menuNextUnreadTab: NSMenuItem?
     @IBOutlet private var menuZoomSplit: NSMenuItem?
     @IBOutlet private var menuPreviousSplit: NSMenuItem?
     @IBOutlet private var menuNextSplit: NSMenuItem?
@@ -848,7 +849,7 @@ class AppDelegate: NSObject,
     @MainActor private func isHistoryMenuShortcut(_ event: NSEvent) -> Bool {
         typealias Shortcut = Ghostty.MenuShortcutManager.MenuShortcutKey
         guard let shortcut = Shortcut(event: event) else { return false }
-        return [menuTabHistoryBack, menuTabHistoryForward].compactMap { $0 }.contains {
+        return [menuTabHistoryBack, menuTabHistoryForward, menuNextUnreadTab].compactMap { $0 }.contains {
             Shortcut(keyEquivalent: $0.keyEquivalent, modifiers: $0.keyEquivalentModifierMask) == shortcut
         }
     }
@@ -857,7 +858,7 @@ class AppDelegate: NSObject,
         for key: ghostty_input_key_s,
         on surface: Ghostty.Surface
     ) -> (String, Ghostty.Input.BindingFlags)? {
-        for action in ["tab_history_back", "tab_history_forward"] {
+        for action in ["tab_history_back", "tab_history_forward", "next_unread_tab"] {
             if let flags = surface.keyBindingFlags(key, matching: action) {
                 return (action, flags)
             }
@@ -1455,6 +1456,7 @@ extension AppDelegate {
 
         syncMenuShortcut(config, action: "tab_history_back", menuItem: self.menuTabHistoryBack)
         syncMenuShortcut(config, action: "tab_history_forward", menuItem: self.menuTabHistoryForward)
+        syncMenuShortcut(config, action: "next_unread_tab", menuItem: self.menuNextUnreadTab)
         syncMenuShortcut(config, action: "toggle_split_zoom", menuItem: self.menuZoomSplit)
         syncMenuShortcut(config, action: "goto_split:previous", menuItem: self.menuPreviousSplit)
         syncMenuShortcut(config, action: "goto_split:next", menuItem: self.menuNextSplit)

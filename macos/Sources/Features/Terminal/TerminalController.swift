@@ -2020,6 +2020,10 @@ extension TerminalController {
         TabHistory.shared.forward()
     }
 
+    @IBAction func nextUnreadTab(_ sender: Any?) {
+        VerticalTabsManager.shared.nextUnreadTab()
+    }
+
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(closeTabsOnTheLeft):
@@ -2031,6 +2035,10 @@ extension TerminalController {
             guard let window, let tabGroup = window.tabGroup else { return false }
             guard let currentIndex = tabGroup.windows.firstIndex(of: window) else { return false }
             return tabGroup.windows.indices.contains { $0 > currentIndex }
+
+        case #selector(nextUnreadTab(_:)):
+            // The Inbox's triage needs the vertical tab sidebar's agent state.
+            return VerticalTabsManager.shared.isEnabled
 
         case #selector(returnToDefaultSize):
             guard let window else { return false }

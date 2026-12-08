@@ -129,6 +129,18 @@ final class VerticalTabsStore: ObservableObject {
     /// The History drawer: `TabHistory` as this sidebar shows it.
     @Published var history = VerticalTabs.HistoryState()
     @Published var isHistoryPeeking = false
+    /// The Inbox as it is now (every window's tabs, as this sidebar labels them).
+    @Published private(set) var inbox = VerticalTabs.InboxState()
+    /// Held while the pointer is over the Inbox; see `InboxFreeze`. Here,
+    /// not in the drawer's `@State`: a tab switch in this window moves the
+    /// sidebar between windows, which ends a SwiftUI hover.
+    @Published private(set) var inboxFreeze: VerticalTabs.InboxFreeze?
+    /// Each row as last seen, for a frozen slot whose tab stopped qualifying.
+    private var inboxLast: [ObjectIdentifier: VerticalTabs.InboxRow] = [:]
+    /// Every open tab, for dropping closed ones from frozen slots.
+    private var openTabIDs = Set<ObjectIdentifier>()
+    /// The Inbox list, for checking where the pointer really is.
+    weak var inboxListView: NSView?
     @Published var renamingID: VerticalTabs.RowID?
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
@@ -192,6 +204,53 @@ final class VerticalTabsStore: ObservableObject {
     }
 
     weak var host: VerticalTabsGroupHost?
+
+    /// The Inbox rows to draw: live, or laid into the frozen slots.
+    var displayedInbox: [VerticalTabs.InboxRow] {
+        guard let inboxFreeze else { return inbox.rows }
+        return inboxFreeze.apply(live: inbox.rows, last: inboxLast, open: openTabIDs).items
+    }
+
+    func setInbox(_ state: VerticalTabs.InboxState, open: Set<ObjectIdentifier>) {
+        openTabIDs = open
+        for row in state.rows { inboxLast[row.id] = row }
+        inboxLast = inboxLast.filter { open.contains($0.key) }
+        if let freeze = inboxFreeze {
+            // Appended rows keep the slot they were first given.
+            let next = freeze.apply(live: state.rows, last: inboxLast, open: open).freeze
+            if next != freeze { inboxFreeze = next }
+        } else {
+            let live = Set(state.rows.map(\.id))
+            inboxLast = inboxLast.filter { live.contains($0.key) }
+        }
+        if state != inbox { inbox = state }
+    }
+
+    /// Holds the Inbox's rows and layout where they are drawn now.
+    func freezeInbox(columns: VerticalTabs.HistoryColumns, tier: VerticalTabs.HistoryWidthTier?) {
+        guard inboxFreeze == nil else { return }
+        inboxFreeze = .init(items: inbox.rows, columns: columns, tier: tier)
+    }
+
+    func thawInbox() {
+        guard inboxFreeze != nil else { return }
+        inboxFreeze = nil
+        let live = Set(inbox.rows.map(\.id))
+        inboxLast = inboxLast.filter { live.contains($0.key) }
+    }
+
+    /// A hover ended: thaws on the next turn, unless the pointer is still
+    /// over the list (a tab switch reattaching the sidebar ends hovers too).
+    func pointerLeftInbox() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, inboxFreeze != nil else { return }
+            if let view = inboxListView, let window = view.window {
+                let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
+                if frame.contains(NSEvent.mouseLocation) { return }
+            }
+            thawInbox()
+        }
+    }
 
     func dismissHistoryPeek() -> Bool {
         guard isHistoryPeeking else { return false }
@@ -284,6 +343,10 @@ final class VerticalTabsStore: ObservableObject {
 final class VerticalTabsGroupHost {
     private(set) weak var tabGroup: NSWindowTabGroup?
     private unowned let manager: VerticalTabsManager
+    /// Registration order: windows rank by it wherever ties need a stable
+    /// cross-window order (the Inbox, `next_unread_tab`).
+    let serial: Int
+    private static var nextSerial = 0
 
     let store = VerticalTabsStore()
     private let hostingView: NSView
@@ -349,6 +412,8 @@ final class VerticalTabsGroupHost {
     init(tabGroup: NSWindowTabGroup, manager: VerticalTabsManager) {
         self.tabGroup = tabGroup
         self.manager = manager
+        Self.nextSerial += 1
+        serial = Self.nextSerial
         lastSelectedWindow = tabGroup.selectedWindow as? TerminalWindow
         // A new sidebar (vertical tabs turned on, a restore) isn't a pick:
         // a collapsed group keeps hiding a tab selected before it existed.
@@ -1532,37 +1597,88 @@ final class VerticalTabsGroupHost {
     /// unzooming (or, under `split-preserve-zoom = navigation`, zooming it)
     /// if another split is zoomed over it.
     func select(_ id: VerticalTabs.RowID) {
-        guard let ref = paneRefs[id], let window = windowsByID[ref.tabID] else { return }
+        guard let ref = paneRefs[id] else { return }
+        focusTab(ref.tabID, surface: ref.surfaceID, policy: .explicit, row: id)
+    }
+
+    /// How a jump to a tab acknowledges what it lands on.
+    enum FocusPolicy {
+        /// A click or Cmd+N: the split's reply acks at once.
+        case explicit
+        /// `next_unread_tab` stepping: acks only after the dwell, so a tab
+        /// glanced past keeps its unread mark.
+        case directional
+    }
+
+    /// Selects tab `id` with split `surfaceID` focused (nil: its focused
+    /// split), whatever `vertical-tabs-show-splits` draws: expands a
+    /// collapsed group or project holding it and unzooms (or zooms) over a
+    /// hidden split. A split closed by the time the jump runs cancels it
+    /// rather than landing on another. Returns false if the tab or split is gone.
+    @discardableResult
+    func focusTab(
+        _ id: ObjectIdentifier, surface surfaceID: UUID?, policy: FocusPolicy, row: VerticalTabs.RowID? = nil
+    ) -> Bool {
+        guard let window = windowsByID[id] ?? terminalWindow(id) else { return false }
+        var target: Ghostty.SurfaceView?
+        if let surfaceID {
+            guard let surface = window.terminalController?.surfaceTree.first(where: { $0.id == surfaceID })
+            else { return false }
+            target = surface
+        }
+        // The row drawn for that split (or the tab, with splits folded away).
+        let rowID = row ?? paneRefs.first { $0.value.tabID == id && $0.value.surfaceID == surfaceID }?.key
+            ?? tabs.first { $0.id == id }?.focusedRowID
         // An explicit pick expands its project or group, even when the tab
         // was already selected; first, so its row is drawn when the
         // selection scrolls to it.
-        if groupsByProject, let project = projectOfRow[id] {
+        if groupsByProject, let project = rowID.flatMap({ projectOfRow[$0] }) ?? focusedProjectOfTab[id] {
             expand(project: project)
             refresh()
-        } else if let group = arrangement.groupOf[ref.tabID] {
+        } else if let group = arrangement.groupOf[id] {
             updateGroup(group, refresh: false) { $0.isCollapsed = false }
         }
         // Highlight now; switch after the current SwiftUI event so the sidebar
         // isn't reparented mid-event, then hand keyboard focus to the split.
-        store.markSelected(id)
-        pendingSelection = (ref.tabID, ref.surfaceID, Date())
-        // A click reads the split: its reply acks at once, with no dwell,
-        // but never the split that had focus before this one takes it.
-        let target = ref.surfaceID.flatMap { surfaceID in
-            window.terminalController?.surfaceTree.first { $0.id == surfaceID }
+        if let rowID { store.markSelected(rowID) }
+        pendingSelection = (id, surfaceID, Date())
+        switch policy {
+        case .explicit:
+            // A click reads the split: its reply acks at once, with no dwell,
+            // but never the split that had focus before this one takes it.
+            manager.markExplicitSelection(window, surface: target)
+        case .directional:
+            // Marked before the switch: `windowDidBecomeMain` may run inside it.
+            directionalTarget = id
+            manager.markDirectionalSelection(window, surface: target)
         }
-        manager.markExplicitSelection(window, surface: target)
+        let generation = manager.beginFocusJump()
         DispatchQueue.main.async { [weak self] in
-            Self.focus(window: window, surface: target)
+            guard let self else { return }
+            // Resolved again now: a split closed meanwhile cancels the jump.
+            if let surfaceID, window.terminalController?.surfaceTree.contains(where: { $0.id == surfaceID }) != true {
+                pendingSelection = nil
+                return
+            }
+            Self.focus(window: window, surface: target, generation: generation, manager: manager)
+            if policy == .directional {
+                // A refused switch (or one notifying later) must not mark a later one.
+                DispatchQueue.main.async { [weak self] in
+                    if self?.directionalTarget == id { self?.directionalTarget = nil }
+                }
+            }
             // Also covers a switch AppKit refused or that posted no notification.
-            self?.refresh()
-            // Clicking the tab already selected changes no focus to trigger it.
-            self?.manager.evaluateAck()
+            refresh()
+            // Picking the tab already selected changes no focus to trigger it.
+            manager.evaluateAck()
         }
+        return true
     }
 
     /// Selects `window` with `surface` (or its focused split) as first responder.
-    private static func focus(window: TerminalWindow, surface: Ghostty.SurfaceView?) {
+    private static func focus(
+        window: TerminalWindow, surface: Ghostty.SurfaceView?, generation: Int, manager: VerticalTabsManager
+    ) {
         guard let controller = window.terminalController else {
             window.makeKeyAndOrderFront(nil)
             return
@@ -1572,7 +1688,6 @@ final class VerticalTabsGroupHost {
             if let focused = controller.focusedSurface { window.makeFirstResponder(focused) }
             return
         }
-        let previous = controller.focusedSurface
         controller.focusSplit(surface)
         if surface.window === window {
             // First responder first: the window's arrival then reads this split.
@@ -1582,7 +1697,24 @@ final class VerticalTabsGroupHost {
             // Just unzoomed: it joins the window once SwiftUI lays it out.
             window.makeFirstResponder(nil)
             window.makeKeyAndOrderFront(nil)
-            Ghostty.moveFocus(to: surface, from: previous)
+            focusOnceAttached(surface, in: window, generation: generation, manager: manager, delay: 0.02)
+        }
+    }
+
+    /// Focuses a split once it's back in `window`, backing off up to ~0.6s;
+    /// a newer jump (`generation` stale) cancels it.
+    private static func focusOnceAttached(
+        _ surface: Ghostty.SurfaceView, in window: TerminalWindow, generation: Int,
+        manager: VerticalTabsManager, delay: TimeInterval
+    ) {
+        guard delay < 0.6, manager.isCurrentFocusJump(generation) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak surface, weak window] in
+            guard let surface, let window, manager.isCurrentFocusJump(generation) else { return }
+            guard surface.window === window else {
+                focusOnceAttached(surface, in: window, generation: generation, manager: manager, delay: delay * 2)
+                return
+            }
+            window.makeFirstResponder(surface)
         }
     }
 
@@ -1855,15 +1987,60 @@ final class VerticalTabsGroupHost {
         of surface: Ghostty.SurfaceView, agents: VerticalTabs.Agent.Snapshot
     ) -> VerticalTabs.Agent.Session? {
         if let cached = sessionCache[surface.id] { return cached }
+        let session = matchSession(surface, agents: agents)
+        sessionCache[surface.id] = .some(session)
+        return session
+    }
+
+    /// `agentSession` uncached: for passes outside a refresh, whose snapshot
+    /// (optimistic reads applied now) may differ from the refresh's.
+    private func matchSession(
+        _ surface: Ghostty.SurfaceView, agents: VerticalTabs.Agent.Snapshot
+    ) -> VerticalTabs.Agent.Session? {
         let track = manager.surfaceTrack(for: surface)
-        let session = agents.session(
+        return agents.session(
             surfaceID: surface.id.uuidString,
             foregroundPID: {
                 MainActor.assumeIsolated { surface.surfaceModel?.foregroundPID.flatMap { Int32(exactly: $0) } }
             },
             tty: { track.ttyName(of: surface) })
-        sessionCache[surface.id] = .some(session)
-        return session
+    }
+
+    // MARK: Inbox
+
+    /// Tabs in sidebar order (Pinned, then Open as drawn), as of the last refresh.
+    var sidebarTabOrder: [ObjectIdentifier] {
+        var seen = Set<ObjectIdentifier>()
+        return (sections.pinned + sections.open).map(\.id).filter { seen.insert($0).inserted }
+    }
+
+    /// This window's live tabs, if it holds `id`.
+    func terminalWindow(_ id: ObjectIdentifier) -> TerminalWindow? {
+        tabGroup?.windows.first { ObjectIdentifier($0) == id } as? TerminalWindow
+    }
+
+    /// Every tab's splits as they are now: each split's own session (from
+    /// `agents`, matched afresh) and bell, whatever `vertical-tabs-show-splits`
+    /// draws. Tabs not yet refreshed follow in tab group order.
+    func attention(agents: VerticalTabs.Agent.Snapshot) -> [VerticalTabs.TabAttention] {
+        guard let tabGroup else { return [] }
+        let order = Dictionary(
+            sidebarTabOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let windows = tabGroup.windows.compactMap { $0 as? TerminalWindow }
+        return windows.enumerated().compactMap { index, window in
+            guard let controller = window.terminalController else { return nil }
+            let id = ObjectIdentifier(window)
+            let splits = controller.surfaceTree.map { surface in
+                VerticalTabs.SplitAttention(
+                    surfaceID: surface.id,
+                    session: agents.isEmpty ? nil : matchSession(surface, agents: agents),
+                    bell: surface.bell,
+                    lastActive: manager.surfaceActivity(surface.id))
+            }
+            return VerticalTabs.TabAttention(
+                windowID: id, hostOrder: serial, tabOrder: order[id] ?? 100_000 + index, splits: splits,
+                lastActive: manager.tracker(for: window).shownActive)
+        }
     }
 
     static func agentTerminal(_ surface: Ghostty.SurfaceView) -> VerticalTabs.Agent.Snapshot.Terminal {
@@ -1881,9 +2058,16 @@ final class VerticalTabsGroupHost {
     /// looks only at its own split; a whole-tab row at every split, focused first.
     @MainActor
     func copyID(_ id: VerticalTabs.RowID) {
-        guard let ref = paneRefs[id], let controller = windowsByID[ref.tabID]?.terminalController else { return }
+        guard let ref = paneRefs[id] else { return }
+        copyID(tab: ref.tabID, surface: ref.surfaceID)
+    }
+
+    /// `copyID` for tab `tabID`, at split `surfaceID` or every split.
+    @MainActor
+    func copyID(tab tabID: ObjectIdentifier, surface surfaceID: UUID?) {
+        guard let controller = (windowsByID[tabID] ?? terminalWindow(tabID))?.terminalController else { return }
         let all = Self.orderedSurfaces(controller)
-        let own = ref.surfaceID.flatMap { surfaceID in all.first { $0.id == surfaceID } }
+        let own = surfaceID.flatMap { surfaceID in all.first { $0.id == surfaceID } }
         let surfaces = own.map { [$0] } ?? all
         let agents = manager.agentSnapshot
         // Split by split, so the focused split's own session (from either
@@ -1915,6 +2099,23 @@ final class VerticalTabsGroupHost {
             copyToPasteboard(surface.id.uuidString)
         }
     }
+
+    /// The sidebar row for tab `id` at split `surfaceID`, else the tab's focused row.
+    func rowID(tab id: ObjectIdentifier, surface surfaceID: UUID?) -> VerticalTabs.RowID? {
+        if let surfaceID, let hit = paneRefs.first(where: { $0.value.tabID == id && $0.value.surfaceID == surfaceID }) {
+            return hit.key
+        }
+        return tabs.first { $0.id == id }?.focusedRowID
+    }
+
+    /// Rename Tab… from elsewhere (the drawer): the row's inline editor, its group or project shown first.
+    func beginRename(tab id: ObjectIdentifier, surface surfaceID: UUID?) {
+        guard let rowID = rowID(tab: id, surface: surfaceID) else { return }
+        expandGroup(of: id)
+        store.renamingID = rowID
+    }
+
+    func copyText(_ string: String) { copyToPasteboard(string) }
 
     private func copyToPasteboard(_ string: String) {
         NSPasteboard.general.clearContents()

@@ -664,6 +664,16 @@ extension Ghostty {
                         : TabHistory.shared.forward()
                 }
 
+            case GHOSTTY_ACTION_NEXT_UNREAD_TAB:
+                return MainActor.assumeIsolated {
+                    if target.tag == GHOSTTY_TARGET_SURFACE {
+                        guard let surface = target.target.surface,
+                              surfaceView(from: surface)?.window?.windowController is TerminalController
+                        else { return false }
+                    }
+                    return VerticalTabsManager.shared.nextUnreadTab()
+                }
+
             case GHOSTTY_ACTION_QUICK_LOOK_KITTY_IMAGE:
                 guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface,
                       let view = surfaceView(from: surface) else { return false }

@@ -68,6 +68,7 @@
                 <outlet property="menuSplitUp" destination="Ggp-7N-GbX" id="YJF-uq-S4Y"/>
                 <outlet property="menuTabHistoryBack" destination="tHb-9K-2mQ" id="dHb-7M-3nR"/>
                 <outlet property="menuTabHistoryForward" destination="tHf-4L-6pW" id="dHf-8N-5rV"/>
+                <outlet property="menuNextUnreadTab" destination="nUt-5K-8qR" id="dNu-3P-6wT"/>
                 <outlet property="menuTerminalInspector" destination="QwP-M5-fvh" id="wJi-Dh-S9f"/>
                 <outlet property="menuToggleFullScreen" destination="8kY-Pi-KaY" id="yQg-6V-OO6"/>
                 <outlet property="menuToggleVisibility" destination="DOX-wA-ilh" id="iBj-Bc-2bq"/>
@@ -416,6 +417,12 @@
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <connections>
                                     <action selector="tabHistoryForward:" target="-1" id="aHf-3N-7kE"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Next Unread Tab" id="nUt-5K-8qR">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="nextUnreadTab:" target="-1" id="aNu-4R-2xV"/>
                                 </connections>
                             </menuItem>
                             <menuItem isSeparatorItem="YES" id="sHf-1M-4dS"/>

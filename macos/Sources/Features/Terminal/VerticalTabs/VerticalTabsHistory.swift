@@ -164,6 +164,9 @@ extension VerticalTabs.HistoryEntry {
         return nil
     }
 
+    /// An unread reply or a bell: Mark as Read has something to clear.
+    var needsRead: Bool { edge == .unread || status == .unread || bell }
+
     /// A loud status dot hides the unread dot: tint the row instead, like the sidebar's wash.
     func showsUnreadWash(_ options: VerticalTabs.HistoryDisplay) -> Bool {
         guard case .status? = statusIndicator(options) else { return false }
