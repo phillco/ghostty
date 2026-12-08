@@ -1726,8 +1726,9 @@ fn mouseRefreshLinks(
                 };
             },
 
-            // Pointer cursor only: there is no URL to preview.
-            ._kitty_image => break :link .{ .{ .url = "" }, false },
+            // Pointer cursor, and an empty URL so a banner left by a link
+            // hovered just before is cleared: images have no URL.
+            ._kitty_image => break :link .{ .{ .url = "" }, true },
         }
     };
 
