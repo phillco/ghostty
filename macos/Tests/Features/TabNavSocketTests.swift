@@ -120,6 +120,23 @@ struct TabNavSocketTests {
         #expect(time < resumed - 0.1)
     }
 
+    @Test func deliversOnTheMainRunLoopInOrder() throws {
+        let dir = makeDirectory()
+        let received = Received()
+        let onMain = Received()
+        let socket = TabNavSocket(directory: dir, pid: 4247) { command, time in
+            received.append((command, time))
+            if Thread.isMainThread { onMain.append((command, time)) }
+        }
+        try socket.start()
+        defer { socket.stop() }
+        let script = ["next tap", "prev repeat", "next repeat", "commit"]
+        for text in script { #expect(send(text, to: socket.path) == 0) }
+        wait(for: 4, in: received)
+        #expect(received.snapshot.map(\.0) == script.compactMap(TabNav.parse))
+        #expect(onMain.snapshot.count == 4)
+    }
+
     @Test func manyQueuedDatagramsAllArrive() throws {
         let dir = makeDirectory()
         let received = Received()
@@ -170,7 +187,13 @@ struct TabNavSocketTests {
         let copy = path + ".keep"
         #expect(link(path, copy) == 0 || rename(path, copy) == 0)
         socket.stop()
-        let result = send("next", to: copy)
+        // The reader closes the socket asynchronously; refusal follows once it has.
+        var result: Int32 = 0
+        for _ in 0..<100 {
+            result = send("next", to: copy)
+            if result != 0 { break }
+            usleep(10_000)
+        }
         #expect(result == ECONNREFUSED || result == ENOENT)
         unlink(copy)
     }

@@ -54,14 +54,15 @@ enum TabNav {
 
 /// The per-process socket. A private serial queue reads each datagram as it arrives and
 /// stamps it then (`ProcessInfo.systemUptime` seconds; Darwin's `AF_UNIX` sockets carry
-/// no kernel timestamps), then hands it to `queue` (main in the app) in arrival order, so
+/// no kernel timestamps), then hands it to the main run loop in arrival order, so
 /// a press made while the main thread was busy still reads as early.
 final class TabNavSocket {
     /// `~/.local/state/ghostty-nav`; tests point it elsewhere.
     static var defaultDirectory: String { NSHomeDirectory() + "/.local/state/ghostty-nav" }
 
     let path: String
-    private let queue: DispatchQueue
+    /// Where commands are handled; nil: the main run loop (see `onMainRunLoop`).
+    private let queue: DispatchQueue?
     private let reader = DispatchQueue(label: "ghostty.tab-nav.reader", qos: .userInteractive)
     private let handler: (TabNav.Command, TimeInterval) -> Void
     private var fd: Int32 = -1
@@ -72,7 +73,7 @@ final class TabNavSocket {
     }
 
     init(
-        directory: String = TabNavSocket.defaultDirectory, pid: Int32 = getpid(), queue: DispatchQueue = .main,
+        directory: String = TabNavSocket.defaultDirectory, pid: Int32 = getpid(), queue: DispatchQueue? = nil,
         handler: @escaping (TabNav.Command, TimeInterval) -> Void
     ) {
         path = "\(directory)/\(pid).sock"
@@ -142,6 +143,18 @@ final class TabNavSocket {
         unlink(path)
     }
 
+    /// Runs `block` on the main thread the way an input event's handler runs: as a run
+    /// loop block, not a main-queue one. A tab switch's own follow-ups (AppKit and Ghostty
+    /// queue the terminal's focus with `DispatchQueue.main.async` once a window becomes
+    /// key) then run before the frame commits, as they do after a key or menu press;
+    /// from inside a main-queue block they'd wait out the commit (~30 ms at 40 tabs).
+    /// Blocks run in the order they were added.
+    static func onMainRunLoop(_ block: @escaping () -> Void) {
+        let loop = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue, block)
+        CFRunLoopWakeUp(loop)
+    }
+
     /// Reads every queued datagram, in order, stamping each as it's read; runs on `reader`.
     private func drain() {
         var buffer = [UInt8](repeating: 0, count: 128)
@@ -151,7 +164,8 @@ final class TabNavSocket {
             let time = ProcessInfo.processInfo.systemUptime
             guard let command = TabNav.parse(Data(buffer.prefix(count))) else { continue }
             // Serial reader to one target queue: handled in arrival order.
-            queue.async { [handler] in handler(command, time) }
+            let block = { [handler] in handler(command, time) }
+            if let queue { queue.async(execute: block) } else { Self.onMainRunLoop(block) }
         }
     }
 }
