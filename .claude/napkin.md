@@ -47,6 +47,9 @@
 13. **[2026-12-08] Update UI and idle auto-restart are testable without a feed or a staged build.**
    Do instead: Debug builds take `defaults write <bundle> GhosttyUpdateSimulator staged|stagedPaused|stagedDirty|stagedFailed|autoUpdate|autoUpdatePaused`; `autoUpdate`'s restart calls `NSApp.terminate`, so with `auto-update-idle-relaunch = true` and `auto-update-idle-minutes = 1` the real idle gate runs on nas. Harness: `~/.local/share/ghostty-e2e/auto-update/harness/` (scenario.sh; cap.sh takes extra width because popovers overhang the window). `proc_pidinfo(PROC_PIDTBSDINFO)` can't read root processes (`login`, `sudo`); use `sysctl(KERN_PROC_ALL)` for tty process scans.
 
+14. **[2026-12-08] OSC 133 behaviour differs per shell; test against real bytes.**
+   Do instead: record a PTY transcript per keystroke (python `pty.fork`, answer `ESC[c`/`ESC[6n`, `TERM=xterm-256color` for zsh or it drops RPROMPT, `fish_history=…` so fish history stays clean) and replay it through `t.vtStream()` in a Zig test (see `promptState` fish/zsh/bash tests). Fish 4.x re-sends 133;B after redrawing its prompt; bash/zsh PS2 send `P;k=s`+B; right prompts land in `.input` cells. Live check: nas `~/tmp/autoupdate-e2e/fishe2e.sh` (fish 4.9.2 copy in `bin/`, config in `xdg-fish/`); key codes come out in nas's layout, and stray system dialogs can sit mid-window, so click the window's left edge to focus.
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
