@@ -365,7 +365,9 @@ class TerminalWindow: NSWindow {
     }
 
     private func tabBarDidDisappear() {
-        // Only once a zoom made it; see `syncResetZoomAccessory`.
+        // A split zoomed while tabbed never made the accessory: make it now.
+        // (The tab bar may still be in the view tree here, so don't check it.)
+        syncResetZoomAccessory(tabBarGone: true)
         if styleMask.contains(.titled), let resetZoomAccessory {
             if titlebarAccessoryViewControllers.firstIndex(of: resetZoomAccessory) == nil {
                 addTitlebarAccessoryViewController(resetZoomAccessory)
@@ -376,9 +378,9 @@ class TerminalWindow: NSWindow {
     /// Creates and attaches the reset zoom accessory on the first zoom of a
     /// window without a tab bar. Once made it stays (empty while unzoomed),
     /// following the tab bar as before.
-    private func syncResetZoomAccessory() {
+    private func syncResetZoomAccessory(tabBarGone: Bool = false) {
         guard surfaceIsZoomed, resetZoomAccessory == nil, styleMask.contains(.titled),
-              tabBarView == nil else { return }
+              tabBarGone || tabBarView == nil else { return }
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
         accessory.view = NSHostingView(rootView: ResetZoomAccessoryView(

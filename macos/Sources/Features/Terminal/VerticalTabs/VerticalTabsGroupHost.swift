@@ -565,7 +565,6 @@ final class VerticalTabsGroupHost {
         } else {
             sections = VerticalTabs.sections(tabs: tabs, pins: pins)
         }
-        let shortcutNumbers = sections.shortcutNumbers()
         // Every row's project (a pinned or grouped one's too: a drag from it
         // knows its project), while grouping by project.
         let identities: [VerticalTabs.RowID: VerticalTabs.ProjectIdentity] = byProject
@@ -610,6 +609,8 @@ final class VerticalTabsGroupHost {
             sections.open = projection.visualOpen
         }
         sections.hidden = collapsedGroupTabs.union(projection.hidden)
+        // After Group by Project reorders Open: the labels follow what Cmd+N selects.
+        let shortcutNumbers = sections.shortcutNumbers()
         let now = Date()
         var nextTick: TimeInterval?
         func rows(_ list: [VerticalTabs.Tab], pinned: Bool) -> [VerticalTabRow] {
