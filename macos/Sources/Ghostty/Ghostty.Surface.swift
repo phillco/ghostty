@@ -126,6 +126,13 @@ extension Ghostty {
             return Input.BindingFlags(cFlags: flags)
         }
 
+        /// The name of the action `event` is bound to, without its parameter
+        /// ("goto_tab" for goto_tab:10), or nil.
+        @MainActor
+        func keyBindingActionName(_ event: ghostty_input_key_s) -> String? {
+            ghostty_surface_key_binding_action_name(surface, event).map { String(cString: $0) }
+        }
+
         @MainActor
         func performBindingAction(_ action: String) -> Bool {
             action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }

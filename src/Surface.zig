@@ -3217,6 +3217,16 @@ pub fn keyEventMatchesBindingAction(
     };
 }
 
+/// The name of the action the key event is bound to (its tag, without any
+/// parameter: "goto_tab" for goto_tab:10), or null if it isn't bound to one.
+pub fn keyEventBindingActionName(self: *Surface, event: input.KeyEvent) ?[:0]const u8 {
+    const entry = self.keyEventBinding(event) orelse return null;
+    return switch (entry.value_ptr.*) {
+        .leaf => |leaf| @tagName(leaf.action),
+        else => null,
+    };
+}
+
 fn keyEventBinding(self: *Surface, event_orig: input.KeyEvent) ?input.Binding.Set.Entry {
     // Apply key remappings for consistency with keyCallback
     var event = event_orig;

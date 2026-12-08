@@ -2372,6 +2372,17 @@ pub const CAPI = struct {
         return true;
     }
 
+    /// The name of the action the key is bound to ("goto_tab" for
+    /// goto_tab:10), or null. The string is static.
+    export fn ghostty_surface_key_binding_action_name(
+        surface: *Surface,
+        event: KeyEvent,
+    ) ?[*:0]const u8 {
+        const core_event = event.keyEvent().core() orelse return null;
+        const name = surface.core_surface.keyEventBindingActionName(core_event) orelse return null;
+        return name.ptr;
+    }
+
     /// Send raw text to the terminal. This is treated like a paste
     /// so this isn't useful for sending escape sequences. For that,
     /// individual key input should be used.

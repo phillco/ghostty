@@ -1286,6 +1286,8 @@ GHOSTTY_API bool ghostty_surface_key_matches_binding_action(ghostty_surface_t,
                                                             const char*,
                                                             uintptr_t,
                                                             ghostty_binding_flags_e*);
+GHOSTTY_API const char* ghostty_surface_key_binding_action_name(ghostty_surface_t,
+                                                                ghostty_input_key_s);
 GHOSTTY_API void ghostty_surface_text(ghostty_surface_t, const char*, uintptr_t);
 GHOSTTY_API void ghostty_surface_paste_text(ghostty_surface_t, const char*, uintptr_t);
 GHOSTTY_API void ghostty_surface_preedit(ghostty_surface_t, const char*, uintptr_t);

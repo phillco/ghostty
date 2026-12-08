@@ -415,7 +415,8 @@ final class VerticalTabsManager: NSObject {
         case .step:
             return event
         case .pick:
-            // Cmd+N picks outright: the scrub is dropped, not visited first.
+            // Outright navigation (Cmd+N, History Back, a new tab) replaces the
+            // scrub: it's dropped, not visited first.
             cancelScrub()
             return event
         case .other:
@@ -438,29 +439,30 @@ final class VerticalTabsManager: NSObject {
     private enum KeyRole {
         /// previous/next: the scrub goes on.
         case step
-        /// goto_tab / last_tab: an outright pick.
+        /// Outright navigation: goto_tab, History Back/Forward, a new tab, ...
         case pick
         case other
     }
 
-    private static let pickActions = (1...9).map { "goto_tab:\($0)" } + ["last_tab"]
+    private static let stepActions: Set<String> = ["next_tab", "previous_tab"]
+    /// Actions that pick a tab (or window) themselves, whatever their parameter.
+    private static let pickActions: Set<String> = [
+        "goto_tab", "last_tab", "tab_history_back", "tab_history_forward",
+        "goto_window", "toggle_tab_overview", "new_tab", "new_window",
+    ]
 
-    /// What a key does to a scrub: a previous/next chord (a Ghostty binding,
-    /// or Window › Show Previous/Next Tab's equivalent), a tab pick, or anything else.
+    /// What a key does to a scrub, classified by the action it's bound to before
+    /// it's dispatched: a previous/next step (a Ghostty binding, or Window › Show
+    /// Previous/Next Tab's equivalent), outright navigation, or anything else.
     @MainActor private func keyRole(_ event: NSEvent) -> KeyRole {
         if let surface = (NSApp.keyWindow as? TerminalWindow)?.terminalController?.focusedSurface?.surfaceModel {
             var key = event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
-            let role: KeyRole? = (event.characters ?? "").withCString { text in
+            let action = (event.characters ?? "").withCString { text in
                 key.text = text
-                if ["next_tab", "previous_tab"].contains(where: { surface.keyBindingFlags(key, matching: $0) != nil }) {
-                    return .step
-                }
-                if Self.pickActions.contains(where: { surface.keyBindingFlags(key, matching: $0) != nil }) {
-                    return .pick
-                }
-                return nil
+                return surface.keyBindingActionName(key)
             }
-            if let role { return role }
+            if let action, Self.stepActions.contains(action) { return .step }
+            if let action, Self.pickActions.contains(action) { return .pick }
         }
         return isMenuNavigationKey(event) ? .step : .other
     }
