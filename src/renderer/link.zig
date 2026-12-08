@@ -92,7 +92,15 @@ pub fn osc8CellMap(
             .action_hover
         else
             .hover;
-        for (hovered.keys()) |pt| try result.put(alloc, pt, highlight);
+        const start = state.viewportStart();
+        const row_cells = state.row_data.items(.cells);
+        for (hovered.keys()) |pt| {
+            // Kitty image cells stay clickable but are never decorated:
+            // their fg/underline colors encode image/placement IDs.
+            const raw = row_cells[start + pt.y].items(.raw)[pt.x];
+            if (isKittyPlaceholder(raw)) continue;
+            try result.put(alloc, pt, highlight);
+        }
     }
 
     if (always) {
@@ -112,12 +120,20 @@ pub fn osc8CellMap(
                     prev_action = isActionCell(state, start + y, x);
                 }
                 if (prev_action) continue;
+                if (isKittyPlaceholder(cell)) continue;
                 const entry = try result.getOrPut(alloc, .{ .x = @intCast(x), .y = @intCast(y) });
                 if (!entry.found_existing) entry.value_ptr.* = .normal;
             }
         }
     }
     return result;
+}
+
+/// True if a cell is a Kitty Unicode placeholder (an inline image cell).
+/// Link decoration skips these: an underline or hover tint would paint
+/// over the image in its ID-encoding colors.
+pub fn isKittyPlaceholder(cell: terminal.page.Cell) bool {
+    return cell.codepoint() == terminal.kitty.graphics.unicode.placeholder;
 }
 
 /// The page hyperlink id of a render-state cell. Terminal must be locked.
@@ -736,4 +752,54 @@ test "osc8CellMap excludes overscan and preserves viewport coordinates" {
     try testing.expectEqual(3, result.count());
     try testing.expectEqual(.hover, result.get(.{ .x = 0, .y = 0 }).?);
     try testing.expectEqual(null, result.get(.{ .x = 0, .y = 1 }));
+}
+
+test "osc8CellMap skips Kitty placeholder cells per cell in hover and always passes" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t: Terminal = try .init(testing.io, alloc, .{ .cols = 20, .rows = 2 });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    // One hyperlink spanning text, two image cells, then more text.
+    stream.nextSlice("\x1b]8;id=img;file:///tmp/a.png\x1b\\AB");
+    stream.nextSlice("\x1b[38;2;0;0;7m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}\u{0305}\u{030D}\x1b[0m");
+    stream.nextSlice("CD\x1b]8;;\x1b\\");
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    // Hovering an image cell still decorates the link's text cells only.
+    var hovered = try osc8CellMap(alloc, &state, .{ .x = 2, .y = 0 }, false, true);
+    defer hovered.deinit(alloc);
+    try testing.expectEqual(4, hovered.count());
+    try testing.expectEqual(.hover, hovered.get(.{ .x = 0, .y = 0 }).?);
+    try testing.expectEqual(null, hovered.get(.{ .x = 2, .y = 0 }));
+    try testing.expectEqual(null, hovered.get(.{ .x = 3, .y = 0 }));
+    try testing.expectEqual(.hover, hovered.get(.{ .x = 4, .y = 0 }).?);
+
+    var always = try osc8CellMap(alloc, &state, null, true, true);
+    defer always.deinit(alloc);
+    try testing.expectEqual(4, always.count());
+    try testing.expectEqual(null, always.get(.{ .x = 2, .y = 0 }));
+    try testing.expectEqual(null, always.get(.{ .x = 3, .y = 0 }));
+    try testing.expectEqual(.normal, always.get(.{ .x = 5, .y = 0 }).?);
+}
+
+test "osc8CellMap: tty-action image cells get no action hover tint" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t: Terminal = try .init(testing.io, alloc, .{ .cols = 20, .rows = 2 });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b]8;;ghostty-phil://tty-action?pid=1&token=cb\x1b\\");
+    stream.nextSlice("\x1b[38;2;0;0;7m\u{10EEEE}\u{0305}\u{0305}\x1b[0mX\x1b]8;;\x1b\\");
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+    var hovered = try osc8CellMap(alloc, &state, .{ .x = 0, .y = 0 }, true, true);
+    defer hovered.deinit(alloc);
+    try testing.expectEqual(1, hovered.count());
+    try testing.expectEqual(.action_hover, hovered.get(.{ .x = 1, .y = 0 }).?);
 }

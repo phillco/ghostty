@@ -3294,7 +3294,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // We draw underlines first so that they layer underneath text.
                 // This improves readability when a colored underline is used
                 // which intersects parts of the text (descenders).
-                if (underline != .none) self.addUnderline(
+                // Kitty image cells never draw underlines: an enclosing
+                // SGR 4 would paint over the image in the SGR 58 color,
+                // which on these cells encodes the placement ID.
+                if (underline != .none and !link.isKittyPlaceholder(cell.*)) self.addUnderline(
                     @intCast(x),
                     @intCast(y),
                     underline,
