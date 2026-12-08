@@ -252,16 +252,27 @@ final class VerticalTabsStore: ObservableObject {
         }
     }
 
-    /// The row under the pointer (never published: only the middle-click
-    /// handler reads it, so hovering redraws nothing else).
-    private(set) var hoveredRowID: VerticalTabs.RowID?
+    /// Each row's accessibility identifier, back to the row; rebuilt each refresh.
+    private(set) var rowsByAccessibilityIdentifier: [String: VerticalTabs.RowID] = [:]
 
-    func noteHover(_ id: VerticalTabs.RowID, inside: Bool) {
-        if inside {
-            hoveredRowID = id
-        } else if hoveredRowID == id {
-            hoveredRowID = nil
+    static func accessibilityIdentifier(of id: VerticalTabs.RowID) -> String {
+        "vertical-tab-row:\(id)"
+    }
+
+    /// The row whose accessibility element is (or contains) `element`.
+    func row(atAccessibilityElement element: Any?) -> VerticalTabs.RowID? {
+        var current = element
+        for _ in 0..<12 {
+            guard let object = current as? NSObject, let node = object as? NSAccessibilityProtocol else { return nil }
+            if object.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+               let identifier = node.accessibilityIdentifier() as String?,
+               let id = rowsByAccessibilityIdentifier[identifier] {
+                return id
+            }
+            guard object.responds(to: #selector(NSAccessibilityProtocol.accessibilityParent)) else { return nil }
+            current = node.accessibilityParent()
         }
+        return nil
     }
 
     func dismissHistoryPeek() -> Bool {
@@ -325,6 +336,8 @@ final class VerticalTabsStore: ObservableObject {
         }
         splitRunBounds = bounds
         splitRunIndex = runIndex
+        rowsByAccessibilityIdentifier = Dictionary(
+            (pinned + open).map { (Self.accessibilityIdentifier(of: $0.id), $0.id) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Moves the selection highlight now, before the window switch catches up:
@@ -488,7 +501,13 @@ final class VerticalTabsGroupHost {
         switch event.type {
         case .otherMouseDown:
             middleClickRow = nil
-            guard let row = store.hoveredRowID, isOverSidebar(event) else { return event }
+            guard isOverSidebar(event), let window = event.window else { return event }
+            // The row actually under the click (hover state can lag a pointer
+            // that jumped), found the way VoiceOver would.
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            guard let row = store.row(atAccessibilityElement: hostingView.accessibilityHitTest(point)) else {
+                return event
+            }
             middleClickRow = row
             return nil
         case .otherMouseUp:

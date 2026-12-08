@@ -762,11 +762,7 @@ private struct VerticalTabRowView: View {
                 drag: store.drag, row: row.id, cornerRadius: style.metrics.cornerRadius, rowGap: style.metrics.rowGap)
         }
         .contentShape(Rectangle())
-        .onHover { inside in
-            hovering = inside
-            // The sidebar's one middle-click handler closes the row under the pointer.
-            store.noteHover(row.id, inside: inside)
-        }
+        .onHover { hovering = $0 }
         .onTapGesture {
             guard store.renamingID != row.id else { return }
             store.host?.select(row.id)
@@ -776,6 +772,8 @@ private struct VerticalTabRowView: View {
         .accessibilityAddTraits(row.isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.host?.select(row.id) }
         .accessibilityAction(named: row.isSplit ? "Close Split" : "Close Tab") { store.host?.close(row.id) }
+        // How the sidebar's one middle-click handler finds the row under a click.
+        .accessibilityIdentifier(VerticalTabsStore.accessibilityIdentifier(of: row.id))
         .help(tooltip)
         // The gap between rows belongs to their drag and drop targets (outside
         // hover, clicks and middle-click close), so dropping on the indicator
