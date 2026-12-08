@@ -44,6 +44,9 @@
 12. **[2026-12-07] `apprt.action.CValue` has a comptime size guard (now 32 bytes on 64-bit).**
    Do instead: pass big action payloads by pointer via a wrapper struct with `pub const C = *const T` + `cval()` (`@hasDecl` rejects bare pointer types); bump the guard deliberately and keep ghostty.h field order identical.
 
+13. **[2026-12-08] Update UI and idle auto-restart are testable without a feed or a staged build.**
+   Do instead: Debug builds take `defaults write <bundle> GhosttyUpdateSimulator staged|stagedPaused|stagedDirty|stagedFailed|autoUpdate|autoUpdatePaused`; `autoUpdate`'s restart calls `NSApp.terminate`, so with `auto-update-idle-relaunch = true` and `auto-update-idle-minutes = 1` the real idle gate runs on nas. Harness: `~/.local/share/ghostty-e2e/auto-update/harness/` (scenario.sh; cap.sh takes extra width because popovers overhang the window). `proc_pidinfo(PROC_PIDTBSDINFO)` can't read root processes (`login`, `sudo`); use `sysctl(KERN_PROC_ALL)` for tty process scans.
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
