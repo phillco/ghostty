@@ -339,7 +339,7 @@ final class VerticalTabsManager: NSObject {
     /// reply acks without the dwell, even if a walk landed on it before.
     /// A picked split acks only once it has focus, never the split before it.
     func markExplicitSelection(_ window: TerminalWindow, surface: Ghostty.SurfaceView? = nil) {
-        tracker(for: window).enteredDirectionally = false
+        tracker(for: window).noteExplicitPick()
         pick = surface.map { .init(window: ObjectIdentifier(window), surfaceID: $0.id, since: Date()) }
     }
 
@@ -472,8 +472,7 @@ final class VerticalTabsManager: NSObject {
             tracker(for: previous).recordDeparture(at: now, dwell: recentsDwell, directional: directional)
         }
         if previous !== window {
-            tracker(for: window).lastEntered = now
-            tracker(for: window).enteredDirectionally = directional
+            tracker(for: window).recordArrival(at: now, directional: directional)
         } else if directional {
             // A jump from another window into the tab its own window already
             // shows: still a step, so it keeps the dwell.
@@ -1065,26 +1064,46 @@ final class WindowTracker {
     var lastBell: Date?
     /// The first time any switch left this tab, even a walk past it.
     var firstLeft: Date?
+    /// An untouched background tab can age even before its first visit.
+    private var firstSeenInBackground: Date?
+    /// Separate from unread acknowledgement, which can reset before departure.
+    private var explicitlyPicked = false
     /// Drives the idle age: activity, else when this tab was last left.
     var terminalActivity: Date? { [lastActive, lastBell].compactMap { $0 }.max() }
     var shownActive: Date? { terminalActivity ?? lastLeft ?? firstLeft }
-    /// A sustained visit counts for closing even when the user leaves with Next Tab.
-    private var lastSustainedDeparture: Date?
+    /// A deliberate pick or sustained visit counts even when leaving with Next Tab.
+    private var lastVisitDeparture: Date?
 
     func idleSince(paneActivity: [Date?] = []) -> Date? {
         // The window title follows split focus, so it cannot tell which pane
         // was active. Use it only if there are no panes to track.
         let windowTitleActivity = paneActivity.isEmpty ? lastActive : nil
-        return (paneActivity + [windowTitleActivity, lastBell, lastSustainedDeparture])
-            .compactMap { $0 }.max() ?? firstLeft
+        return (paneActivity + [windowTitleActivity, lastBell, lastVisitDeparture])
+            .compactMap { $0 }.max() ?? firstSeenInBackground ?? firstLeft
+    }
+
+    func noteExplicitPick() {
+        enteredDirectionally = false
+        explicitlyPicked = true
+    }
+
+    func recordArrival(at date: Date, directional: Bool) {
+        lastEntered = date
+        enteredDirectionally = directional
+        if directional { explicitlyPicked = false }
+    }
+
+    func noteUnvisitedBackground(at date: Date) {
+        if firstSeenInBackground == nil, firstLeft == nil, lastEntered == nil {
+            firstSeenInBackground = date
+        }
     }
 
     func recordDeparture(at date: Date, dwell: TimeInterval, directional: Bool) {
         let dwelled = lastEntered.map { date.timeIntervalSince($0) >= dwell } ?? true
-        if dwelled {
-            lastSustainedDeparture = date
-            if !directional { lastLeft = date }
-        }
+        if dwelled || explicitlyPicked { lastVisitDeparture = date }
+        explicitlyPicked = false
+        if dwelled, !directional { lastLeft = date }
         // A quiet tab only stepped past still gets an initial age.
         if firstLeft == nil { firstLeft = date }
     }

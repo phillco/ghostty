@@ -507,6 +507,7 @@ final class VerticalTabsGroupHost {
         guard let tabGroup else { return }
         let windows = tabGroup.windows.compactMap { $0 as? TerminalWindow }
         let selectedWindow = tabGroup.selectedWindow
+        let observedAt = Date()
         settlePendingSelection(windows: windows)
         let selectedID = pendingSelection?.tabID ?? selectedWindow.map(ObjectIdentifier.init)
 
@@ -517,6 +518,9 @@ final class VerticalTabsGroupHost {
         var sessionKeys: [ObjectIdentifier: [String]] = [:]
         tabs = windows.map { window in
             let tracker = manager.tracker(for: window)
+            if let selectedWindow, window !== selectedWindow {
+                tracker.noteUnvisitedBackground(at: observedAt)
+            }
             tracker.syncBackdrop(in: window, color: window.preferredBackgroundColor)
             let controller = window.terminalController
             if let controller { manager.watchSplits(of: controller, tracker: tracker) }

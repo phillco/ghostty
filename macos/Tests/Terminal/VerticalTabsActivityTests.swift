@@ -157,6 +157,23 @@ struct VerticalTabsActivityTests {
         #expect(eligible(f, panes: panes, now: now))
     }
 
+    @Test func anExplicitPickProtectsAVisitShorterThanTheDirectionalDwell() {
+        let f = Fixture()
+        let pick = past.addingTimeInterval(2 * hour)
+        let leave = pick.addingTimeInterval(10)
+        #expect(eligible(f, panes: [past], now: pick))
+        f.tracker.noteExplicitPick()
+        f.tracker.recordArrival(at: pick, directional: false)
+        f.tracker.recordDeparture(at: leave, dwell: 30, directional: true)
+        #expect(f.tracker.idleSince(paneActivity: [past]) == leave)
+        #expect(!eligible(f, panes: [past], now: leave))
+
+        let glance = leave.addingTimeInterval(2 * hour)
+        f.tracker.recordArrival(at: glance, directional: true)
+        f.tracker.recordDeparture(at: glance.addingTimeInterval(0.5), dwell: 30, directional: true)
+        #expect(eligible(f, panes: [past], now: glance))
+    }
+
     @Test func mixedTabRespectsARecentlyActiveShellSplit() {
         let f = Fixture()
         let agent = VerticalTabsSurfaceTrack(surface: nil, title: "claude")
@@ -198,6 +215,24 @@ struct VerticalTabsActivityTests {
         // known terminal activity either.
         f.tracker.lastActive = past.addingTimeInterval(-60)
         #expect(f.tracker.idleSince() == f.tracker.lastActive)
+    }
+
+    @Test func anUntouchedBackgroundShellAgesBeforeItsFirstVisit() {
+        let f = Fixture(title: "")
+        f.tracker.noteUnvisitedBackground(at: past)
+        f.window.title = "zsh"
+        let cutoff = past.addingTimeInterval(hour)
+        f.tracker.noteUnvisitedBackground(at: cutoff)
+        #expect(f.tracker.firstLeft == nil)
+        #expect(!eligible(f, panes: [nil], now: cutoff.addingTimeInterval(-1)))
+        #expect(eligible(f, panes: [nil], now: cutoff))
+
+        // A first directional glance must not overwrite an aged baseline.
+        f.tracker.lastEntered = cutoff
+        let leave = cutoff.addingTimeInterval(0.5)
+        f.tracker.recordDeparture(at: leave, dwell: 1, directional: true)
+        #expect(f.tracker.idleSince(paneActivity: [nil]) == past)
+        #expect(eligible(f, panes: [nil], now: leave))
     }
 
     @Test func titleChangeIsActivityRules() {
