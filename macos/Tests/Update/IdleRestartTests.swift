@@ -186,6 +186,20 @@ struct IdleRestartTests {
     }
 
     @MainActor
+    @Test func gateResamplesAfterTheSnapshotWrite() {
+        var steps: [String] = []
+        var samples = [(700.0, nil as String?), (1.0, nil as String?)]
+        let decision = IdleRestart.gate(Self.conditions(),
+                                        resample: { steps.append("sample"); return samples.removeFirst() },
+                                        stillCurrent: { nil },
+                                        saveSnapshot: { steps.append("save"); return true },
+                                        revertSnapshot: { steps.append("revert") },
+                                        commit: { steps.append("commit"); return true })
+        #expect(decision == .veto("active", Self.conditions(idle: 1)))
+        #expect(steps == ["sample", "save", "sample", "revert"])
+    }
+
+    @MainActor
     @Test func gateSavesTheSnapshotBeforeCommitting() {
         var steps: [String] = []
         let decision = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { nil },

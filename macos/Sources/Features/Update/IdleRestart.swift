@@ -94,9 +94,9 @@ enum IdleRestart {
     /// (process snapshot, `ag` round trips), so input or UI that arrived meanwhile is
     /// sampled again (`resample`) before committing. The relaunch restores tabs from the
     /// window snapshot, so `saveSnapshot` must write a clean-quit one first; a failed write
-    /// vetoes. `commit` then tells a staged installer to go ahead; if it can't be told (it
+    /// vetoes, and so does input during the write (sampled again). `commit` then tells a staged installer to go ahead; if it can't be told (it
     /// exited or hung up), nobody would swap the build or reopen Ghostty, so that vetoes
-    /// too, and `revertSnapshot` marks the snapshot as not quitting again.
+    /// too. A veto after the save calls `revertSnapshot` to mark it as not quitting again.
     @MainActor
     static func gate(_ conditions: Conditions, resample: () -> (inputIdle: TimeInterval, uiBusy: String?),
                      stillCurrent: () -> String?, saveSnapshot: () -> Bool,
@@ -106,6 +106,12 @@ enum IdleRestart {
         (conditions.inputIdle, conditions.uiBusy) = resample()
         if let reason = conditions.vetoReason ?? stillCurrent() { return .veto(reason, conditions) }
         guard saveSnapshot() else { return .veto("window snapshot failed", conditions) }
+        // The write blocks; input that arrived during it still vetoes.
+        (conditions.inputIdle, conditions.uiBusy) = resample()
+        if let reason = conditions.vetoReason {
+            revertSnapshot()
+            return .veto(reason, conditions)
+        }
         guard commit() else {
             revertSnapshot()
             return .veto("installer gone", conditions)
