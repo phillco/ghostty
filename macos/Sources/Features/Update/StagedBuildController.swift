@@ -41,14 +41,47 @@ final class StagedBuildController {
     /// `staged-install-result.json`, written by the installer on every exit path.
     struct InstallResult: Decodable, Equatable {
         var artifactID: String?
+        var revision: String?
+        var builtAt: String?
         var status: Int32
         var reason: String?
         var at: Double?
 
+        init(artifactID: String?, revision: String? = nil, builtAt: String? = nil, status: Int32,
+             reason: String?, at: Double?) {
+            self.artifactID = artifactID
+            self.revision = revision
+            self.builtAt = builtAt
+            self.status = status
+            self.reason = reason
+            self.at = at
+        }
+
         enum CodingKeys: String, CodingKey {
             case artifactID = "artifact_id"
+            case revision
+            case builtAt = "built_at"
             case status, reason, at
         }
+
+        /// The install was for `manifest`: by artifact ID when both have one, else revision and time.
+        func matches(_ manifest: StagedBuildManifest) -> Bool {
+            if let artifactID, let other = manifest.artifactID { return artifactID == other }
+            return revision == manifest.revision && builtAt == manifest.builtAt
+        }
+
+        /// A real failure, not success, a deferral (4) or a restage (10).
+        var isFailure: Bool { ![0, 4, 10].contains(status) }
+    }
+
+    /// A failure the installer recorded after Ghostty had already quit (post-commit, before
+    /// the swap), which this process never saw as a child exit. Returns the failure reason
+    /// when `result` failed `manifest` and it isn't blocklisted yet.
+    nonisolated static func unseenFailure(_ result: InstallResult?, manifest: StagedBuildManifest?,
+                                          failed: Set<String>) -> String? {
+        guard let result, let manifest, result.isFailure, result.matches(manifest),
+              !failed.contains(StagedBuildRules.failureKey(manifest)) else { return nil }
+        return result.reason ?? "exit \(result.status)"
     }
 
     let paths: Paths
@@ -77,11 +110,13 @@ final class StagedBuildController {
         var size: off_t?
         var appExists: Bool
         var failedMtime: timespec?
+        var resultMtime: timespec?
 
         static func == (a: Stamp, b: Stamp) -> Bool {
             a.mtime?.tv_sec == b.mtime?.tv_sec && a.mtime?.tv_nsec == b.mtime?.tv_nsec && a.size == b.size
                 && a.appExists == b.appExists
                 && a.failedMtime?.tv_sec == b.failedMtime?.tv_sec && a.failedMtime?.tv_nsec == b.failedMtime?.tv_nsec
+                && a.resultMtime?.tv_sec == b.resultMtime?.tv_sec && a.resultMtime?.tv_nsec == b.resultMtime?.tv_nsec
         }
     }
 
@@ -138,7 +173,8 @@ final class StagedBuildController {
         let manifest = Self.fileStat(paths.manifest)
         return Stamp(mtime: manifest?.st_mtimespec, size: manifest?.st_size,
                      appExists: Self.fileStat(paths.app) != nil,
-                     failedMtime: Self.fileStat(paths.failedList)?.st_mtimespec)
+                     failedMtime: Self.fileStat(paths.failedList)?.st_mtimespec,
+                     resultMtime: Self.fileStat(paths.resultFile)?.st_mtimespec)
     }
 
     private static func fileStat(_ url: URL) -> stat? {
@@ -153,7 +189,18 @@ final class StagedBuildController {
         lastStamp = stamp
         manifest = (try? Data(contentsOf: paths.manifest)).flatMap(StagedBuildManifest.decode)
         failedKeys = Self.readFailedKeys(paths.failedList)
+        // Shown once: blocklisting it means a later launch offers it for a click again.
+        var unseen: String?
+        if child == nil, let manifest {
+            let result = (try? Data(contentsOf: paths.resultFile))
+                .flatMap { try? JSONDecoder().decode(InstallResult.self, from: $0) }
+            unseen = Self.unseenFailure(result, manifest: manifest, failed: failedKeys)
+            if unseen != nil { recordFailure(StagedBuildRules.failureKey(manifest)) }
+        }
         recompute(appExists: stamp.appExists)
+        if let unseen, let offer = currentOffer(appExists: stamp.appExists), !state.isInstalling {
+            state = .failed(offer, reason: unseen)
+        }
     }
 
     nonisolated static func readFailedKeys(_ url: URL) -> Set<String> {
@@ -429,7 +476,7 @@ final class StagedBuildController {
             state = .none
             refresh(force: true)
         case .failed(let reason):
-            recordFailure(offer)
+            recordFailure(offer.key)
             state = .failed(offer, reason: reason)
             refresh(force: true)
         }
@@ -445,9 +492,9 @@ final class StagedBuildController {
         }
     }
 
-    private func recordFailure(_ offer: StagedBuildOffer) {
-        failedKeys.insert(offer.key)
-        let line = Data((offer.key + "\n").utf8)
+    private func recordFailure(_ key: String) {
+        guard failedKeys.insert(key).inserted else { return }
+        let line = Data((key + "\n").utf8)
         let url = paths.failedList
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let handle = try? FileHandle(forWritingTo: url) {

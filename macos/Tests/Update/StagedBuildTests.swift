@@ -191,7 +191,7 @@ struct StagedBuildTests {
     @Test func decodesInstallResult() throws {
         let json = #"{"artifact_id":"a","revision":"r","built_at":"x","status":4,"reason":"busy","at":1765.5}"#
         let r = try JSONDecoder().decode(StagedBuildController.InstallResult.self, from: Data(json.utf8))
-        #expect(r == .init(artifactID: "a", status: 4, reason: "busy", at: 1765.5))
+        #expect(r == .init(artifactID: "a", revision: "r", builtAt: "x", status: 4, reason: "busy", at: 1765.5))
     }
 
     @MainActor
@@ -246,6 +246,84 @@ struct StagedBuildTests {
         try FileManager.default.removeItem(at: paths.app)
         controller.refresh()
         #expect(controller.state == .none)
+    }
+
+    @Test func unseenFailureRules() {
+        typealias SBC = StagedBuildController
+        let m = Self.manifest()
+        func result(_ status: Int32, id: String? = "abc123", revision: String? = nil, builtAt: String? = nil) -> SBC.InstallResult {
+            SBC.InstallResult(artifactID: id, revision: revision, builtAt: builtAt, status: status, reason: "swap failed", at: 1)
+        }
+        #expect(SBC.unseenFailure(result(1), manifest: m, failed: []) == "swap failed")
+        #expect(SBC.unseenFailure(result(0), manifest: m, failed: []) == nil)
+        #expect(SBC.unseenFailure(result(4), manifest: m, failed: []) == nil)
+        #expect(SBC.unseenFailure(result(10), manifest: m, failed: []) == nil)
+        #expect(SBC.unseenFailure(result(1, id: "other"), manifest: m, failed: []) == nil)
+        #expect(SBC.unseenFailure(result(1), manifest: m, failed: ["abc123"]) == nil)
+        #expect(SBC.unseenFailure(nil, manifest: m, failed: []) == nil)
+        // Legacy manifest: matched by revision and built_at.
+        let legacy = Self.manifest(id: nil)
+        #expect(SBC.unseenFailure(result(2, id: nil, revision: "1111111aaaa", builtAt: "2026-12-08T12:00:00Z"),
+                                  manifest: legacy, failed: []) == "swap failed")
+        #expect(SBC.unseenFailure(result(2, id: nil, revision: "1111111aaaa", builtAt: "2026-12-08T13:00:00Z"),
+                                  manifest: legacy, failed: []) == nil)
+    }
+
+    /// The installer failed after Ghostty quit (post-commit, pre-swap) and relaunched the old
+    /// build: the next launch must blocklist that build for idle installs and show the
+    /// failure once, while a click can still retry it.
+    @MainActor
+    @Test func postQuitFailureIsBlocklistedOnLaunch() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = StagedBuildController.Paths(stateDirectory: dir, home: dir)
+        try FileManager.default.createDirectory(at: paths.app, withIntermediateDirectories: true)
+        try JSONEncoder().encode(Self.manifest()).write(to: paths.manifest)
+        try Data(#"{"artifact_id":"abc123","revision":"1111111aaaa","built_at":"2026-12-08T12:00:00Z","status":3,"reason":"swap failed","at":1}"#.utf8)
+            .write(to: paths.resultFile)
+        let running = RunningBuildIdentity(artifactID: "old", builtAt: Self.date("2026-12-08T11:00:00Z"))
+
+        let launch = StagedBuildController(paths: paths, running: running, isActive: true)
+        launch.refresh(force: true)
+        guard case .failed(let offer, let reason) = launch.state else {
+            Issue.record("expected Install Failed, got \(launch.state)")
+            return
+        }
+        #expect(reason == "swap failed")
+        #expect(offer.idleIneligibility == .failedBefore)
+        #expect(StagedBuildController.readFailedKeys(paths.failedList) == ["abc123"])
+        #expect(IdleRestart.candidate(sparkle: .idle, staged: launch.state) == nil)
+
+        // Steady ticks don't append again.
+        launch.refresh(force: true)
+        let lines = try String(contentsOf: paths.failedList, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 1)
+
+        // A later launch offers it for a click, never idle.
+        let next = StagedBuildController(paths: paths, running: running, isActive: true)
+        next.refresh(force: true)
+        guard case .ready(let again, false) = next.state else {
+            Issue.record("expected a click-only offer, got \(next.state)")
+            return
+        }
+        #expect(!again.isIdleEligible)
+    }
+
+    @MainActor
+    @Test func deferredOrRestagedResultIsNotAFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = StagedBuildController.Paths(stateDirectory: dir, home: dir)
+        try FileManager.default.createDirectory(at: paths.app, withIntermediateDirectories: true)
+        try JSONEncoder().encode(Self.manifest()).write(to: paths.manifest)
+        let running = RunningBuildIdentity(artifactID: "old", builtAt: Self.date("2026-12-08T11:00:00Z"))
+        for status in [0, 4, 10] {
+            try Data(#"{"artifact_id":"abc123","status":\#(status),"at":1}"#.utf8).write(to: paths.resultFile)
+            let controller = StagedBuildController(paths: paths, running: running, isActive: true)
+            controller.refresh(force: true)
+            #expect(controller.state.offer?.isIdleEligible == true)
+            #expect(!FileManager.default.fileExists(atPath: paths.failedList.path))
+        }
     }
 
     @MainActor
