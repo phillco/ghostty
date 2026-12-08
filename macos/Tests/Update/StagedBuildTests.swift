@@ -350,6 +350,48 @@ struct StagedBuildTests {
         #expect(lines == ["abc123"])
     }
 
+    /// The manifest and a failure arrive while the staged app is missing: nothing can be
+    /// shown yet, so the failure stays unseen until the app appears, then shows once.
+    @MainActor
+    @Test func failureWaitsForTheStagedApp() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = StagedBuildController.Paths(stateDirectory: dir, home: dir)
+        try FileManager.default.createDirectory(at: paths.manifest.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try JSONEncoder().encode(Self.manifest()).write(to: paths.manifest)
+        try Data(#"{"artifact_id":"abc123","status":3,"reason":"swap failed","at":1}"#.utf8).write(to: paths.resultFile)
+        let running = RunningBuildIdentity(artifactID: "old", builtAt: Self.date("2026-12-08T11:00:00Z"))
+
+        let controller = StagedBuildController(paths: paths, running: running, isActive: true)
+        controller.refresh(force: true)
+        #expect(controller.state == .none)
+        #expect(!FileManager.default.fileExists(atPath: paths.lastSeenResult.path))
+        #expect(StagedBuildController.readFailedKeys(paths.failedList) == ["abc123"])
+
+        // The staged app appears: the app's presence changes the stamp, no force needed.
+        try FileManager.default.createDirectory(at: paths.app, withIntermediateDirectories: true)
+        controller.refresh()
+        guard case .failed(let offer, let reason) = controller.state else {
+            Issue.record("expected Install Failed, got \(controller.state)")
+            return
+        }
+        #expect(reason == "swap failed")
+        #expect(offer.idleIneligibility == .failedBefore)
+        #expect(FileManager.default.fileExists(atPath: paths.lastSeenResult.path))
+
+        // Shown once: a relaunch offers it for a click only.
+        let next = StagedBuildController(paths: paths, running: running, isActive: true)
+        next.refresh(force: true)
+        guard case .ready(let again, false) = next.state else {
+            Issue.record("expected a click-only offer, got \(next.state)")
+            return
+        }
+        #expect(!again.isIdleEligible)
+        let lines = try String(contentsOf: paths.failedList, encoding: .utf8).split(separator: "\n")
+        #expect(lines == ["abc123"])
+    }
+
     /// An inactive build (Debug copy, tests) must leave the installer's result alone.
     @MainActor
     @Test func inactiveControllerDoesntConsumeResult() throws {

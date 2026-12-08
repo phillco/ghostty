@@ -201,21 +201,22 @@ final class StagedBuildController {
         // Only the production watcher owns the installer's result: an inactive build (a
         // Debug copy, a Check for Updates click there) must not consume it. Each failed
         // attempt is shown once; the build is blocklisted for idle installs, so a later
-        // launch offers it for a click only.
-        var unseen: String?
+        // launch offers it for a click only. It counts as seen only once it's on screen:
+        // with no offer (the staged app missing) it waits for a later refresh.
+        var unseen: (reason: String, result: InstallResult, key: String)?
         if isActive, child == nil, let manifest, let result = readResult() {
             let lastSeen = try? String(contentsOf: paths.lastSeenResult, encoding: .utf8)
-            unseen = Self.unseenFailure(result, manifest: manifest,
-                                        lastSeen: lastSeen?.trimmingCharacters(in: .whitespacesAndNewlines))
-            if unseen != nil {
+            if let reason = Self.unseenFailure(result, manifest: manifest,
+                                               lastSeen: lastSeen?.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 let key = StagedBuildRules.failureKey(manifest)
                 recordFailure(key)
-                markSeen(result, key: key)
+                unseen = (reason, result, key)
             }
         }
         recompute(appExists: stamp.appExists)
         if let unseen, let offer = currentOffer(appExists: stamp.appExists), !state.isInstalling {
-            state = .failed(offer, reason: unseen)
+            markSeen(unseen.result, key: unseen.key)
+            state = .failed(offer, reason: unseen.reason)
         }
     }
 
