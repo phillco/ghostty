@@ -594,10 +594,13 @@ final class VerticalTabsManager: NSObject {
             let id = ObjectIdentifier(window)
             let tab = shown[id]
             let parsed = VerticalTabs.parseTitle(window.title)
+            // Rename Tab's name names the tab here, whichever split has focus.
+            let named = window.terminalController?.titleOverride.flatMap { $0.isEmpty ? nil : $0 }
             return VerticalTabs.HistoryEntry(
                 id: id,
-                title: tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
-                isProvisionalTitle: tab?.isProvisionalTitle ?? Self.isPlaceholderTitle(window, parsed: parsed),
+                title: named ?? tab?.title ?? (parsed.text.isEmpty ? window.title : parsed.text),
+                isProvisionalTitle: named == nil
+                    && (tab?.isProvisionalTitle ?? Self.isPlaceholderTitle(window, parsed: parsed)),
                 groupColor: tab?.groupID.flatMap { colors[$0] },
                 platform: tab?.platform ?? parsed.platform ?? .terminal,
                 projectIcon: tab.flatMap { VerticalTabsProjectIconStore.shared.icon(forPath: $0.path) },
