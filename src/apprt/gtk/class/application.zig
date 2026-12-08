@@ -741,6 +741,7 @@ pub const Application = extern struct {
             .tab_history_back,
             .tab_history_forward,
             .user_input,
+            .quick_look_kitty_image,
             => return false,
 
             .new_split => return Action.newSplit(target, value),

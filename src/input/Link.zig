@@ -29,6 +29,10 @@ pub const Action = union(enum) {
     /// Open the OSC8 hyperlink under the mouse position. _-prefixed means
     /// this can't be user-specified, it's only used internally.
     _open_osc8: void,
+
+    /// Preview the unlinked Kitty inline image under the mouse position.
+    /// Internal only, like `_open_osc8`.
+    _kitty_image: void,
 };
 
 pub const Highlight = union(enum) {

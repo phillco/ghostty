@@ -388,6 +388,11 @@ pub const Action = union(Key) {
     /// to record a pending tab history visit at once.
     user_input,
 
+    /// Preview an unlinked Kitty inline image that was clicked. The
+    /// image and its pixels are only valid for the duration of the call.
+    /// macOS only.
+    quick_look_kitty_image: KittyImage.Ref,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -467,6 +472,7 @@ pub const Action = union(Key) {
         tab_history_back,
         tab_history_forward,
         user_input,
+        quick_look_kitty_image,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -509,7 +515,7 @@ pub const Action = union(Key) {
         // so we can change this but I want to be aware of it.
         assert(@sizeOf(CValue) == switch (@sizeOf(usize)) {
             4 => 24,
-            8 => 24,
+            8 => 32, // OpenUrl gained its Kitty image fields
             else => unreachable,
         });
     }
@@ -976,6 +982,15 @@ pub const OpenUrl = struct {
     /// path or arbitrary text rather than a well-formed URL.
     url: []const u8,
 
+    /// True if the click landed on a Kitty image placeholder cell
+    /// (U+10EEEE) inside this OSC 8 link, so apprts can preview images
+    /// instead of opening them.
+    kitty_placeholder: bool = false,
+
+    /// The clicked image's decoded pixels, if `kitty_placeholder` and the
+    /// image is still live. Valid only for the duration of the call.
+    kitty_image: ?*const KittyImage = null,
+
     /// Where the URL came from, used to decide how to open it.
     ///
     /// `text` and `html` come from Ghostty itself and can be opened
@@ -1012,16 +1027,72 @@ pub const OpenUrl = struct {
     // Sync with: ghostty_action_open_url_s
     pub const C = extern struct {
         kind: Kind,
+        kitty_placeholder: bool,
         url: [*]const u8,
         len: usize,
+        kitty_image: ?*const KittyImage,
     };
 
     pub fn cval(self: OpenUrl) C {
         return .{
             .kind = self.kind,
+            .kitty_placeholder = self.kitty_placeholder,
             .url = self.url.ptr,
             .len = self.url.len,
+            .kitty_image = self.kitty_image,
         };
+    }
+};
+
+/// An owned snapshot of a Kitty image's displayed, decoded pixels.
+///
+/// Sync with: ghostty_action_kitty_image_s
+pub const KittyImage = extern struct {
+    /// The image ID and the stamp of the transmission that created it.
+    /// Together they identify these exact pixels.
+    image_id: u32,
+    width: u32,
+    height: u32,
+    format: Format,
+    transmission: u64,
+    data: [*]const u8,
+    len: usize,
+
+    /// Sync with: ghostty_kitty_image_format_e
+    pub const Format = enum(c_int) {
+        gray,
+        gray_alpha,
+        rgb,
+        rgba,
+
+        pub fn bpp(self: Format) u8 {
+            return switch (self) {
+                .gray => 1,
+                .gray_alpha => 2,
+                .rgb => 3,
+                .rgba => 4,
+            };
+        }
+
+        test "ghostty.h KittyImage.Format" {
+            try lib.checkGhosttyHEnum(Format, "GHOSTTY_KITTY_IMAGE_FORMAT_");
+        }
+    };
+
+    /// Action payload: the image is passed by pointer to keep the action
+    /// union small.
+    pub const Ref = struct {
+        image: *const KittyImage,
+
+        pub const C = *const KittyImage;
+
+        pub fn cval(self: Ref) C {
+            return self.image;
+        }
+    };
+
+    pub fn bytes(self: *const KittyImage) []const u8 {
+        return self.data[0..self.len];
     }
 };
 

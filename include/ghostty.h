@@ -913,11 +913,32 @@ typedef enum {
   GHOSTTY_ACTION_OPEN_URL_KIND_OSC8,
 } ghostty_action_open_url_kind_e;
 
+// apprt.action.KittyImage.Format
+typedef enum {
+  GHOSTTY_KITTY_IMAGE_FORMAT_GRAY,
+  GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA,
+  GHOSTTY_KITTY_IMAGE_FORMAT_RGB,
+  GHOSTTY_KITTY_IMAGE_FORMAT_RGBA,
+} ghostty_kitty_image_format_e;
+
+// apprt.action.KittyImage
+typedef struct {
+  uint32_t image_id;
+  uint32_t width;
+  uint32_t height;
+  ghostty_kitty_image_format_e format;
+  uint64_t transmission;
+  const uint8_t* data;
+  uintptr_t len;
+} ghostty_action_kitty_image_s;
+
 // apprt.action.OpenUrl.C
 typedef struct {
   ghostty_action_open_url_kind_e kind;
+  bool kitty_placeholder;
   const char* url;
   uintptr_t len;
+  const ghostty_action_kitty_image_s* kitty_image;
 } ghostty_action_open_url_s;
 
 // apprt.action.CloseTabMode
@@ -1059,6 +1080,7 @@ typedef enum {
   GHOSTTY_ACTION_TAB_HISTORY_BACK,
   GHOSTTY_ACTION_TAB_HISTORY_FORWARD,
   GHOSTTY_ACTION_USER_INPUT,
+  GHOSTTY_ACTION_QUICK_LOOK_KITTY_IMAGE,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1103,6 +1125,7 @@ typedef union {
   ghostty_action_search_selected_s search_selected;
   ghostty_action_readonly_e readonly;
   ghostty_action_open_config_e open_config;
+  const ghostty_action_kitty_image_s* quick_look_kitty_image;
 } ghostty_action_u;
 
 typedef struct {

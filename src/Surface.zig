@@ -1725,6 +1725,9 @@ fn mouseRefreshLinks(
                     self.config.link_previews != .false,
                 };
             },
+
+            // Pointer cursor only: there is no URL to preview.
+            ._kitty_image => break :link .{ .{ .url = "" }, false },
         }
     };
 
@@ -4501,7 +4504,7 @@ pub fn mouseButtonCallback(
             const pos = release_pos orelse try self.rt_surface.getCursorPos();
             // processLinks releases the lock before calling the app runtime.
             locked = false;
-            if (self.processLinks(pos, openUrl)) |processed| {
+            if (self.processLinks(pos, openLinkTarget)) |processed| {
                 if (processed) return true;
             } else |err| {
                 log.warn("error processing links err={}", .{err});
@@ -4701,9 +4704,11 @@ pub fn mouseButtonCallback(
                 }
 
                 // If there is a link at this position, we want to
-                // select the link. Otherwise, select the word.
-                if (try self.linkAtPos(pos)) |link| {
-                    try self.setSelectionAndCopy(link.selection);
+                // select the link. Otherwise, select the word. An unlinked
+                // image isn't a link to select.
+                const link_ = try self.linkAtPos(pos);
+                if (link_ != null and link_.?.action != ._kitty_image) {
+                    try self.setSelectionAndCopy(link_.?.selection);
                 } else {
                     const sel = screen.selectWord(
                         pin,
@@ -4941,6 +4946,14 @@ fn linkAtPos(
         return .{ .action = ._open_osc8, .selection = sel };
     }
 
+    // Unlinked Kitty inline images preview on click.
+    if (kittyImageIdAtPin(mouse_pin)) |id| {
+        if (liveKittyImage(screen, id) != null) {
+            const sel = terminal.Selection.init(mouse_pin, mouse_pin, false);
+            return .{ .action = ._kitty_image, .selection = sel };
+        }
+    }
+
     // Fall back to configured links
     return try self.linkAtPin(mouse_pin, mouse_mods);
 }
@@ -5020,7 +5033,7 @@ fn mouseModsWithCapture(self: *Surface, mods: input.Mods) input.Mods {
 fn processLinks(
     self: *Surface,
     pos: apprt.CursorPos,
-    comptime dispatch: fn (*Surface, apprt.action.OpenUrl) anyerror!void,
+    comptime dispatch: fn (*Surface, LinkTarget) anyerror!void,
 ) !bool {
     var arena = ArenaAllocator.init(self.alloc);
     defer arena.deinit();
@@ -5034,9 +5047,16 @@ fn processLinks(
     return true;
 }
 
+/// What a clicked link opens. Everything it points to is owned by the
+/// caller's allocator, so it outlives the renderer lock.
+const LinkTarget = union(enum) {
+    url: apprt.action.OpenUrl,
+    kitty_image: apprt.action.KittyImage,
+};
+
 /// Returns an owned target for the link at the given position, if any.
 /// Requires the renderer state mutex is held.
-fn linkOpenAction(self: *Surface, alloc: Allocator, pos: apprt.CursorPos) !?apprt.action.OpenUrl {
+fn linkOpenAction(self: *Surface, alloc: Allocator, pos: apprt.CursorPos) !?LinkTarget {
     const link = try self.linkAtPos(pos) orelse return null;
     switch (link.action) {
         .open => {
@@ -5044,19 +5064,123 @@ fn linkOpenAction(self: *Surface, alloc: Allocator, pos: apprt.CursorPos) !?appr
                 .sel = link.selection,
                 .trim = false,
             });
-            return .{
+            return .{ .url = .{
                 .kind = .unknown,
                 .url = try self.resolvePathForOpening(alloc, str) orelse str,
-            };
+            } };
         },
 
         ._open_osc8 => {
-            const uri = self.osc8URI(link.selection.start()) orelse {
+            const pin = link.selection.start();
+            const uri = self.osc8URI(pin) orelse {
                 log.warn("failed to get URI for OSC8 hyperlink", .{});
                 return null;
             };
-            return .{ .kind = .osc8, .url = try alloc.dupe(u8, uri) };
+            var url: apprt.action.OpenUrl = .{ .kind = .osc8, .url = try alloc.dupe(u8, uri) };
+            if (pin.rowAndCell().cell.codepoint() == terminal.kitty.graphics.unicode.placeholder) {
+                url.kitty_placeholder = true;
+                const screen = self.io.terminal.screens.active;
+                if (kittyImageIdAtPin(pin)) |id| {
+                    if (try kittyImageSnapshot(alloc, screen, id)) |snap| {
+                        const ptr = try alloc.create(apprt.action.KittyImage);
+                        ptr.* = snap;
+                        url.kitty_image = ptr;
+                    }
+                }
+            }
+            return .{ .url = url };
         },
+
+        ._kitty_image => {
+            const screen = self.io.terminal.screens.active;
+            const id = kittyImageIdAtPin(link.selection.start()) orelse return null;
+            const snap = try kittyImageSnapshot(alloc, screen, id) orelse return null;
+            return .{ .kitty_image = snap };
+        },
+    }
+}
+
+/// The ID of the Kitty image whose Unicode placeholder (U+10EEEE) is at
+/// `pin`, or null if the cell isn't one. Placeholder cells may leave out
+/// the image ID's high byte and continue the run to their left, so this
+/// decodes the row's runs up to the cell, like the renderer does.
+///
+/// Requires the renderer state mutex is held.
+fn kittyImageIdAtPin(pin: terminal.Pin) ?u32 {
+    const kitty_unicode = terminal.kitty.graphics.unicode;
+    const page = pin.node.page();
+    const rac = pin.rowAndCell();
+    if (rac.cell.codepoint() != kitty_unicode.placeholder) return null;
+    const cells = page.getCells(rac.row);
+    var run: ?kitty_unicode.IncompletePlacement = null;
+    for (cells[0 .. @as(usize, pin.x) + 1]) |*cell| {
+        if (cell.codepoint() != kitty_unicode.placeholder) {
+            run = null;
+            continue;
+        }
+        const style: terminal.Style = if (cell.hasStyling())
+            page.styles.get(page.memory, cell.style_id).*
+        else
+            .{};
+        const cps: []const u21 = if (cell.hasGrapheme()) page.lookupGrapheme(cell) orelse &.{} else &.{};
+        const curr: kitty_unicode.IncompletePlacement = .init(&style, cps);
+        // Any run is still open only if the previous cell was a placeholder.
+        if (run) |*r| if (r.append(&curr)) continue;
+        run = curr.start();
+    }
+    const id = run.?.imageId();
+    return if (id == 0) null else id;
+}
+
+/// The stored image with this ID if its displayed pixels have arrived.
+fn liveKittyImage(screen: *const terminal.Screen, id: u32) ?terminal.kitty.graphics.Image {
+    const image = screen.kitty_images.imageById(id) orelse return null;
+    _ = image.renderData().bytes() orelse return null;
+    return image;
+}
+
+/// Copies the displayed pixels of a Kitty image into `alloc`, so they can
+/// be read after the renderer lock is released. Returns null if the image
+/// is gone, pending, or its data doesn't match its size and format.
+///
+/// Requires the renderer state mutex is held.
+fn kittyImageSnapshot(
+    alloc: Allocator,
+    screen: *const terminal.Screen,
+    id: u32,
+) !?apprt.action.KittyImage {
+    const image = liveKittyImage(screen, id) orelse return null;
+    const pixels = image.renderData().bytes().?;
+    const format: apprt.action.KittyImage.Format = switch (image.format) {
+        .gray => .gray,
+        .gray_alpha => .gray_alpha,
+        .rgb => .rgb,
+        .rgba => .rgba,
+        // Stored images are always decoded.
+        .png => return null,
+    };
+    const expected = @as(u64, image.width) * image.height * format.bpp();
+    if (expected == 0 or pixels.len != expected) return null;
+    const data = try alloc.dupe(u8, pixels);
+    return .{
+        .image_id = image.id,
+        .width = image.width,
+        .height = image.height,
+        .format = format,
+        .transmission = image.transmission,
+        .data = data.ptr,
+        .len = data.len,
+    };
+}
+
+fn openLinkTarget(self: *Surface, target: LinkTarget) !void {
+    switch (target) {
+        .url => |action| try self.openUrl(action),
+        .kitty_image => |image| if (!try self.rt_app.performAction(
+            .{ .surface = self },
+            .quick_look_kitty_image,
+            .{ .image = &image },
+        )) log.info("apprt did not handle Kitty image preview", .{}),
     }
 }
 
@@ -5732,6 +5856,9 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                         };
                         break :url_text try self.alloc.dupeSentinel(u8, uri, 0);
                     },
+
+                    // Unlinked images have no URL to copy.
+                    ._kitty_image => return false,
                 };
                 defer self.alloc.free(url_text);
 
@@ -7400,8 +7527,10 @@ test "link clicks dispatch URLs and OSC8 without modifiers or the renderer lock"
         const Probe = struct {
             var called = false;
 
-            fn dispatch(s: *Surface, action: apprt.action.OpenUrl) !void {
+            fn dispatch(s: *Surface, target: LinkTarget) !void {
                 called = true;
+                const action = target.url;
+                try testing.expect(!action.kitty_placeholder);
                 const m = s.renderer_state.mutex;
                 try testing.expect(m.tryLock());
                 defer m.unlock(testing.io);
@@ -7423,6 +7552,173 @@ test "link clicks dispatch URLs and OSC8 without modifiers or the renderer lock"
     surface.config.link_osc8 = false;
     try testing.expectEqual(null, try surface.linkAtPos(.{ .x = 20, .y = 0 }));
     try testing.expectEqual(input.Link.Action.open, (try surface.linkAtPos(.{ .x = 0, .y = 0 })).?.action);
+}
+
+/// A test surface over an 80x2 terminal with a 2x1-cell virtual Kitty
+/// image (ID 0x0102_0304, 2x1 RGBA pixels). Free with `deinitKittyTestSurface`.
+fn initKittyTestSurface(alloc: Allocator, mutex: *std.Io.Mutex) !*Surface {
+    const testing = std.testing;
+    var cfg = try configpkg.Config.default(alloc);
+    defer cfg.deinit();
+    const surface = try alloc.create(Surface);
+    errdefer alloc.destroy(surface);
+    surface.alloc = alloc;
+    surface.config = try DerivedConfig.init(alloc, &cfg);
+    surface.mouse = .{};
+    surface.size = .{
+        .screen = .{ .width = 80, .height = 2 },
+        .cell = .{ .width = 1, .height = 1 },
+        .padding = .{},
+    };
+    surface.io.terminal = try .init(testing.io, alloc, .{ .cols = 80, .rows = 2 });
+    surface.io.terminal.width_px = 80;
+    surface.io.terminal.height_px = 2;
+    surface.renderer_state = .{ .mutex = mutex, .terminal = &surface.io.terminal };
+
+    const screen = surface.io.terminal.screens.active;
+    const pixels = try alloc.dupe(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8 });
+    try screen.kitty_images.addImage(testing.io, alloc, screen, .{
+        .id = 0x0102_0304,
+        .width = 2,
+        .height = 1,
+        .format = .rgba,
+        .data = .{ .complete = pixels },
+    });
+    try screen.kitty_images.addPlacement(testing.io, alloc, screen, 0x0102_0304, 1, .{
+        .location = .{ .virtual = {} },
+        .columns = 2,
+        .rows = 1,
+    });
+    return surface;
+}
+
+fn deinitKittyTestSurface(alloc: Allocator, surface: *Surface) void {
+    surface.io.terminal.deinit(alloc);
+    surface.config.deinit();
+    alloc.destroy(surface);
+}
+
+test "Kitty placeholders: unlinked image cells hover and snapshot pixels" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var mutex: std.Io.Mutex = .init;
+    const surface = try initKittyTestSurface(alloc, &mutex);
+    defer deinitKittyTestSurface(alloc, surface);
+    var stream = surface.io.terminal.vtStream();
+    defer stream.deinit();
+    // Low 24 bits in the fg color; the high byte only on the first cell,
+    // which the second cell inherits by continuing the run.
+    stream.nextSlice("TXT \x1b[38;2;2;3;4m\u{10EEEE}\u{0305}\u{0305}\u{030D}\u{10EEEE}\x1b[0m ");
+    // An image ID that has no stored image.
+    stream.nextSlice("\x1b[38;2;0;0;9m\u{10EEEE}\u{0305}\u{0305}\x1b[0m");
+
+    const pin = struct {
+        fn at(s: *Surface, x: u16) terminal.Pin {
+            return s.io.terminal.screens.active.pages.pin(.{ .viewport = .{ .x = x } }).?;
+        }
+    }.at;
+    try testing.expectEqual(null, kittyImageIdAtPin(pin(surface, 0)));
+    try testing.expectEqual(0x0102_0304, kittyImageIdAtPin(pin(surface, 4)).?);
+    try testing.expectEqual(0x0102_0304, kittyImageIdAtPin(pin(surface, 5)).?);
+    try testing.expectEqual(9, kittyImageIdAtPin(pin(surface, 7)).?);
+
+    // Live image cells are links (pointer cursor); text and dead images aren't.
+    try testing.expectEqual(input.Link.Action._kitty_image, (try surface.linkAtPos(.{ .x = 5, .y = 0 })).?.action);
+    try testing.expectEqual(null, try surface.linkAtPos(.{ .x = 2, .y = 0 }));
+    try testing.expectEqual(null, try surface.linkAtPos(.{ .x = 7, .y = 0 }));
+
+    // A click hands an owned copy of the pixels over without the lock held.
+    const Probe = struct {
+        var called = false;
+        fn dispatch(s: *Surface, target: LinkTarget) !void {
+            called = true;
+            const m = s.renderer_state.mutex;
+            try testing.expect(m.tryLock());
+            defer m.unlock(testing.io);
+            const image = target.kitty_image;
+            try testing.expectEqual(0x0102_0304, image.image_id);
+            try testing.expectEqual(2, image.width);
+            try testing.expectEqual(1, image.height);
+            try testing.expectEqual(.rgba, image.format);
+            try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, image.bytes());
+            const stored = s.io.terminal.screens.active.kitty_images.imageById(0x0102_0304).?;
+            try testing.expect(stored.data.bytes().?.ptr != image.data);
+            try testing.expectEqual(stored.transmission, image.transmission);
+        }
+    };
+    mutex.lockUncancelable(testing.io);
+    try testing.expect(try surface.processLinks(.{ .x = 4, .y = 0 }, Probe.dispatch));
+    try testing.expect(Probe.called);
+}
+
+test "Kitty placeholders: linked image cells flag OSC8 clicks, text cells don't" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var mutex: std.Io.Mutex = .init;
+    const surface = try initKittyTestSurface(alloc, &mutex);
+    defer deinitKittyTestSurface(alloc, surface);
+    var stream = surface.io.terminal.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b]8;;file:///tmp/cat.png\x1b\\cap ");
+    stream.nextSlice("\x1b[38;2;2;3;4m\u{10EEEE}\u{0305}\u{0305}\u{030D}\u{10EEEE}\x1b[0m");
+    // A linked placeholder whose image is gone still counts as an image click.
+    stream.nextSlice("\x1b[38;2;0;0;9m\u{10EEEE}\u{0305}\u{0305}\x1b[0m\x1b]8;;\x1b\\");
+
+    const Case = struct { x: u32, placeholder: bool, image: bool };
+    inline for ([_]Case{
+        .{ .x = 0, .placeholder = false, .image = false },
+        .{ .x = 5, .placeholder = true, .image = true },
+        .{ .x = 6, .placeholder = true, .image = false },
+    }) |case| {
+        try testing.expectEqual(input.Link.Action._open_osc8, (try surface.linkAtPos(.{ .x = @floatFromInt(case.x), .y = 0 })).?.action);
+        const Probe = struct {
+            var called = false;
+            fn dispatch(_: *Surface, target: LinkTarget) !void {
+                called = true;
+                const action = target.url;
+                try testing.expectEqual(.osc8, action.kind);
+                try testing.expectEqualStrings("file:///tmp/cat.png", action.url);
+                try testing.expectEqual(case.placeholder, action.kitty_placeholder);
+                try testing.expectEqual(case.image, action.kitty_image != null);
+                if (action.kitty_image) |image| {
+                    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, image.bytes());
+                    const c = action.cval();
+                    try testing.expect(c.kitty_placeholder);
+                    try testing.expectEqual(image, c.kitty_image.?);
+                }
+            }
+        };
+        mutex.lockUncancelable(testing.io);
+        try testing.expect(try surface.processLinks(.{ .x = @floatFromInt(case.x), .y = 0 }, Probe.dispatch));
+        try testing.expect(Probe.called);
+    }
+}
+
+test "Kitty placeholders: pending or mis-sized images are not snapshotted" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var mutex: std.Io.Mutex = .init;
+    const surface = try initKittyTestSurface(alloc, &mutex);
+    defer deinitKittyTestSurface(alloc, surface);
+    const screen = surface.io.terminal.screens.active;
+    try screen.kitty_images.addImage(testing.io, alloc, screen, .{
+        .id = 20,
+        .width = 4,
+        .height = 4,
+        .format = .rgba,
+        .data = .{ .pending = 64 },
+    });
+    try screen.kitty_images.addImage(testing.io, alloc, screen, .{
+        .id = 21,
+        .width = 4,
+        .height = 4,
+        .format = .rgb,
+        .data = .{ .complete = try alloc.dupe(u8, &.{ 1, 2, 3 }) },
+    });
+    try testing.expectEqual(null, liveKittyImage(screen, 20));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, 20));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, 21));
+    try testing.expectEqual(null, try kittyImageSnapshot(alloc, screen, 999));
 }
 
 test "keyEventIsCopyBinding finds only copy_to_clipboard" {
