@@ -19,18 +19,32 @@ class TerminalWindow: NSWindow {
     /// The view model for SwiftUI views
     private var viewModel = ViewModel()
 
-    /// Reset split zoom button in titlebar
-    private let resetZoomAccessory = NSTitlebarAccessoryViewController()
+    /// Reset split zoom button in titlebar. Made on the first zoom: most windows
+    /// never zoom, and a tab bar (any second tab) removes it again anyway.
+    private var resetZoomAccessory: NSTitlebarAccessoryViewController?
 
     /// Update notification UI in titlebar
     private let updateAccessory = NSTitlebarAccessoryViewController()
 
     /// Visual indicator that mirrors the selected tab color.
-    private lazy var tabColorIndicator: NSHostingView<TabColorIndicatorView> = {
-        let view = NSHostingView(rootView: TabColorIndicatorView(tabColor: tabColor))
-        view.translatesAutoresizingMaskIntoConstraints = false
-        return view
+    private lazy var tabColorIndicator = TabColorIndicatorView()
+
+    /// The native tab's accessory: color dot, shortcut label, reset zoom button.
+    /// Vertical tabs hide the native tab bar, so it's detached (and never built) then.
+    private lazy var tabAccessoryStackView: NSStackView = {
+        let stackView = NSStackView()
+        stackView.orientation = .horizontal
+        stackView.setHuggingPriority(.defaultHigh, for: .horizontal)
+        stackView.spacing = 4
+        stackView.alignment = .centerY
+        stackView.addArrangedSubview(tabColorIndicator)
+        stackView.addArrangedSubview(keyEquivalentLabel)
+        stackView.addArrangedSubview(resetZoomTabButton)
+        return stackView
     }()
+
+    /// Whether the native tab accessory is attached (vertical tabs off).
+    private var hasTabAccessory: Bool { tab.accessoryView != nil }
 
     /// The configuration derived from the Ghostty config so we don't need to rely on references.
     private(set) var derivedConfig: DerivedConfig = .init()
@@ -64,7 +78,7 @@ class TerminalWindow: NSWindow {
     var tabColor: TerminalTabColor = .none {
         didSet {
             guard tabColor != oldValue else { return }
-            tabColorIndicator.rootView = TabColorIndicatorView(tabColor: tabColor)
+            if hasTabAccessory { tabColorIndicator.tabColor = tabColor }
             invalidateRestorableState()
         }
     }
@@ -131,19 +145,9 @@ class TerminalWindow: NSWindow {
             hideWindowButtons()
         }
 
-        // Create our reset zoom titlebar accessory. We have to have a title
-        // to do this or AppKit triggers an assertion.
+        // The reset zoom titlebar accessory is created on the first zoom; see
+        // `syncResetZoomAccessory`. Accessories need a title or AppKit asserts.
         if styleMask.contains(.titled) {
-            resetZoomAccessory.layoutAttribute = .right
-            resetZoomAccessory.view = NSHostingView(rootView: ResetZoomAccessoryView(
-                viewModel: viewModel,
-                action: { [weak self] in
-                    guard let self else { return }
-                    self.terminalController?.splitZoom(self)
-                }))
-            addTitlebarAccessoryViewController(resetZoomAccessory)
-            resetZoomAccessory.view.translatesAutoresizingMaskIntoConstraints = false
-
             // Create update notification accessory
             if supportsUpdateAccessory {
                 updateAccessory.layoutAttribute = .right
@@ -159,17 +163,7 @@ class TerminalWindow: NSWindow {
         // Setup the accessory view for tabs that shows our keyboard shortcuts,
         // zoomed state, etc. Note I tried to use SwiftUI here but ran into issues
         // where buttons were not clickable on macOS 15.
-        tabColorIndicator.rootView = TabColorIndicatorView(tabColor: tabColor)
-
-        let stackView = NSStackView()
-        stackView.orientation = .horizontal
-        stackView.setHuggingPriority(.defaultHigh, for: .horizontal)
-        stackView.spacing = 4
-        stackView.alignment = .centerY
-        stackView.addArrangedSubview(tabColorIndicator)
-        stackView.addArrangedSubview(keyEquivalentLabel)
-        stackView.addArrangedSubview(resetZoomTabButton)
-        tab.accessoryView = stackView
+        syncTabAccessoryView()
 
         // Get our saved level
         level = UserDefaults.ghostty.value(forKey: Self.defaultLevelKey) as? NSWindow.Level ?? .normal
@@ -216,13 +210,37 @@ class TerminalWindow: NSWindow {
 
     override func becomeKey() {
         super.becomeKey()
-        resetZoomTabButton.contentTintColor = .controlAccentColor
+        syncTabAccessoryKeyState()
     }
 
     override func resignKey() {
         super.resignKey()
-        resetZoomTabButton.contentTintColor = .secondaryLabelColor
+        syncTabAccessoryKeyState()
         tabTitleEditor.finishEditing(commit: true)
+    }
+
+    /// Attaches the native tab accessory (vertical tabs off) and brings it up to
+    /// date, or detaches it (vertical tabs on: the native tab bar is hidden, so
+    /// 40 tabs needn't each keep a live accessory). Idempotent.
+    func syncTabAccessoryView() {
+        guard !VerticalTabsManager.shared.isEnabled else {
+            if hasTabAccessory { tab.accessoryView = nil }
+            return
+        }
+        let stackView = tabAccessoryStackView
+        tabColorIndicator.tabColor = tabColor
+        resetZoomTabButton.isHidden = !surfaceIsZoomed
+        renderKeyEquivalentLabel()
+        syncTabAccessoryKeyState()
+        if tab.accessoryView !== stackView { tab.accessoryView = stackView }
+    }
+
+    /// The accessory's key-window tint; nothing to do while it's detached.
+    private func syncTabAccessoryKeyState() {
+        guard hasTabAccessory else { return }
+        let tint: NSColor = isKeyWindow ? .controlAccentColor : .secondaryLabelColor
+        if resetZoomTabButton.contentTintColor != tint { resetZoomTabButton.contentTintColor = tint }
+        if keyEquivalent != nil { renderKeyEquivalentLabel() }
     }
 
     override func becomeMain() {
@@ -335,7 +353,8 @@ class TerminalWindow: NSWindow {
         // Remove our reset zoom accessory. For some reason having a SwiftUI
         // titlebar accessory causes our content view scaling to be wrong.
         // Removing it fixes it, we just need to remember to add it again later.
-        if let idx = titlebarAccessoryViewControllers.firstIndex(of: resetZoomAccessory) {
+        if let resetZoomAccessory,
+           let idx = titlebarAccessoryViewControllers.firstIndex(of: resetZoomAccessory) {
             removeTitlebarAccessoryViewController(at: idx)
         }
 
@@ -344,29 +363,60 @@ class TerminalWindow: NSWindow {
     }
 
     private func tabBarDidDisappear() {
-        if styleMask.contains(.titled) {
+        // Only once a zoom made it; see `syncResetZoomAccessory`.
+        if styleMask.contains(.titled), let resetZoomAccessory {
             if titlebarAccessoryViewControllers.firstIndex(of: resetZoomAccessory) == nil {
                 addTitlebarAccessoryViewController(resetZoomAccessory)
             }
         }
     }
 
+    /// Creates and attaches the reset zoom accessory on the first zoom of a
+    /// window without a tab bar. Once made it stays (empty while unzoomed),
+    /// following the tab bar as before.
+    private func syncResetZoomAccessory() {
+        guard surfaceIsZoomed, resetZoomAccessory == nil, styleMask.contains(.titled),
+              tabBarView == nil else { return }
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        accessory.view = NSHostingView(rootView: ResetZoomAccessoryView(
+            viewModel: viewModel,
+            action: { [weak self] in
+                guard let self else { return }
+                self.terminalController?.splitZoom(self)
+            }))
+        resetZoomAccessory = accessory
+        addTitlebarAccessoryViewController(accessory)
+        accessory.view.translatesAutoresizingMaskIntoConstraints = false
+    }
+
     // MARK: Tab Key Equivalents
 
+    /// The tab's `goto_tab` shortcut, shown in its native tab; nil for none.
     var keyEquivalent: String? {
         didSet {
             // When our key equivalent is set, we must update the tab label.
-            guard let keyEquivalent else {
-                keyEquivalentLabel.attributedStringValue = NSAttributedString()
-                return
-            }
+            guard keyEquivalent != oldValue, hasTabAccessory else { return }
+            renderKeyEquivalentLabel()
+        }
+    }
 
-            keyEquivalentLabel.attributedStringValue = NSAttributedString(
-                string: "\(keyEquivalent) ",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-                    .foregroundColor: isKeyWindow ? NSColor.labelColor : NSColor.secondaryLabelColor,
-                ])
+    private func renderKeyEquivalentLabel() {
+        guard let keyEquivalent else {
+            if keyEquivalentLabel.attributedStringValue.length > 0 {
+                keyEquivalentLabel.attributedStringValue = NSAttributedString()
+            }
+            return
+        }
+
+        let label = NSAttributedString(
+            string: "\(keyEquivalent) ",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                .foregroundColor: isKeyWindow ? NSColor.labelColor : NSColor.secondaryLabelColor,
+            ])
+        if keyEquivalentLabel.attributedStringValue != label {
+            keyEquivalentLabel.attributedStringValue = label
         }
     }
 
@@ -374,7 +424,6 @@ class TerminalWindow: NSWindow {
     private lazy var keyEquivalentLabel: NSTextField = {
         let label = NSTextField(labelWithAttributedString: NSAttributedString())
         label.setContentCompressionResistancePriority(.windowSizeStayPut, for: .horizontal)
-        label.postsFrameChangedNotifications = true
         return label
     }()
 
@@ -383,9 +432,11 @@ class TerminalWindow: NSWindow {
     /// Set to true if a surface is currently zoomed to show the reset zoom button.
     var surfaceIsZoomed: Bool = false {
         didSet {
+            guard surfaceIsZoomed != oldValue else { return }
             // Show/hide our reset zoom button depending on if we're zoomed.
             // We want to show it if we are zoomed.
-            resetZoomTabButton.isHidden = !surfaceIsZoomed
+            if hasTabAccessory { resetZoomTabButton.isHidden = !surfaceIsZoomed }
+            syncResetZoomAccessory()
 
             DispatchQueue.main.async {
                 self.viewModel.isSurfaceZoomed = self.surfaceIsZoomed
@@ -763,22 +814,61 @@ extension TerminalWindow {
 }
 
 /// A small circle indicator displayed in the tab accessory view that shows
-/// the user-assigned tab color. When no color is set, the view is hidden.
-private struct TabColorIndicatorView: View {
-    /// The tab color to display.
-    let tabColor: TerminalTabColor
+/// the user-assigned tab color. A plain layer: every tab has one, and an
+/// `NSHostingView` per tab made adding a tab to a large group slow.
+///
+/// With no color it draws nothing but keeps its 6x6 slot (the SwiftUI version's
+/// `.hidden()`): `isHidden` would make the stack view detach it and shift the label.
+final class TabColorIndicatorView: NSView {
+    static let diameter: CGFloat = 6
 
-    var body: some View {
-        if let color = tabColor.displayColor {
-            Circle()
-                .fill(Color(color))
-                .frame(width: 6, height: 6)
-        } else {
-            Circle()
-                .fill(Color.clear)
-                .frame(width: 6, height: 6)
-                .hidden()
+    /// The tab color to display.
+    var tabColor: TerminalTabColor = .none {
+        didSet {
+            guard tabColor != oldValue else { return }
+            needsDisplay = true
         }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.diameter),
+            heightAnchor.constraint(equalToConstant: Self.diameter),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported for this view")
+    }
+
+    override var intrinsicContentSize: NSSize { .init(width: Self.diameter, height: Self.diameter) }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// The fill the layer shows; nil (clear) for no color.
+    var resolvedFillColor: CGColor? {
+        var color: CGColor?
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = tabColor.displayColor?.cgColor
+        }
+        return color
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        layer.cornerRadius = Self.diameter / 2
+        layer.backgroundColor = resolvedFillColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }
 
