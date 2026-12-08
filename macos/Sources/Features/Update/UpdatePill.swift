@@ -15,19 +15,22 @@ struct UpdatePill: View {
     private let textFont = NSFont.systemFont(ofSize: 11, weight: .medium)
 
     var body: some View {
-        if !model.state.isHidden {
+        if !model.isHidden {
             pillButton
                 .popover(isPresented: $showPopover, arrowEdge: .bottom) {
                     UpdatePopoverView(model: model)
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.95)))
-                .onChange(of: model.state) { newState in
+                .onChange(of: showPopover) { open in
+                    model.isPopoverOpen = open
+                }
+                .onChange(of: model.sparkleState) { newState in
                     resetTask?.cancel()
                     if case .notFound(let notFound) = newState {
                         resetTask = Task {
                             try? await Task.sleep(for: .seconds(5))
-                            guard !Task.isCancelled, case .notFound = model.state else { return }
-                            model.state = .idle
+                            guard !Task.isCancelled, case .notFound = model.sparkleState else { return }
+                            model.sparkleState = .idle
                             notFound.acknowledgement()
                         }
                     } else {
@@ -41,8 +44,8 @@ struct UpdatePill: View {
     @ViewBuilder
     private var pillButton: some View {
         Button(action: {
-            if case .notFound(let notFound) = model.state {
-                model.state = .idle
+            if case .notFound(let notFound) = model.sparkleState {
+                model.sparkleState = .idle
                 notFound.acknowledgement()
             } else {
                 showPopover.toggle()

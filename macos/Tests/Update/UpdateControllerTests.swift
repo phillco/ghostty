@@ -46,22 +46,22 @@ struct UpdateControllerTests {
 struct UpdateDriverTests {
     @Test func testLostWindowKeepsStagedInstall() {
         let driver = UpdateDriver(viewModel: .init(), hostBundle: .main)
-        driver.viewModel.state = .installing(.init(appcastItem: .empty(), retryTerminatingApplication: {}))
+        driver.viewModel.sparkleState = .installing(.init(appcastItem: .empty(), retryTerminatingApplication: {}))
         driver.resetForLostUnobtrusiveTarget()
-        if case .installing(let installing) = driver.viewModel.state {
+        if case .installing(let installing) = driver.viewModel.sparkleState {
             #expect(installing.appcastItem != nil)
         } else {
             Issue.record("Staged install was dropped")
         }
-        #expect(driver.viewModel.state.isHidden == false)
+        #expect(driver.viewModel.sparkleState.isHidden == false)
     }
 
     @Test func testLostWindowCancelsTransientStates() {
         var cancelled = false
         let driver = UpdateDriver(viewModel: .init(), hostBundle: .main)
-        driver.viewModel.state = .checking(.init(cancel: { cancelled = true }))
+        driver.viewModel.sparkleState = .checking(.init(cancel: { cancelled = true }))
         driver.resetForLostUnobtrusiveTarget()
         #expect(cancelled)
-        #expect(driver.viewModel.state == .idle)
+        #expect(driver.viewModel.sparkleState == .idle)
     }
 }

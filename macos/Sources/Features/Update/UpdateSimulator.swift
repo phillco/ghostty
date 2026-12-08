@@ -34,10 +34,26 @@ enum UpdateSimulator {
     /// Simulates auto-update flow: goes directly to installing state without showing intermediate UI
     case autoUpdate
 
+    /// A downloaded OTA update with the idle auto-restart paused by active tabs.
+    case autoUpdatePaused
+
+    /// A clean, newer staged local build waiting for a 10m idle restart.
+    case staged
+
+    /// A staged build whose idle restart is paused by active non-`ag` tabs.
+    case stagedPaused
+
+    /// A dirty, older staged build: click-only, never idle-installed.
+    case stagedDirty
+
+    /// A staged install that failed (View Log / Retry).
+    case stagedFailed
+
     init?(name: String) {
         let all: [Self] = [
             .happyPath, .notFound, .error, .slowDownload, .permissionRequest,
             .cancelDuringDownload, .cancelDuringChecking, .installing, .autoUpdate,
+            .autoUpdatePaused, .staged, .stagedPaused, .stagedDirty, .stagedFailed,
         ]
         guard let match = all.first(where: { "\($0)" == name }) else { return nil }
         self = match
@@ -63,22 +79,61 @@ enum UpdateSimulator {
             simulateInstalling(viewModel)
         case .autoUpdate:
             simulateAutoUpdate(viewModel)
+        case .autoUpdatePaused:
+            viewModel.simulatedIdleStatus = .paused(blockers: ["ssh", "npm"])
+            viewModel.idleStatus = viewModel.simulatedIdleStatus
+            simulateAutoUpdate(viewModel)
+        case .staged:
+            simulateStaged(viewModel, offer: Self.stagedOffer(dirty: false), status: .waiting(minutes: 10))
+        case .stagedPaused:
+            simulateStaged(viewModel, offer: Self.stagedOffer(dirty: false),
+                           status: .paused(blockers: ["ssh", "npm"]))
+        case .stagedDirty:
+            simulateStaged(viewModel, offer: Self.stagedOffer(dirty: true), status: .ineligible("dirty build"))
+        case .stagedFailed:
+            let offer = Self.stagedOffer(dirty: false)
+            simulateStaged(viewModel, offer: offer, status: .waiting(minutes: 10))
+            viewModel.stagedState = .failed(offer, reason: "Signature check failed (exit 1)")
         }
     }
 
+    private static func stagedOffer(dirty: Bool) -> StagedBuildOffer {
+        let builtAt = Date().addingTimeInterval(dirty ? -26 * 3600 : -12 * 60)
+        let iso = ISO8601DateFormatter()
+        let manifest = StagedBuildManifest(
+            artifactID: "4f1c2a9e0b7d4c3a8e6f5d2c1b0a9f8e", revision: "5acc26b72eedf4c0c5baa11ce648cb0f114a93a7",
+            dirty: dirty, branch: "main", source: nil, builtAt: iso.string(from: builtAt),
+            buildHost: "studio", swift: "release",
+            summary: "macos: relabel native tabs after a mouse drag reorder")
+        let running = RunningBuildIdentity(builtAt: Date().addingTimeInterval(dirty ? -3600 : -86400))
+        return StagedBuildOffer(
+            manifest: manifest, age: StagedBuildRules.age(manifest, running: running),
+            idleIneligibility: StagedBuildRules.idleIneligibility(manifest, running: running, failed: []))
+    }
+
+    private func simulateStaged(_ viewModel: UpdateViewModel, offer: StagedBuildOffer, status: IdleRestart.Status) {
+        viewModel.simulatedIdleStatus = status
+        viewModel.idleStatus = status
+        viewModel.stagedState = .ready(offer, dismissed: false)
+        viewModel.stagedActions = StagedBuildActions(
+            install: { viewModel.stagedState = .installing(offer, idle: false) },
+            dismiss: { viewModel.stagedState = .ready(offer, dismissed: true) },
+            viewLog: {})
+    }
+
     private func simulateHappyPath(_ viewModel: UpdateViewModel) {
-        viewModel.state = .checking(.init(cancel: {
-            viewModel.state = .idle
+        viewModel.sparkleState = .checking(.init(cancel: {
+            viewModel.sparkleState = .idle
         }))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            viewModel.state = .updateAvailable(.init(
+            viewModel.sparkleState = .updateAvailable(.init(
                 appcastItem: SUAppcastItem.empty(),
                 reply: { choice in
                     if choice == .install {
                         simulateDownload(viewModel)
                     } else {
-                        viewModel.state = .idle
+                        viewModel.sparkleState = .idle
                     }
                 }
             ))
@@ -86,28 +141,28 @@ enum UpdateSimulator {
     }
 
     private func simulateNotFound(_ viewModel: UpdateViewModel) {
-        viewModel.state = .checking(.init(cancel: {
-            viewModel.state = .idle
+        viewModel.sparkleState = .checking(.init(cancel: {
+            viewModel.sparkleState = .idle
         }))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            viewModel.state = .notFound(.init(acknowledgement: {
+            viewModel.sparkleState = .notFound(.init(acknowledgement: {
                 // Acknowledgement called when dismissed
             }))
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                viewModel.state = .idle
+                viewModel.sparkleState = .idle
             }
         }
     }
 
     private func simulateError(_ viewModel: UpdateViewModel) {
-        viewModel.state = .checking(.init(cancel: {
-            viewModel.state = .idle
+        viewModel.sparkleState = .checking(.init(cancel: {
+            viewModel.sparkleState = .idle
         }))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            viewModel.state = .error(.init(
+            viewModel.sparkleState = .error(.init(
                 error: NSError(domain: "UpdateError", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "Failed to check for updates"
                 ]),
@@ -115,25 +170,25 @@ enum UpdateSimulator {
                     simulateHappyPath(viewModel)
                 },
                 dismiss: {
-                    viewModel.state = .idle
+                    viewModel.sparkleState = .idle
                 }
             ))
         }
     }
 
     private func simulateSlowDownload(_ viewModel: UpdateViewModel) {
-        viewModel.state = .checking(.init(cancel: {
-            viewModel.state = .idle
+        viewModel.sparkleState = .checking(.init(cancel: {
+            viewModel.sparkleState = .idle
         }))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            viewModel.state = .updateAvailable(.init(
+            viewModel.sparkleState = .updateAvailable(.init(
                 appcastItem: SUAppcastItem.empty(),
                 reply: { choice in
                     if choice == .install {
                         simulateSlowDownloadProgress(viewModel)
                     } else {
-                        viewModel.state = .idle
+                        viewModel.sparkleState = .idle
                     }
                 }
             ))
@@ -143,12 +198,12 @@ enum UpdateSimulator {
     private func simulateSlowDownloadProgress(_ viewModel: UpdateViewModel) {
         let download = UpdateState.Downloading(
             cancel: {
-                viewModel.state = .idle
+                viewModel.sparkleState = .idle
             },
             expectedLength: nil,
             progress: 0
         )
-        viewModel.state = .downloading(download)
+        viewModel.sparkleState = .downloading(download)
 
         for i in 1...20 {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.5) {
@@ -157,7 +212,7 @@ enum UpdateSimulator {
                     expectedLength: 2000,
                     progress: UInt64(i * 100)
                 )
-                viewModel.state = .downloading(updatedDownload)
+                viewModel.sparkleState = .downloading(updatedDownload)
 
                 if i == 20 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -170,31 +225,31 @@ enum UpdateSimulator {
 
     private func simulatePermissionRequest(_ viewModel: UpdateViewModel) {
         let request = SPUUpdatePermissionRequest(systemProfile: [])
-        viewModel.state = .permissionRequest(.init(
+        viewModel.sparkleState = .permissionRequest(.init(
             request: request,
             reply: { response in
                 if response.automaticUpdateChecks {
                     simulateHappyPath(viewModel)
                 } else {
-                    viewModel.state = .idle
+                    viewModel.sparkleState = .idle
                 }
             }
         ))
     }
 
     private func simulateCancelDuringDownload(_ viewModel: UpdateViewModel) {
-        viewModel.state = .checking(.init(cancel: {
-            viewModel.state = .idle
+        viewModel.sparkleState = .checking(.init(cancel: {
+            viewModel.sparkleState = .idle
         }))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            viewModel.state = .updateAvailable(.init(
+            viewModel.sparkleState = .updateAvailable(.init(
                 appcastItem: SUAppcastItem.empty(),
                 reply: { choice in
                     if choice == .install {
                         simulateDownloadThenCancel(viewModel)
                     } else {
-                        viewModel.state = .idle
+                        viewModel.sparkleState = .idle
                     }
                 }
             ))
@@ -204,12 +259,12 @@ enum UpdateSimulator {
     private func simulateDownloadThenCancel(_ viewModel: UpdateViewModel) {
         let download = UpdateState.Downloading(
             cancel: {
-                viewModel.state = .idle
+                viewModel.sparkleState = .idle
             },
             expectedLength: nil,
             progress: 0
         )
-        viewModel.state = .downloading(download)
+        viewModel.sparkleState = .downloading(download)
 
         for i in 1...5 {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.3) {
@@ -218,11 +273,11 @@ enum UpdateSimulator {
                     expectedLength: 1000,
                     progress: UInt64(i * 100)
                 )
-                viewModel.state = .downloading(updatedDownload)
+                viewModel.sparkleState = .downloading(updatedDownload)
 
                 if i == 5 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        viewModel.state = .idle
+                        viewModel.sparkleState = .idle
                     }
                 }
             }
@@ -230,24 +285,24 @@ enum UpdateSimulator {
     }
 
     private func simulateCancelDuringChecking(_ viewModel: UpdateViewModel) {
-        viewModel.state = .checking(.init(cancel: {
-            viewModel.state = .idle
+        viewModel.sparkleState = .checking(.init(cancel: {
+            viewModel.sparkleState = .idle
         }))
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            viewModel.state = .idle
+            viewModel.sparkleState = .idle
         }
     }
 
     private func simulateDownload(_ viewModel: UpdateViewModel) {
         let download = UpdateState.Downloading(
             cancel: {
-                viewModel.state = .idle
+                viewModel.sparkleState = .idle
             },
             expectedLength: nil,
             progress: 0
         )
-        viewModel.state = .downloading(download)
+        viewModel.sparkleState = .downloading(download)
 
         for i in 1...10 {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.3) {
@@ -256,7 +311,7 @@ enum UpdateSimulator {
                     expectedLength: 1000,
                     progress: UInt64(i * 100)
                 )
-                viewModel.state = .downloading(updatedDownload)
+                viewModel.sparkleState = .downloading(updatedDownload)
 
                 if i == 10 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -268,11 +323,11 @@ enum UpdateSimulator {
     }
 
     private func simulateExtract(_ viewModel: UpdateViewModel) {
-        viewModel.state = .extracting(.init(progress: 0.0))
+        viewModel.sparkleState = .extracting(.init(progress: 0.0))
 
         for j in 1...5 {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(j) * 0.3) {
-                viewModel.state = .extracting(.init(progress: Double(j) / 5.0))
+                viewModel.sparkleState = .extracting(.init(progress: Double(j) / 5.0))
 
                 if j == 5 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -284,11 +339,11 @@ enum UpdateSimulator {
     }
 
     private func simulateInstalling(_ viewModel: UpdateViewModel, appcastItem: SUAppcastItem? = nil) {
-        viewModel.state = .installing(.init(
+        viewModel.sparkleState = .installing(.init(
             appcastItem: appcastItem,
             retryTerminatingApplication: {
                 print("Restart button clicked in simulator - resetting to idle")
-                viewModel.state = .idle
+                viewModel.sparkleState = .idle
             },
         ))
     }
@@ -299,7 +354,7 @@ enum UpdateSimulator {
         item.setValue("20261206183000", forKey: "_versionString")
         // Like Sparkle's immediate-install block: quit through the normal
         // terminate path (no relaunch, since nothing was really staged).
-        viewModel.state = .installing(.init(
+        viewModel.sparkleState = .installing(.init(
             appcastItem: item,
             retryTerminatingApplication: { NSApp.terminate(nil) }))
     }

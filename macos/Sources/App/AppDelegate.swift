@@ -123,6 +123,12 @@ class AppDelegate: NSObject,
         return false
     }
 
+    /// The quick terminal if it exists, without creating it.
+    var initializedQuickController: QuickTerminalController? {
+        if case .initialized(let controller) = quickTerminalControllerState { return controller }
+        return nil
+    }
+
     /// Our quick terminal. This starts out uninitialized and only initializes if used.
     var quickController: QuickTerminalController {
         switch quickTerminalControllerState {
@@ -155,6 +161,11 @@ class AppDelegate: NSObject,
     var updateViewModel: UpdateViewModel {
         updateController.viewModel
     }
+
+    /// Restarts into a ready update by itself once the Mac is idle (`auto-update-idle-relaunch`).
+    @MainActor private lazy var idleRestarter = IdleRestarter(
+        updateController: updateController,
+        config: { [weak self] in self?.ghostty.config })
 
     /// The elapsed time since the process was started
     var timeSinceLaunch: TimeInterval {
@@ -244,6 +255,12 @@ class AppDelegate: NSObject,
 
         // Start our update checker.
         updateController.startUpdater()
+        MainActor.assumeIsolated {
+            updateViewModel.refreshIdleStatus = { [weak self] in
+                MainActor.assumeIsolated { self?.idleRestarter.refreshStatus(scanTabs: true) }
+            }
+            idleRestarter.start()
+        }
 
         #if DEBUG
         // `defaults write <bundle-id> GhosttyUpdateSimulator autoUpdate` drives
@@ -432,6 +449,13 @@ class AppDelegate: NSObject,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // An idle restart we started: recheck everything on this turn, before any early exit.
+        if let reply = MainActor.assumeIsolated({ idleRestarter.gateTermination() }) {
+            guard reply == .terminateNow else { return reply }
+            MainActor.assumeIsolated { TabHistory.shared.willQuit() }
+            return confirmQuit()
+        }
+
         MainActor.assumeIsolated { TabHistory.shared.willQuit() }
         let windows = NSApplication.shared.windows
         if windows.isEmpty { return confirmQuit() }
@@ -468,8 +492,27 @@ class AppDelegate: NSObject,
     }
 
     private func confirmQuit() -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated { WindowSnapshot.shared.willQuit() }
+        MainActor.assumeIsolated {
+            WindowSnapshot.shared.willQuit()
+            recordFocusedSurfaceForResume()
+        }
         return .terminateNow
+    }
+
+    /// Tells ghostty-resume-gate which restored tab to resume first, as `ghostty-rebuild
+    /// install` does, so Sparkle and idle restarts get the same priority. Production bundle
+    /// only: Test and Debug builds must not steer the real app's resume.
+    @MainActor
+    private func recordFocusedSurfaceForResume() {
+        guard Bundle.main.bundleIdentifier == UpdateController.otaBundleIdentifier,
+              !StagedBuildRules.isRunningUnitTests else { return }
+        let controller = NSApp.orderedWindows.lazy
+            .compactMap { $0.windowController as? TerminalController }.first
+        guard let surface = controller?.focusedSurface else { return }
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/state/ghostty-resume/.focused")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data((surface.id.uuidString + "\n").utf8).write(to: url, options: .atomic)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1511,7 +1554,7 @@ extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(checkForUpdates(_:)):
-            return UpdateController.isSupported
+            return updateController.canCheckForUpdates
 
         case #selector(setAsDefaultTerminal(_:)):
             return NSWorkspace.shared.defaultTerminal != Bundle.main.bundleURL

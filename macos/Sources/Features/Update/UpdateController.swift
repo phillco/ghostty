@@ -41,16 +41,35 @@ class UpdateController {
         userDriver.viewModel
     }
 
-    /// True if we're installing an update triggered manually.
+    /// Local `ghostty-rebuild` staged builds (inert for OTA installs, Test/Debug bundles and tests).
+    let stagedBuilds: StagedBuildController
+
+    /// True if we're installing an update triggered manually (Sparkle or a staged build).
     var shouldTerminateWithoutWarning: Bool {
-        viewModel.state.shouldTerminateWithoutWarning
+        viewModel.sparkleState.shouldTerminateWithoutWarning
+            || MainActor.assumeIsolated { stagedBuilds.isManualInstalling }
     }
 
+    /// Sparkle has an update installing or armed for quit.
+    var sparkleArmed: Bool { viewModel.sparkleArmed }
+
+    /// A staged build is on offer (even if dismissed with Later).
+    var hasStagedBuildOffer: Bool { MainActor.assumeIsolated { stagedBuilds.hasOffer } && !sparkleArmed }
+
+    /// Whether Check for Updates does anything here.
+    var canCheckForUpdates: Bool { Self.isSupported || hasStagedBuildOffer }
+
     /// Initialize a new update controller.
-    init() {
+    init(stagedBuilds: StagedBuildController? = nil) {
         let hostBundle = Bundle.main
+        let viewModel = UpdateViewModel()
+        self.stagedBuilds = MainActor.assumeIsolated {
+            let staged = stagedBuilds ?? .live()
+            staged.viewModel = viewModel
+            return staged
+        }
         self.userDriver = UpdateDriver(
-            viewModel: .init(),
+            viewModel: viewModel,
             hostBundle: hostBundle)
         self.updater = SPUUpdater(
             hostBundle: hostBundle,
@@ -65,18 +84,19 @@ class UpdateController {
     /// This must be called before the updater can check for updates. If starting fails,
     /// the error will be shown to the user.
     func startUpdater() {
+        MainActor.assumeIsolated { stagedBuilds.start() }
         guard Self.isSupported else { return }
         do {
             try updater.start()
         } catch {
-            userDriver.viewModel.state = .error(.init(
+            userDriver.viewModel.sparkleState = .error(.init(
                 error: error,
                 retry: { [weak self] in
-                    self?.userDriver.viewModel.state = .idle
+                    self?.userDriver.viewModel.sparkleState = .idle
                     self?.startUpdater()
                 },
                 dismiss: { [weak self] in
-                    self?.userDriver.viewModel.state = .idle
+                    self?.userDriver.viewModel.sparkleState = .idle
                 }
             ))
         }
@@ -86,14 +106,21 @@ class UpdateController {
     ///
     /// This is typically connected to a menu item action.
     func checkForUpdates() {
-        guard Self.isSupported else { return }
+        // Local builds: show the staged offer again (Later hid it).
+        if !Self.isSupported {
+            MainActor.assumeIsolated {
+                stagedBuilds.refresh(force: true)
+                stagedBuilds.undismiss()
+            }
+            return
+        }
         // If we're already idle, then just check for updates immediately.
-        if viewModel.state == .idle {
+        if viewModel.sparkleState == .idle {
             updater.checkForUpdates()
             return
         }
 
-        if case let .installing(installing) = viewModel.state {
+        if case let .installing(installing) = viewModel.sparkleState {
             // If the update is already installed, we can't actually
             // cancel it, and SPUUpdater.checkForUpdates will simply fail,
             // so we just show an alert to remind the user to restart.
@@ -110,7 +137,7 @@ class UpdateController {
                 .keyEquivalent = .init([KeyboardShortcut(.escape).key.character])
             switch alert.runModal() {
             case .alertFirstButtonReturn:
-                viewModel.state.confirm()
+                viewModel.sparkleState.confirm()
             default:
                 break
             }
@@ -118,7 +145,7 @@ class UpdateController {
         }
 
         // If we're not idle then we need to cancel any prior state.
-        viewModel.state.cancel()
+        viewModel.sparkleState.cancel()
 
         // The above will take time to settle, so we delay the check for some time.
         // The 100ms is arbitrary and I'd rather not, but we have to wait more than

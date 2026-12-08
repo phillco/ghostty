@@ -14,7 +14,22 @@ struct UpdatePopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            switch model.state {
+            switch model.presented {
+            case .hidden:
+                EmptyView()
+            case .staged(let staged):
+                StagedBuildView(model: model, staged: staged, dismiss: dismiss)
+            case .sparkle(let sparkle):
+                sparkleContent(sparkle)
+            }
+        }
+        .frame(width: 300)
+        .onAppear { model.refreshIdleStatus?() }
+    }
+
+    @ViewBuilder
+    private func sparkleContent(_ state: UpdateState) -> some View {
+            switch state {
             case .idle:
                 // Shouldn't happen in a well-formed view stack. Higher levels
                 // should not call the popover for idles.
@@ -48,8 +63,6 @@ struct UpdatePopoverView: View {
             case .error(let error):
                 UpdateErrorView(error: error, dismiss: dismiss)
             }
-        }
-        .frame(width: 300)
     }
 }
 
@@ -221,12 +234,16 @@ private struct RestartToUpdateView: View {
                         }
                         .textSelection(.enabled)
                     }
+
+                    if let status = model.idleStatus {
+                        IdleRestartStatusLine(status: status)
+                    }
                 }
 
                 HStack(spacing: 8) {
                     Button("Later") {
                         dismiss()
-                        model.state.dismissStagedInstall()
+                        model.sparkleState.dismissStagedInstall()
                     }
                     .controlSize(.small)
                     .keyboardShortcut(.cancelAction)
@@ -236,7 +253,7 @@ private struct RestartToUpdateView: View {
 
                     Button("Restart Now") {
                         dismiss()
-                        model.state.confirm()
+                        model.sparkleState.confirm()
                     }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
@@ -431,5 +448,215 @@ private struct UpdateErrorView: View {
             }
         }
         .padding(16)
+    }
+}
+
+/// The idle auto-restart line: off, waiting, or paused by active tabs.
+private struct IdleRestartStatusLine: View {
+    let status: IdleRestart.Status
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: status.isPaused ? "pause.circle" : "moon.zzz")
+            Text(status.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 11))
+        .foregroundColor(status.isPaused ? .orange : .secondary)
+        .help(status.text)
+    }
+}
+
+/// A local build staged by `ghostty-rebuild`: offer, progress, or failure.
+private struct StagedBuildView: View {
+    @ObservedObject var model: UpdateViewModel
+    let staged: StagedBuildState
+    let dismiss: DismissAction
+
+    private let labelWidth: CGFloat = 60
+
+    private var title: String {
+        switch staged {
+        case .failed: return "Install Failed"
+        case .installing: return "Installing Local Build"
+        default: return "Local Build Ready"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if case .failed = staged {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                    }
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    if staged.offer?.manifest.dirty == true {
+                        Badge(text: "dirty", color: .orange)
+                    }
+                    if staged.offer?.age == .older {
+                        Badge(text: "older", color: .orange)
+                    }
+                }
+
+                if case .failed(_, let reason) = staged {
+                    Text(reason)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let offer = staged.offer {
+                    details(offer)
+                }
+
+                if case .ready = staged, let status = model.idleStatus {
+                    IdleRestartStatusLine(status: status)
+                }
+            }
+
+            buttons
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder
+    private func details(_ offer: StagedBuildOffer) -> some View {
+        let manifest = offer.manifest
+        VStack(alignment: .leading, spacing: 4) {
+            if let summary = manifest.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(.system(size: 11))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 2)
+            }
+            row("Commit:") {
+                Link(manifest.shortRevision, destination: StagedBuildView.commitLink(manifest))
+                    .help(manifest.revision)
+            }
+            if let branch = manifest.branch, !branch.isEmpty {
+                row("Branch:") { Text(branch) }
+            }
+            if let date = manifest.builtAtDate {
+                row("Built:") {
+                    Text(UpdateTimestamp.format(date))
+                        .help(date.formatted(date: .abbreviated, time: .standard))
+                }
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    /// Changes since the running build when both are clean commits; the commit otherwise.
+    static func commitLink(_ manifest: StagedBuildManifest) -> URL {
+        let current = GhosttyPhilSource.currentCommit(infoDictionary: Bundle.main.infoDictionary)
+        if !manifest.dirty, let current, current != manifest.revision {
+            return GhosttyPhilSource.compareURL(from: current, to: manifest.revision)
+        }
+        return GhosttyPhilSource.commitURL(manifest.revision)
+    }
+
+    private func row<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .foregroundColor(.secondary)
+                .frame(width: labelWidth, alignment: .trailing)
+            content()
+        }
+        .font(.system(size: 11))
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        let actions = model.stagedActions
+        switch staged {
+        case .installing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Installing…").font(.system(size: 11)).foregroundColor(.secondary)
+                Spacer()
+                Button("View Log") { actions?.viewLog() }
+                    .controlSize(.small)
+            }
+        case .failed:
+            HStack(spacing: 8) {
+                Button("View Log") { actions?.viewLog() }
+                    .controlSize(.small)
+                Button("Later") {
+                    dismiss()
+                    actions?.dismiss()
+                }
+                .controlSize(.small)
+                .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Retry") {
+                    dismiss()
+                    actions?.install()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        default:
+            HStack(spacing: 8) {
+                Button("Later") {
+                    dismiss()
+                    actions?.dismiss()
+                }
+                .controlSize(.small)
+                .keyboardShortcut(.cancelAction)
+                .help("Hide this build until a newer one is staged")
+                Spacer()
+                Button("Restart Now") {
+                    dismiss()
+                    actions?.install()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(model.stagedOffer == nil)
+            }
+        }
+    }
+
+    private struct Badge: View {
+        let text: String
+        let color: Color
+
+        var body: some View {
+            Text(text)
+                .font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .foregroundColor(color)
+                .background(Capsule().fill(color.opacity(0.18)))
+        }
+    }
+}
+
+/// Finder-style relative timestamps: `now`, `5m ago`, `Today 3:10am`, `Yesterday 4:44pm`,
+/// `Nov 27, 4:44pm`.
+enum UpdateTimestamp {
+    static func format(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds >= 0 && seconds < 60 { return "now" }
+        if seconds >= 0 && seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+        let time = DateFormatter()
+        time.locale = Locale(identifier: "en_US_POSIX")
+        time.calendar = calendar
+        time.timeZone = calendar.timeZone
+        time.dateFormat = "h:mma"
+        time.amSymbol = "am"
+        time.pmSymbol = "pm"
+        let clock = time.string(from: date)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today \(clock)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday \(clock)" }
+        time.dateFormat = calendar.isDate(date, equalTo: now, toGranularity: .year) ? "MMM d, h:mma" : "MMM d yyyy, h:mma"
+        return time.string(from: date)
     }
 }

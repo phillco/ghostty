@@ -2,13 +2,163 @@ import Foundation
 import SwiftUI
 import Sparkle
 
+/// What the update pill and popover show: one of the two update channels, or nothing.
+enum PresentedUpdate: Equatable {
+    case hidden
+    case sparkle(UpdateState)
+    case staged(StagedBuildState)
+}
+
+/// The update UI's model. Sparkle (OTA) and staged local builds are independent inputs;
+/// `presented` combines them, so neither channel's callbacks can clobber the other's state.
 class UpdateViewModel: ObservableObject {
-    @Published var state: UpdateState = .idle
+    /// Sparkle's state, written by `UpdateDriver`.
+    @Published var sparkleState: UpdateState = .idle
+    /// The local staged build's state, written by `StagedBuildController`.
+    @Published var stagedState: StagedBuildState = .none
+    var stagedActions: StagedBuildActions?
+    /// The idle auto-restart line, kept current by `IdleRestarter`.
+    @Published var idleStatus: IdleRestart.Status?
+    /// Debug UpdateSimulator: pins `idleStatus` against `IdleRestarter`'s refreshes.
+    var simulatedIdleStatus: IdleRestart.Status?
+    /// Asks `IdleRestarter` to rescan tabs (the popover opening).
+    var refreshIdleStatus: (() -> Void)?
+    /// The update popover is open: the idle restart waits.
+    @Published var isPopoverOpen = false
+
+    /// Sparkle has an update installing or armed to install on quit (even after Later).
+    /// Staged installs stay off then, so the two installers never race on quit.
+    var sparkleArmed: Bool {
+        if case .installing = sparkleState { return true }
+        return false
+    }
+
+    var presented: PresentedUpdate {
+        Self.present(sparkle: sparkleState, staged: stagedState)
+    }
+
+    var isHidden: Bool { presented == .hidden }
+
+    /// The pure priority combiner. A staged install under way (or failed) shows first:
+    /// the user or the idle restart acted on it. Then any visible Sparkle state, then a
+    /// staged offer unless Sparkle has an update armed.
+    static func present(sparkle: UpdateState, staged: StagedBuildState) -> PresentedUpdate {
+        switch staged {
+        case .installing, .failed: return .staged(staged)
+        default: break
+        }
+        if !sparkle.isHidden { return .sparkle(sparkle) }
+        if case .installing = sparkle { return .hidden }
+        if !staged.isHidden { return .staged(staged) }
+        return .hidden
+    }
+
+    /// The staged build on offer when it can be acted on (not while Sparkle is armed).
+    var stagedOffer: StagedBuildOffer? {
+        guard !sparkleArmed else { return nil }
+        return stagedState.offer
+    }
+
+    // MARK: Presented values
+
+    /// The pill's text. Empty when hidden.
+    var text: String {
+        switch presented {
+        case .hidden: return ""
+        case .sparkle(let state): return Self.sparkleText(state)
+        case .staged(let staged): return Self.stagedText(staged)
+        }
+    }
+
+    /// The widest text for states that show progress, so the pill doesn't resize.
+    var maxWidthText: String {
+        if case .sparkle(let state) = presented { return Self.sparkleMaxWidthText(state) }
+        return text
+    }
+
+    var iconName: String? {
+        switch presented {
+        case .hidden: return nil
+        case .sparkle(let state): return Self.sparkleIconName(state)
+        case .staged(let staged): return Self.stagedIcon(staged)
+        }
+    }
+
+    /// A longer description, for the command palette.
+    var description: String {
+        switch presented {
+        case .hidden: return ""
+        case .sparkle(let state): return Self.sparkleDescription(state)
+        case .staged(let staged): return Self.stagedDescription(staged)
+        }
+    }
+
+    var badge: String? {
+        if case .sparkle(let state) = presented { return Self.sparkleBadge(state) }
+        return nil
+    }
+
+    var iconColor: Color {
+        switch presented {
+        case .hidden: return .secondary
+        case .sparkle(let state): return Self.sparkleIconColor(state)
+        case .staged(.failed): return .orange
+        case .staged(.ready): return .accentColor
+        case .staged: return .secondary
+        }
+    }
+
+    var backgroundColor: Color {
+        switch presented {
+        case .sparkle(let state): return Self.sparkleBackgroundColor(state)
+        case .staged(.failed): return .orange.opacity(0.2)
+        default: return Color(nsColor: .controlBackgroundColor)
+        }
+    }
+
+    var foregroundColor: Color {
+        switch presented {
+        case .sparkle(let state): return Self.sparkleForegroundColor(state)
+        case .staged(.failed): return .orange
+        default: return .primary
+        }
+    }
+
+    // MARK: Staged presentation
+
+    private static func stagedText(_ staged: StagedBuildState) -> String {
+        switch staged {
+        case .none: return ""
+        case .ready: return "Restart to Update"
+        case .installing: return "Installing…"
+        case .failed: return "Install Failed"
+        }
+    }
+
+    private static func stagedIcon(_ staged: StagedBuildState) -> String? {
+        switch staged {
+        case .none: return nil
+        case .ready: return "power.circle"
+        case .installing: return "hourglass"
+        case .failed: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private static func stagedDescription(_ staged: StagedBuildState) -> String {
+        guard let offer = staged.offer else { return "" }
+        let build = "Local build \(offer.manifest.shortRevision)"
+        switch staged {
+        case .none: return ""
+        case .ready: return "\(build) is ready. Restart to install it."
+        case .installing: return "Installing \(build) and restarting"
+        case .failed(_, let reason): return "Installing \(build) failed: \(reason)"
+        }
+    }
 
     /// The text to display for the current update state.
     /// Returns an empty string for idle state, progress percentages for downloading/extracting,
     /// or descriptive text for other states.
-    var text: String {
+    private static func sparkleText(_ state: UpdateState) -> String {
         switch state {
         case .idle:
             return ""
@@ -41,19 +191,19 @@ class UpdateViewModel: ObservableObject {
 
     /// The maximum width text for states that show progress.
     /// Used to prevent the pill from resizing as percentages change.
-    var maxWidthText: String {
+    private static func sparkleMaxWidthText(_ state: UpdateState) -> String {
         switch state {
         case .downloading:
             return "Downloading: 100%"
         case .extracting:
             return "Preparing: 100%"
         default:
-            return text
+            return sparkleText(state)
         }
     }
 
     /// The SF Symbol icon name for the current update state.
-    var iconName: String? {
+    private static func sparkleIconName(_ state: UpdateState) -> String? {
         switch state {
         case .idle:
             return nil
@@ -78,7 +228,7 @@ class UpdateViewModel: ObservableObject {
 
     /// A longer description for the current update state.
     /// Used in contexts like the command palette where more detail is helpful.
-    var description: String {
+    private static func sparkleDescription(_ state: UpdateState) -> String {
         switch state {
         case .idle:
             return ""
@@ -107,7 +257,7 @@ class UpdateViewModel: ObservableObject {
 
     /// A badge to display for the current update state.
     /// Returns version numbers, progress percentages, or nil.
-    var badge: String? {
+    private static func sparkleBadge(_ state: UpdateState) -> String? {
         switch state {
         case .updateAvailable(let update):
             let version = update.appcastItem.displayVersionString
@@ -126,7 +276,7 @@ class UpdateViewModel: ObservableObject {
     }
 
     /// The color to apply to the icon for the current update state.
-    var iconColor: Color {
+    private static func sparkleIconColor(_ state: UpdateState) -> Color {
         switch state {
         case .idle:
             return .secondary
@@ -149,7 +299,7 @@ class UpdateViewModel: ObservableObject {
     }
 
     /// The background color for the update pill.
-    var backgroundColor: Color {
+    private static func sparkleBackgroundColor(_ state: UpdateState) -> Color {
         switch state {
         case .permissionRequest:
             return Color(nsColor: NSColor.systemBlue.blended(withFraction: 0.3, of: .black) ?? .systemBlue)
@@ -165,7 +315,7 @@ class UpdateViewModel: ObservableObject {
     }
 
     /// The foreground (text) color for the update pill.
-    var foregroundColor: Color {
+    private static func sparkleForegroundColor(_ state: UpdateState) -> Color {
         switch state {
         case .permissionRequest:
             return .white

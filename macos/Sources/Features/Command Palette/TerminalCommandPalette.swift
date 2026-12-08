@@ -91,11 +91,31 @@ struct TerminalCommandPaletteView: View {
             return options
         }
 
-        if updateViewModel.state.isInstallable {
+        // A staged local build: restart into it (or retry a failed install).
+        if case .staged(let staged) = updateViewModel.presented, !staged.isInstalling,
+           updateViewModel.stagedOffer != nil, let actions = updateViewModel.stagedActions {
+            options.append(CommandOption(
+                title: updateViewModel.text,
+                description: updateViewModel.description,
+                leadingIcon: updateViewModel.iconName ?? "shippingbox.fill",
+                emphasis: true
+            ) {
+                actions.install()
+            })
+            options.append(CommandOption(
+                title: "Hide Local Build Update",
+                description: "Hide this staged build until a newer one is staged"
+            ) {
+                actions.dismiss()
+            })
+            return options
+        }
+
+        if updateViewModel.sparkleState.isInstallable {
             // We override the update available one only because we want to properly
             // convey it'll go all the way through.
             let title: String
-            if case .updateAvailable = updateViewModel.state {
+            if case .updateAvailable = updateViewModel.sparkleState {
                 title = "Update Ghostty and Restart"
             } else {
                 title = updateViewModel.text
@@ -108,16 +128,16 @@ struct TerminalCommandPaletteView: View {
                 badge: updateViewModel.badge,
                 emphasis: true
             ) {
-                (NSApp.delegate as? AppDelegate)?.updateController.viewModel.state.confirm()
+                (NSApp.delegate as? AppDelegate)?.updateController.viewModel.sparkleState.confirm()
             })
         }
 
-        if updateViewModel.state.isCancellable {
+        if updateViewModel.sparkleState.isCancellable {
             options.append(CommandOption(
                 title: "Cancel or Skip Update",
                 description: "Dismiss the current update process"
             ) {
-                updateViewModel.state.cancel()
+                updateViewModel.sparkleState.cancel()
             })
         }
 

@@ -20,8 +20,8 @@ struct UpdateBadge: View {
 
     @ViewBuilder
     private var badgeContent: some View {
-        switch model.state {
-        case .downloading(let download):
+        switch model.presented {
+        case .sparkle(.downloading(let download)):
             if let expectedLength = download.expectedLength, expectedLength > 0 {
                 let progress = min(1, max(0, Double(download.progress) / Double(expectedLength)))
                 ProgressRingView(progress: progress)
@@ -29,10 +29,10 @@ struct UpdateBadge: View {
                 Image(systemName: "arrow.down.circle")
             }
 
-        case .extracting(let extracting):
+        case .sparkle(.extracting(let extracting)):
             ProgressRingView(progress: min(1, max(0, extracting.progress)))
 
-        case .checking:
+        case .sparkle(.checking):
             if let iconName = model.iconName {
                 Image(systemName: iconName)
                     .rotationEffect(.degrees(rotationAngle))
