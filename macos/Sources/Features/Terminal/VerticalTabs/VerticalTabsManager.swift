@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import GhosttyKit
 import SwiftUI
 
 /// Hosts the vertical tab sidebar.
@@ -43,6 +44,9 @@ final class VerticalTabsManager: NSObject {
     private var unreadRing: [VerticalTabs.InboxTarget] = []
     private var unreadJump: (target: VerticalTabs.InboxTarget, at: Date)?
     private static let unreadJumpSettle: TimeInterval = 1
+    /// The sidebar a previous/next scrub is running in; later steps, the
+    /// commit and the cancel all go to it, whichever window is main by then.
+    private(set) weak var scrubHost: VerticalTabsGroupHost?
 
     /// How long a closed tab's group membership waits for an undo.
     private var groupUndoGrace: TimeInterval {
@@ -168,6 +172,14 @@ final class VerticalTabsManager: NSObject {
         // `project-icons.toml` live-reloads on its own (it isn't Ghostty config).
         VerticalTabsProjectIconStore.shared.onChange = { [weak self] in self?.refreshAll() }
         VerticalTabsProjectIconStore.shared.start()
+
+        // Another app took over mid-scrub: drop it where it is. Switching
+        // now would order a window front over that app.
+        observers.append(center.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.cancelScrub()
+        })
 
         // Acknowledging a reply needs to know which split is visibly focused.
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
@@ -297,26 +309,131 @@ final class VerticalTabsManager: NSObject {
     /// Returns false when vertical tabs don't handle it (native order applies).
     func select(_ shortcut: VerticalTabs.Shortcut, in tabGroup: NSWindowTabGroup) -> Bool {
         guard isEnabled else { return false }
+        if shortcut == .previous || shortcut == .next {
+            return step(shortcut, kind: .tap, in: tabGroup, at: Self.inputTime())
+        }
+        // A number picks outright: any scrub is dropped, not landed.
+        cancelScrub()
         let host = host(for: tabGroup)
         host.refresh()
         guard let target = host.window(for: shortcut) else { return false }
-        let directional = shortcut == .previous || shortcut == .next
         let id = ObjectIdentifier(target)
-        // Marked before the switch: `windowDidBecomeMain` may run inside it.
-        if directional { host.directionalTarget = id }
-        if !directional, let target = target as? TerminalWindow { markExplicitSelection(target) }
-        if !directional { host.expandGroup(of: id) }
+        if let target = target as? TerminalWindow { markExplicitSelection(target) }
+        host.expandGroup(of: id)
         target.makeKeyAndOrderFront(nil)
-        // A refused switch (or one notifying later) must not mark a later one.
-        if directional {
-            DispatchQueue.main.async { [weak host] in
-                if host?.directionalTarget == id { host?.directionalTarget = nil }
-            }
-        } else {
-            // Cmd+N to the tab already selected changes no focus to trigger it.
-            evaluateAck()
+        // Cmd+N to the tab already selected changes no focus to trigger it.
+        evaluateAck()
+        return true
+    }
+
+    /// When the input behind the current command happened: its key event's
+    /// time when that's what's being handled, else now. A stale event (an
+    /// AX menu press handled long after the last key) doesn't count.
+    private static func inputTime() -> TimeInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let event = NSApp.currentEvent, event.type == .keyDown, now - event.timestamp < 0.25 {
+            return event.timestamp
+        }
+        return now
+    }
+
+    /// A previous/next step (menu, keybind, or the nav socket). A lone tap
+    /// switches now; a held key's repeats, or taps in quick succession,
+    /// scrub: only the highlight moves until the commit. Returns false when
+    /// vertical tabs don't handle it (native order applies).
+    func step(
+        _ shortcut: VerticalTabs.Shortcut, kind: VerticalTabs.StepKind, in tabGroup: NSWindowTabGroup,
+        at input: TimeInterval
+    ) -> Bool {
+        guard isEnabled else { return false }
+        // A scrub belongs to the group it started in; a step for another
+        // (another window became main) lands that one first.
+        if let other = scrubHost, other.tabGroup !== tabGroup { commitScrub(other) }
+        let host = host(for: tabGroup)
+        switch host.step(shortcut, kind: kind, at: input) {
+        case nil:
+            return false
+        case .highlight?:
+            scrubHost = host
+        case .switchNow(let id)?:
+            guard let target = host.window(id) else { return false }
+            switchDirectionally(to: target, in: host)
+            host.stepEnded()
         }
         return true
+    }
+
+    /// Selects a previous/next target: its reply waits out the dwell.
+    private func switchDirectionally(to target: TerminalWindow, in host: VerticalTabsGroupHost) {
+        let id = ObjectIdentifier(target)
+        // Marked before the switch: `windowDidBecomeMain` may run inside it.
+        host.directionalTarget = id
+        target.makeKeyAndOrderFront(nil)
+        // A refused switch (or one notifying later) must not mark a later one.
+        DispatchQueue.main.async { [weak host] in
+            if host?.directionalTarget == id { host?.directionalTarget = nil }
+        }
+    }
+
+    /// Lands a scrub on the tab it settled on (one switch, so the tabs it
+    /// passed are never visited or acked). `host` defaults to the scrubbing one.
+    func commitScrub(_ host: VerticalTabsGroupHost? = nil) {
+        guard let host = host ?? scrubHost else { return }
+        if scrubHost === host { scrubHost = nil }
+        guard let target = host.finishScrub() else { return }
+        switchDirectionally(to: target, in: host)
+        // AppKit refused: the highlight goes back to what's selected.
+        if target.tabGroup?.selectedWindow !== target { host.refresh() }
+        host.stepEnded()
+    }
+
+    /// Drops a scrub without switching: an explicit pick replaced it, or the app went inactive.
+    func cancelScrub() {
+        guard let host = scrubHost else { return }
+        scrubHost = nil
+        host.cancelScrub()
+    }
+
+    /// A key typed mid-scrub lands the scrub first, so it reaches the
+    /// terminal being landed on, not the one being left. Returns the event
+    /// to dispatch (readdressed to the landing window). Modifier-only
+    /// changes aren't key downs; previous/next chords keep scrubbing.
+    @MainActor func commitScrub(before event: NSEvent) -> NSEvent {
+        guard scrubHost != nil, event.type == .keyDown, !isNavigationKey(event) else { return event }
+        commitScrub()
+        guard let key = NSApp.keyWindow, event.window !== key else { return event }
+        return NSEvent.keyEvent(
+            with: event.type, location: event.locationInWindow, modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp, windowNumber: key.windowNumber, context: nil,
+            characters: event.characters ?? "", charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
+            isARepeat: event.isARepeat, keyCode: event.keyCode) ?? event
+    }
+
+    /// Whether `event` is a previous/next tab chord: a Ghostty `previous_tab`/
+    /// `next_tab` binding, or Window › Show Previous/Next Tab's equivalent.
+    @MainActor private func isNavigationKey(_ event: NSEvent) -> Bool {
+        if let surface = (NSApp.keyWindow as? TerminalWindow)?.terminalController?.focusedSurface?.surfaceModel {
+            var key = event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
+            let bound = (event.characters ?? "").withCString { text in
+                key.text = text
+                return ["next_tab", "previous_tab"].contains { surface.keyBindingFlags(key, matching: $0) != nil }
+            }
+            if bound { return true }
+        }
+        let actions: Set<Selector> = [#selector(NSWindow.selectNextTab(_:)), #selector(NSWindow.selectPreviousTab(_:))]
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        func matches(_ menu: NSMenu?) -> Bool {
+            menu?.items.contains { item in
+                if let action = item.action, actions.contains(action), !item.keyEquivalent.isEmpty,
+                   item.keyEquivalent.lowercased() == chars,
+                   item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]) == mods {
+                    return true
+                }
+                return matches(item.submenu)
+            } ?? false
+        }
+        return matches(NSApp.mainMenu)
     }
 
     /// `move_tab` under Group by Project: the tab steps within its project.

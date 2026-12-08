@@ -281,6 +281,9 @@ class AppDelegate: NSObject,
         // Vertical tab sidebar (View menu items, sidebar hosting).
         VerticalTabsManager.shared.start()
 
+        // Previous/next tab from Talon over `~/.local/state/ghostty-nav/<pid>.sock`.
+        TabNavController.shared.start()
+
         // This registers the Ghostty => Services menu to exist.
         NSApp.servicesMenu = menuServices
 
@@ -517,6 +520,8 @@ class AppDelegate: NSObject,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TabNavController.shared.stop()
+
         MainActor.assumeIsolated {
             WindowSnapshot.shared.stop()
             TabHistory.shared.stop()
@@ -739,6 +744,10 @@ class AppDelegate: NSObject,
     }
 
     private func localEventKeyDown(_ event: NSEvent) -> NSEvent? {
+        // A key typed mid-scrub lands the scrub first, and goes to the tab
+        // landed on (before AppKit delivers it to the window being left).
+        let event = MainActor.assumeIsolated { VerticalTabsManager.shared.commitScrub(before: event) }
+
         // Give Peek first claim on plain Escape, before sidebar bindings or the field editor.
         if MainActor.assumeIsolated({ VerticalTabsManager.shared.dismissHistoryPeek(for: event) }) {
             return nil

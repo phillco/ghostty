@@ -376,6 +376,12 @@ final class VerticalTabsGroupHost {
     /// that split has keyboard focus, or `pendingTimeout` passes.
     private var pendingSelection: (tabID: ObjectIdentifier, surfaceID: UUID?, since: Date)?
     private static let pendingTimeout: TimeInterval = 0.5
+    /// A held (or quickly tapped) previous/next: only the highlight moves,
+    /// and the window switch waits for the tab it settles on. Refreshes
+    /// meanwhile keep showing its target selected.
+    private(set) var scrub = VerticalTabs.Scrub()
+    /// Commits a scrub that went quiet (no release `commit`, a tap run's end).
+    private var scrubTimer: Timer?
     /// What each row is, as of the last refresh.
     private var paneRefs: [VerticalTabs.RowID: (tabID: ObjectIdentifier, surfaceID: UUID?, isPrimary: Bool)] = [:]
     /// Seconds until a visible active turn's elapsed age changes; nil for none.
@@ -441,6 +447,7 @@ final class VerticalTabsGroupHost {
     }
 
     func tearDown() {
+        endScrubTimer()
         manager.reportTabGroups(nil, from: self)
         windowsObservation?.invalidate()
         windowsObservation = nil
@@ -509,7 +516,13 @@ final class VerticalTabsGroupHost {
         let selectedWindow = tabGroup.selectedWindow
         let observedAt = Date()
         settlePendingSelection(windows: windows)
-        let selectedID = pendingSelection?.tabID ?? selectedWindow.map(ObjectIdentifier.init)
+        // A scrub target that closed moves to its nearest neighbor.
+        if scrub.isActive {
+            scrub.resolve(alive: Set(windows.map(ObjectIdentifier.init)), hidden: sections.hidden)
+            if !scrub.isActive { endScrubTimer() }
+        }
+        let windowSelectedID = selectedWindow.map(ObjectIdentifier.init)
+        let selectedID = scrub.target ?? pendingSelection?.tabID ?? windowSelectedID
 
         windowsByID = Dictionary(windows.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { a, _ in a })
         // Acked replies already show as read.
@@ -674,6 +687,10 @@ final class VerticalTabsGroupHost {
             // have collapsed its project.
             var collapsed = settings.collapsedProjects
             if let selectedID, let project = focusedProjectOfTab[selectedID] { collapsed.remove(project) }
+            // Mid-scrub, the tab really selected keeps its project open too.
+            if let windowSelectedID, let project = focusedProjectOfTab[windowSelectedID] {
+                collapsed.remove(project)
+            }
             if collapsed != firstCollapsed { projection = project(collapsed: collapsed) }
             sections.open = projection.visualOpen
         }
@@ -1560,6 +1577,97 @@ final class VerticalTabsGroupHost {
         return windowsByID[tab.id]
     }
 
+    func window(_ id: ObjectIdentifier) -> TerminalWindow? { windowsByID[id] }
+
+    /// Whether the last refresh still describes the tab group: no windows
+    /// change pending, every window known, the same one selected. Previous/
+    /// next then step without refreshing first (a refresh rebuilds every row).
+    private var isCurrent: Bool {
+        guard let tabGroup, !pendingWindowsRefresh, !tabs.isEmpty,
+              tabGroup.windows.count == windowsByID.count,
+              tabGroup.windows.allSatisfy({ windowsByID[ObjectIdentifier($0)] === $0 }) else { return false }
+        let selected = tabGroup.selectedWindow.map(ObjectIdentifier.init)
+        return scrub.isActive || pendingSelection != nil || tabs.first(where: \.isSelected)?.id == selected
+    }
+
+    /// Refreshes unless the last refresh is still current.
+    func refreshIfStale() {
+        if !isCurrent { refresh() }
+    }
+
+    // MARK: Scrub
+
+    /// One previous/next step: a switch to make now, or (scrubbing) the
+    /// highlight moved, with a commit armed for when it goes quiet.
+    func step(
+        _ shortcut: VerticalTabs.Shortcut, kind: VerticalTabs.StepKind, at input: TimeInterval
+    ) -> VerticalTabs.Scrub.Step? {
+        refreshIfStale()
+        var step = scrub.step(shortcut, kind: kind, at: input, in: sections)
+        if case .switchNow(let id)? = step, windowsByID[id] == nil {
+            // Stale after all: step again from a fresh refresh.
+            refresh()
+            step = scrub.step(shortcut, kind: kind, at: input, in: sections)
+        }
+        if case .highlight(let id, let settle)? = step {
+            showScrub(id)
+            armScrubTimer(settle)
+        }
+        return step
+    }
+
+    /// Highlights a scrub target's focused split (its `.surface` row when
+    /// splits show), as a refresh would once it's selected.
+    private func showScrub(_ id: ObjectIdentifier) {
+        guard let tab = sections.visual.first(where: { $0.id == id }) else { return }
+        store.markSelected(tab.focusedRowID)
+    }
+
+    private func armScrubTimer(_ settle: TimeInterval) {
+        scrubTimer?.invalidate()
+        let timer = Timer(timeInterval: settle, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.scrubTimer = nil
+            self.manager.commitScrub(self)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        scrubTimer = timer
+    }
+
+    private func endScrubTimer() {
+        scrubTimer?.invalidate()
+        scrubTimer = nil
+    }
+
+    /// Ends a scrub: the window to switch to, or nil when there's none
+    /// (no scrub, or it settled back on the selected tab, which the
+    /// highlight then shows again).
+    func finishScrub() -> TerminalWindow? {
+        endScrubTimer()
+        guard scrub.isActive else { return nil }
+        // A target that closed since the last refresh moves to a neighbor first.
+        if let id = scrub.target, windowsByID[id].map({ $0.tabGroup !== tabGroup }) ?? true { refresh() }
+        guard let id = scrub.finish(), let window = windowsByID[id], window.tabGroup === tabGroup,
+              tabGroup?.selectedWindow !== window else {
+            refresh()
+            return nil
+        }
+        return window
+    }
+
+    /// Drops a scrub where it is: the highlight goes back to the selected tab.
+    func cancelScrub() {
+        endScrubTimer()
+        guard scrub.isActive else { return }
+        scrub.cancel()
+        refresh()
+    }
+
+    /// A previous/next step's switch finished (or a commit's).
+    func stepEnded() {
+        scrub.stepEnded(at: ProcessInfo.processInfo.systemUptime)
+    }
+
     func isPinned(_ id: ObjectIdentifier) -> Bool {
         sections.pinned.contains { $0.id == id }
     }
@@ -1570,6 +1678,7 @@ final class VerticalTabsGroupHost {
 
     /// A History drawer row (its tab's window): like that many Back or Forward presses.
     func jumpHistory(to window: ObjectIdentifier) {
+        manager.cancelScrub()
         // After the click, like `select`, so the sidebar isn't reparented mid-event.
         // The entry is found then, by tab: a prune or promotion may have moved it.
         DispatchQueue.main.async { [weak self] in
@@ -1590,10 +1699,12 @@ final class VerticalTabsGroupHost {
     }
 
     func historyBack() {
+        manager.cancelScrub()
         DispatchQueue.main.async { _ = MainActor.assumeIsolated { TabHistory.shared.back() } }
     }
 
     func historyForward() {
+        manager.cancelScrub()
         DispatchQueue.main.async { _ = MainActor.assumeIsolated { TabHistory.shared.forward() } }
     }
 
@@ -1629,6 +1740,8 @@ final class VerticalTabsGroupHost {
     func focusTab(
         _ id: ObjectIdentifier, surface surfaceID: UUID?, policy: FocusPolicy, row: VerticalTabs.RowID? = nil
     ) -> Bool {
+        // A jump replaces a scrub in flight.
+        manager.cancelScrub()
         guard let window = windowsByID[id] ?? terminalWindow(id) else { return false }
         var target: Ghostty.SurfaceView?
         if let surfaceID {
@@ -1781,6 +1894,7 @@ final class VerticalTabsGroupHost {
     }
 
     func closeTab(_ id: ObjectIdentifier) {
+        manager.cancelScrub()
         guard let controller = windowsByID[id]?.terminalController else { return }
         DispatchQueue.main.async { controller.closeTab(nil) }
     }
@@ -1846,6 +1960,7 @@ final class VerticalTabsGroupHost {
     }
 
     func newTab() {
+        manager.cancelScrub()
         guard let controller = (tabGroup?.selectedWindow as? TerminalWindow)?.terminalController else { return }
         DispatchQueue.main.async { controller.newTab(nil) }
     }
