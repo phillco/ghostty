@@ -779,7 +779,10 @@ final class VerticalTabsManager: NSObject {
                 bell: tab?.bell ?? false)
         }
         let base: [VerticalTabs.HistoryEntry?] = windows.map { $0.map(entry) }
-        let inbox = inboxRows(now: now, entry: entry)
+        // One pass over every split feeds both the Inbox and Sent.
+        let tabs = attentionTabs()
+        let inbox = inboxRows(tabs, now: now, entry: entry)
+        let sent = sentRows(tabs, now: now, entry: entry)
         let open = Set(hosts.values.flatMap { $0.tabGroup?.windows.map(ObjectIdentifier.init) ?? [] })
         for host in hosts.values {
             let rows = inbox.map { row in
@@ -789,6 +792,12 @@ final class VerticalTabsManager: NSObject {
             }
             host.store.setInbox(.init(rows: rows, needsYouCount: VerticalTabs.needsYouCount(rows.map(\.item))),
                                 open: open)
+            let sentState = VerticalTabs.SentState(rows: sent.map { row in
+                var row = row
+                row.entry.inOtherWindow = host.terminalWindow(row.id) == nil
+                return row
+            })
+            if host.store.sent != sentState { host.store.sent = sentState }
         }
         for host in hosts.values {
             let entries: [VerticalTabs.HistoryEntry?] = zip(windows, base).map { window, entry in
@@ -824,14 +833,24 @@ final class VerticalTabsManager: NSObject {
 
     /// The Inbox's rows, with History's row content and each reason's age.
     private func inboxRows(
-        now: Date, entry: (TerminalWindow) -> VerticalTabs.HistoryEntry
+        _ tabs: [VerticalTabs.TabAttention], now: Date, entry: (TerminalWindow) -> VerticalTabs.HistoryEntry
     ) -> [VerticalTabs.InboxRow] {
-        let items = VerticalTabs.inboxItems(attentionTabs())
+        let items = VerticalTabs.inboxItems(tabs)
         return items.compactMap { item in
             guard let window = owningHost(of: item.id)?.terminalWindow(item.id) else { return nil }
             var row = VerticalTabs.InboxRow(item: item, entry: entry(window).showing(item.reason))
             row.entry.age = VerticalTabs.inboxAge(item, now: now)
             return row
+        }
+    }
+
+    /// Sent's rows: History's row content, marked by the prompting split.
+    private func sentRows(
+        _ tabs: [VerticalTabs.TabAttention], now: Date, entry: (TerminalWindow) -> VerticalTabs.HistoryEntry
+    ) -> [VerticalTabs.SentRow] {
+        VerticalTabs.sentItems(tabs).compactMap { item in
+            guard let window = owningHost(of: item.id)?.terminalWindow(item.id) else { return nil }
+            return VerticalTabs.SentRow(item: item, entry: entry(window), now: now)
         }
     }
 

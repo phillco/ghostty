@@ -35,6 +35,8 @@ final class VerticalTabsSettings: ObservableObject {
         case history
         /// Tabs that need you, finished, or are working; see `VerticalTabsInbox.swift`.
         case inbox
+        /// Open agent tabs by the last message you sent them; see `VerticalTabsSent.swift`.
+        case sent
     }
 
     enum UnreadStyle: String {
@@ -311,7 +313,7 @@ final class VerticalTabsSettings: ObservableObject {
         didSet { save(historyPinned, Key.historyPinned) }
     }
 
-    /// History or Inbox, in every window. Only the user switches it.
+    /// History, Inbox or Sent, in every window. Only the user switches it.
     @Published var drawerMode: DrawerMode {
         didSet { save(drawerMode.rawValue, Key.drawerMode) }
     }

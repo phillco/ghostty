@@ -125,6 +125,12 @@ extension VerticalTabs.Agent {
     /// One conversation (`agentd` `model.go` `Session`). Only `key` is required,
     /// so older and newer daemons both decode.
     struct Session: Decodable, Equatable {
+        /// `agentd`'s `lastPrompt`: the text of Phil's newest message and when he sent it.
+        struct PromptExcerpt: Decodable, Equatable {
+            var text: String
+            var atMs: Int64
+        }
+
         var key: String
         var provider: String = ""
         var nativeId: String = ""
@@ -136,8 +142,14 @@ extension VerticalTabs.Agent {
         var errorDetail: String = ""
         var turnSinceMs: Int64?
         var lastPromptMs: Int64?
+        /// Phil's last real message (slash commands and turn starts excluded),
+        /// from daemons that index it; `lastPromptMs` is the fallback.
+        var lastPrompt: PromptExcerpt?
         var lastReplyMs: Int64?
         var lastActivityMs: Int64? { [lastPromptMs, lastReplyMs].compactMap { $0 }.max() }
+        /// When Phil last sent a message: the paired excerpt's time when there
+        /// is one (slash commands and turn starts don't move it), else `lastPromptMs`.
+        var sentPromptMs: Int64? { lastPrompt?.atMs ?? lastPromptMs }
         var lastReplyId: String = ""
         var unread: Bool = false
         /// Output since you last looked, short of a finished reply (agentd's
@@ -168,8 +180,8 @@ extension VerticalTabs.Agent {
 
         init(
             key: String, status: Status = .unknown, awaitingKind: String = "", errorDetail: String = "",
-            turnSinceMs: Int64? = nil, lastPromptMs: Int64? = nil, lastReplyMs: Int64? = nil,
-            lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
+            turnSinceMs: Int64? = nil, lastPromptMs: Int64? = nil, lastPrompt: PromptExcerpt? = nil,
+            lastReplyMs: Int64? = nil, lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
             note: Note? = nil, childJobs: [ChildJob] = [], bgTasks: [BackgroundTask] = [], waitSinceMs: Int64? = nil,
             provider: String = "", peerName: String = "", title: String = "",
             manualTitle: Bool = false, autoTitle: String = "", autoTitleProvisional: Bool? = nil,
@@ -182,6 +194,7 @@ extension VerticalTabs.Agent {
             self.errorDetail = errorDetail
             self.turnSinceMs = turnSinceMs
             self.lastPromptMs = lastPromptMs
+            self.lastPrompt = lastPrompt
             self.lastReplyMs = lastReplyMs
             self.lastReplyId = lastReplyId
             self.unread = unread
@@ -214,6 +227,7 @@ extension VerticalTabs.Agent {
             errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail) ?? ""
             turnSinceMs = try c.decodeIfPresent(Int64.self, forKey: .turnSinceMs)
             lastPromptMs = try c.decodeIfPresent(Int64.self, forKey: .lastPromptMs)
+            lastPrompt = try? c.decodeIfPresent(PromptExcerpt.self, forKey: .lastPrompt)
             lastReplyMs = try c.decodeIfPresent(Int64.self, forKey: .lastReplyMs)
             lastReplyId = try c.decodeIfPresent(String.self, forKey: .lastReplyId) ?? ""
             unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
@@ -234,7 +248,7 @@ extension VerticalTabs.Agent {
 
         private enum CodingKeys: String, CodingKey {
             case key, provider, nativeId, peerName, title, status, awaitingKind, errorDetail, turnSinceMs, lastPromptMs
-            case lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs, bgTasks, waitSinceMs
+            case lastPrompt, lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs, bgTasks, waitSinceMs
             case manualTitle, autoTitle, autoTitleProvisional, autoTitleState, autoTitleCleared, suggestedTitle
             case hasDraft, draft
         }

@@ -47,6 +47,14 @@ extension VerticalTabs {
         var activityDate: Date?
         /// The split's last title change or bell.
         var lastActive: Date?
+        /// When Phil last sent this split's session a message (`Session.sentPromptMs`), for Sent.
+        var sentDate: Date?
+        /// That message's text, when `agentd` indexed it.
+        var sentText: String?
+        /// The session's own row state (nil: unknown), for a Sent row drawn from this split.
+        var display: Agent.Display?
+        var hasNewActivity = false
+        var provider = ""
 
         init(surfaceID: UUID, session: Agent.Session?, bell: Bool, lastActive: Date?) {
             self.surfaceID = surfaceID
@@ -62,6 +70,11 @@ extension VerticalTabs {
             turnDate = Agent.date(ms: session.turnSinceMs ?? session.waitSinceMs) ?? Agent.date(ms: session.lastActivityMs)
             replyDate = Agent.date(ms: session.lastReplyMs)
             activityDate = Agent.date(ms: session.lastActivityMs)
+            sentDate = Agent.date(ms: session.sentPromptMs)
+            sentText = session.lastPrompt?.text
+            display = Agent.Display(session)
+            hasNewActivity = session.hasNewActivity
+            provider = session.provider
         }
 
         /// The loudest reason this split needs you, if any.
