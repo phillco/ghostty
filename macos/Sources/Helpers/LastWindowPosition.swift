@@ -61,7 +61,7 @@ class LastWindowPosition {
             newFrame.origin.y = max(visibleFrame.minY, min(visibleFrame.maxY - newFrame.height, newFrame.origin.y))
         }
 
-        window.setFrame(newFrame, display: true)
+        if newFrame != window.frame { window.setFrame(newFrame, display: true) }
         return true
     }
 }
