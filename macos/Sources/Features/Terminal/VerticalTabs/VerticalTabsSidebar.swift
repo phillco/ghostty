@@ -1074,6 +1074,8 @@ private struct VerticalTabRowView: View {
             }
             Spacer(minLength: style.metrics.spacerMin)
             if row.bell, !leadingLayout.showsBell { bell }
+            // An agent split with no turn status yet can still hold a draft.
+            if showsDraftMark { VerticalTabsAgentBadges.DraftMark(metrics: style.metrics) }
             trailingMark(trailingBottom)
         }
     }

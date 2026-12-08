@@ -646,6 +646,7 @@ final class VerticalTabsGroupHost {
                 ?? focused?.initialWorkingDirectory ?? surfaces.first?.initialWorkingDirectory
             var agent: VerticalTabs.Agent.Summary?
             var agentEdge: VerticalTabs.Agent.EdgeMark?
+            var agentHasDraft = false
             var hasLiveWork = false
             // The title is the focused split's, so its platform comes from that
             // split's session too, not whichever split's status ranks highest.
@@ -662,6 +663,7 @@ final class VerticalTabsGroupHost {
                 agent = VerticalTabs.Agent.summary(of: sessions)
                 hasLiveWork = VerticalTabs.Agent.hasLiveWork(sessions)
                 agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
+                agentHasDraft = VerticalTabs.Agent.hasDraft(sessions)
                 titleSession = sessions.first
             }
             // Even panes hidden by zoom or by the split-row setting count.
@@ -696,6 +698,7 @@ final class VerticalTabsGroupHost {
                 agent: agent,
                 hasLiveWork: hasLiveWork,
                 agentEdge: agentEdge,
+                agentHasDraft: agentHasDraft,
                 groupID: tracker.claimedGroupID
             )
             if let controller {
@@ -801,6 +804,7 @@ final class VerticalTabsGroupHost {
                     if let tick = pane.agent?.nextTick(now: now) {
                         nextTick = min(nextTick ?? tick, tick)
                     }
+                    let agentBadge = VerticalTabs.Agent.rowBadge(summary: pane.agent, hasDraft: pane.agentHasDraft)
                     return VerticalTabRow(
                         id: pane.id,
                         tabID: tab.id,
@@ -827,8 +831,8 @@ final class VerticalTabsGroupHost {
                         errorDetail: pane.agent?.errorDetail ?? "",
                         hasActiveSplit: pane.agent?.hasActiveSplit ?? false,
                         edge: pane.agentEdge,
-                        badge: pane.agent?.badge ?? .init(),
-                        details: pane.agent?.details ?? [],
+                        badge: agentBadge.badge,
+                        details: agentBadge.details,
                         groupID: group
                     )
                 }
@@ -1017,6 +1021,7 @@ final class VerticalTabsGroupHost {
         pane.lastActive = [track.terminalActivity ?? tracker.shownActive, agentActive].compactMap { $0 }.max()
         pane.agent = VerticalTabs.Agent.summary(of: sessions)
         pane.agentEdge = VerticalTabs.Agent.EdgeMark(sessions)
+        pane.agentHasDraft = VerticalTabs.Agent.hasDraft(sessions)
         return pane
     }
 

@@ -91,6 +91,25 @@ struct VerticalTabsAgentTests {
         #expect(!clean.details.contains("Unsent draft"))
     }
 
+    @Test func draftSurvivesUnknownTurnStatus() throws {
+        var drafting = session("a", .unknown)
+        drafting.hasDraft = true
+        let sessions = [drafting, session("b", .unknown)]
+        // No turn sample yet: no summary, but the draft still marks the row.
+        #expect(Agent.summary(of: sessions) == nil)
+        #expect(Agent.hasDraft(sessions))
+        let row = Agent.rowBadge(summary: Agent.summary(of: sessions), hasDraft: Agent.hasDraft(sessions))
+        #expect(row.badge.hasDraft)
+        #expect(row.badge.isEmpty)
+        #expect(row.details == ["Unsent draft"])
+        let clean = Agent.rowBadge(summary: nil, hasDraft: Agent.hasDraft([session("b", .unknown)]))
+        #expect(!clean.badge.hasDraft)
+        #expect(clean.details.isEmpty)
+        // A known split's summary wins, draft included.
+        let known = try #require(Agent.summary(of: [session("c", .idle), drafting]))
+        #expect(Agent.rowBadge(summary: known, hasDraft: true).badge == known.badge)
+    }
+
     @Test func draftStyleConfigKeyDefaultsToIconAndLiveReloads() throws {
         let config = try TemporaryConfig("")
         #expect(VerticalTabsSettings.ConfigValues(config).draftStyle == .icon)

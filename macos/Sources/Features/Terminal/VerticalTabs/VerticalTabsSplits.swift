@@ -75,6 +75,7 @@ extension VerticalTabs {
         var lastActive: Date?
         var agent: Agent.Summary?
         var agentEdge: Agent.EdgeMark?
+        var agentHasDraft = false
         /// Nil for a tab with one split (or drawn as one row).
         var split: SplitBadge?
 
@@ -94,6 +95,7 @@ extension VerticalTabs {
             lastActive = tab.lastActive
             agent = tab.agent
             agentEdge = tab.agentEdge
+            agentHasDraft = tab.agentHasDraft
         }
 
         init(id: RowID, tabID: ObjectIdentifier, surfaceID: UUID?, title: String) {

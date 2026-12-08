@@ -699,6 +699,22 @@ extension VerticalTabs.Agent {
         }
     }
 
+    /// The tooltip line for an unsent draft.
+    static let draftDetail = "Unsent draft"
+
+    /// Any session's composer holds an unsent draft, whatever its status
+    /// (`unknown` included: a session with no turn sample yet still has one).
+    static func hasDraft(_ sessions: [Session]) -> Bool {
+        sessions.contains(where: \.hasDraft)
+    }
+
+    /// A row's badge and tooltip lines: its summary's, or for splits whose
+    /// status is all `unknown` (no summary), just their draft.
+    static func rowBadge(summary: Summary?, hasDraft: Bool) -> (badge: Badge, details: [String]) {
+        if let summary { return (summary.badge, summary.details) }
+        return (Badge(hasDraft: hasDraft), hasDraft ? [draftDetail] : [])
+    }
+
     /// A session's note, unless it's stale, or a nudger note a wait has made
     /// obsolete (agentd marks those stale; this guards older daemons).
     static func liveNote(_ session: Session) -> Note? {
@@ -749,8 +765,8 @@ extension VerticalTabs.Agent {
         for job in jobs {
             details.append("⚙ \(job.name)" + (job.agent.map { " [\($0)]" } ?? "") + " — \(job.status)")
         }
-        let hasDraft = unique.contains(where: \.hasDraft)
-        if hasDraft { details.append("Unsent draft") }
+        let hasDraft = hasDraft(unique)
+        if hasDraft { details.append(draftDetail) }
 
         let primaryNote = liveNote(primary)
         // The earliest wait among waiting splits; without one, the last activity.

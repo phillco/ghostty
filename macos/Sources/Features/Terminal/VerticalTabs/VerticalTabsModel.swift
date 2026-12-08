@@ -289,6 +289,8 @@ enum VerticalTabs {
         /// The unread/activity bar, apart from `agent`: it survives an
         /// `unknown` status, which yields no summary.
         var agentEdge: Agent.EdgeMark?
+        /// `Agent.hasDraft` over its splits, apart from `agent` like `agentEdge`.
+        var agentHasDraft = false
         /// The tab group this tab was in last refresh; see `groupMembership`.
         var groupID: UUID?
         /// Its rows, in split tree order; empty draws the whole tab as one.
