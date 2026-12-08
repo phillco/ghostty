@@ -245,7 +245,6 @@ class TerminalWindow: NSWindow {
 
     override func becomeMain() {
         super.becomeMain()
-        TerminalTabGroupObserver.shared.track(self)
 
         // Its possible we miss the accessory titlebar call so we check again
         // whenever the window becomes main. Both of these are idempotent.
@@ -604,8 +603,9 @@ class TerminalWindow: NSWindow {
     /// Whether this is the tab its group shows (or a window without tabs).
     /// Other tabs aren't on screen: titlebar work for them waits until they're selected.
     var isSelectedTab: Bool {
-        guard let tabGroup, tabGroup.windows.count > 1 else { return true }
-        return tabGroup.selectedWindow === self
+        // `tabbedWindows` first: `tabGroup` builds AppKit's tab machinery for a lone window.
+        guard let tabbed = tabbedWindows, tabbed.count > 1 else { return true }
+        return tabGroup?.selectedWindow === self
     }
 
     /// Called (coalesced, on the next main-queue turn) on the selected tab when its
@@ -622,8 +622,6 @@ class TerminalWindow: NSWindow {
 
     /// This is called by the controller when there is a need to reset the window appearance.
     func syncAppearance(_ surfaceConfig: Ghostty.SurfaceView.DerivedConfig) {
-        TerminalTabGroupObserver.shared.track(self)
-
         // If our window is not visible, then we do nothing. Some things such as blurring
         // have no effect if the window is not visible. Ultimately, we'll have this called
         // at some point when a surface becomes focused.

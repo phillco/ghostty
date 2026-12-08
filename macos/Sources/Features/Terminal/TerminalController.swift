@@ -1356,7 +1356,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // A tab joining a group takes the group's frame from AppKit: positioning
         // it here would only be undone (and costs a frame sync across the group).
-        if terminalWindow.tabGroup?.windows.count ?? 1 <= 1 {
+        // (`tabbedWindows`, not `tabGroup`: that builds tab machinery for a lone window.)
+        if terminalWindow.tabbedWindows?.count ?? 1 <= 1 {
             // Set the initial window position. This must happen after the window
             // is fully set up (content view, toolbar, default size) so that
             // decorations added by subclass awakeFromNib (e.g. toolbar for tabs
@@ -1448,7 +1449,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     override func windowDidBecomeKey(_ notification: Notification) {
         super.windowDidBecomeKey(notification)
-        if let window { TerminalTabGroupObserver.shared.setNeedsRelabel(window) }
+        // Only tabbed windows have labels (and a lone window mustn't build a tab group).
+        if let window, window.tabbedWindows != nil { TerminalTabGroupObserver.shared.setNeedsRelabel(window) }
         self.fixTabBar()
     }
 

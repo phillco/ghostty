@@ -28,8 +28,9 @@ final class TerminalTabGroupObserver {
 
     private var entries: [ObjectIdentifier: Entry] = [:]
 
-    /// Observes `window`'s tab group unless it already is. Cheap: call it
-    /// whenever a window may have joined a group.
+    /// Observes `window`'s tab group unless it already is. Call it when a
+    /// window has joined a group (a tab bar appeared, a tab was added): a lone
+    /// window's `tabGroup` getter builds AppKit's tab machinery (~18ms).
     func track(_ window: NSWindow) {
         guard let tabGroup = window.tabGroup else { return }
         let key = ObjectIdentifier(tabGroup)
