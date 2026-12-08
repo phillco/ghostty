@@ -52,6 +52,8 @@
 
 15. **[2026-12-08] Darwin `AF_UNIX` datagram sockets deliver no `SO_TIMESTAMP(_MONOTONIC)` cmsg; zsh doesn't word-split `$var`.**
    Do instead: stamp receipt on a private reader queue before hopping to main (`TabNavSocket`); pass test class lists to `rt.sh` as an array (`"${classes[@]}"`). Bench harness for the nav socket/scrub: `~/.local/share/ghostty-e2e/tabswitch-fix-20261208/harness/` (measure.py runs in Talon on nas).
+14. **[2026-12-08] Talon's `mouse_click(button=2)` and `key("cmd-[")` never reached Ghostty on nas; History needs a 2 s dwell.**
+   Do instead: post real CGEvents from a tiny Swift helper run by the Talon harness (`midclick`, `cmdkey` in `~/.local/share/ghostty-e2e/tabswitch-fix-20261208/harness/`). Let a base tab sit >2 s (`tab-history-visit-dwell`) before testing Back. SwiftUI's `accessibilityHitTest` nodes answer AX getters only by selector (`perform`), not via `as? NSAccessibilityProtocol`. Studio has no zig: build the xcframework locally and rsync it (stage.sh excludes it).
 
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
