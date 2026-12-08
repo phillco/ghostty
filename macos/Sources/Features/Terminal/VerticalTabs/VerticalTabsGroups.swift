@@ -507,15 +507,19 @@ extension VerticalTabs {
     /// surfaces (a relaunch).
     static func groupMembership(tabs: [Tab], groups: [Group]) -> [ObjectIdentifier: UUID] {
         let ids = Set(groups.map(\.id))
+        // Each member key's first listing group (by index), built once.
+        var firstGroupOf: [String: Int] = [:]
+        for (index, group) in groups.enumerated() {
+            for key in group.members where firstGroupOf[key] == nil { firstGroupOf[key] = index }
+        }
         var result: [ObjectIdentifier: UUID] = [:]
         for tab in tabs {
             if let claimed = tab.groupID {
                 if ids.contains(claimed) { result[tab.id] = claimed }
                 continue
             }
-            let surfaces = Set(tab.surfaceIDs)
-            if let group = groups.first(where: { $0.members.contains(where: surfaces.contains) }) {
-                result[tab.id] = group.id
+            if let index = tab.surfaceIDs.compactMap({ firstGroupOf[$0] }).min() {
+                result[tab.id] = groups[index].id
             }
         }
         return result
@@ -558,25 +562,35 @@ extension VerticalTabs {
         let local = Set(tabs.flatMap(\.surfaceIDs))
         var result = groups
         let localGroups = Set(groupOf.values)
-        for id in arrangement.groupIDs where !result.contains(where: { $0.id == id }) {
+        var known = Set(result.map(\.id))
+        for id in arrangement.groupIDs where !known.contains(id) {
             let used = result.filter { localGroups.contains($0.id) }.map(\.color)
             result.append(Group(id: id, color: .next(after: used)))
+            known.insert(id)
+        }
+
+        // Each group's tabs in native order, gathered in one pass.
+        var memberTabsOf: [UUID: [Tab]] = [:]
+        for tabID in arrangement.native {
+            guard let group = groupOf[tabID], let tab = byID[tabID] else { continue }
+            memberTabsOf[group, default: []].append(tab)
         }
 
         var dissolved = Set<UUID>()
         for index in result.indices {
             let id = result[index].id
-            let memberTabs = arrangement.native.filter { groupOf[$0] == id }.compactMap { byID[$0] }
+            let memberTabs = memberTabsOf[id] ?? []
             let localKeys = memberTabs.compactMap(\.pinKey)
+            let localKeySet = Set(localKeys)
             let kept = result[index].members.filter {
                 !local.contains($0) && (context.elsewhere[$0] != nil || context.isPending($0, local: local))
             }
-            var members = localKeys + kept.filter { !localKeys.contains($0) }
+            var members = localKeys + kept.filter { !localKeySet.contains($0) }
             // A group split across windows: keep the stored order when only
             // the other window's keys sit elsewhere in it, so the windows
             // don't rewrite it back and forth.
             let old = result[index].members
-            if Set(old) == Set(members), old.filter(localKeys.contains) == localKeys { members = old }
+            if Set(old) == Set(members), old.filter(localKeySet.contains) == localKeys { members = old }
             if members.isEmpty {
                 dissolved.insert(id)
                 continue

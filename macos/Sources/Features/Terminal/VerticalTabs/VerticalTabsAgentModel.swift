@@ -470,6 +470,20 @@ extension VerticalTabs.Agent {
             var tty: String?
         }
 
+        /// `session(for:)`, reading the PID and TTY only when the surface ID
+        /// doesn't match and an index could use them (each is a call into the core).
+        func session(surfaceID: String, foregroundPID: () -> Int32?, tty: () -> String?) -> Session? {
+            if let key = bySurfaceID[surfaceID.uppercased()], let session = sessions[key] { return session }
+            if !byPID.isEmpty, let pid = foregroundPID(), let key = byPID[pid], let session = sessions[key] {
+                return session
+            }
+            if !byTTY.isEmpty, let tty = VerticalTabs.Agent.normalizeTTY(tty()), let key = byTTY[tty],
+               let session = sessions[key] {
+                return session
+            }
+            return nil
+        }
+
         /// The session shown in a split: surface ID, then PID, then TTY.
         func session(for terminal: Terminal) -> Session? {
             if let key = bySurfaceID[terminal.surfaceID.uppercased()], let session = sessions[key] { return session }

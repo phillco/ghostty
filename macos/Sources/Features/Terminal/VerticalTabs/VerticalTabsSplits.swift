@@ -275,6 +275,8 @@ final class VerticalTabsSurfaceTrack {
     /// A real title change or bell; nil until one happens.
     var lastActive: Date?
     var titleCancellable: AnyCancellable?
+    /// The split's PTY name: fixed for its life, so read once it exists.
+    private var knownTTYName: String?
 
     init(surface: Ghostty.SurfaceView?, title: String) {
         self.surface = surface
@@ -289,5 +291,12 @@ final class VerticalTabsSurfaceTrack {
         guard !lastTitle.isEmpty, VerticalTabs.titleChangeIsActivity(from: lastTitle, to: title) else { return false }
         lastActive = now
         return true
+    }
+
+    /// The split's PTY device name, cached once known.
+    func ttyName(of surface: Ghostty.SurfaceView) -> String? {
+        if let knownTTYName { return knownTTYName }
+        knownTTYName = MainActor.assumeIsolated { surface.surfaceModel?.ttyName }
+        return knownTTYName
     }
 }

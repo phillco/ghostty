@@ -289,6 +289,11 @@ final class VerticalTabsGroupHost {
     private let hostingView: NSView
     private var windowsObservation: NSKeyValueObservation?
     private var refreshScheduled = false
+    /// A refresh for a windows change is queued; any refresh before it runs
+    /// covers it (adding a tab also makes it main, which refreshes at once).
+    private var pendingWindowsRefresh = false
+    /// Each split's `agentd` session, resolved once per refresh.
+    private var sessionCache: [UUID: VerticalTabs.Agent.Session?] = [:]
     /// Set while we reorder the tab group: its windows' KVO, main/key and
     /// focus notifications are moves, not changes or picks, and are ignored.
     private(set) var isReordering = false
@@ -359,10 +364,14 @@ final class VerticalTabsGroupHost {
         hostingView = view
         store.host = self
 
-        windowsObservation = tabGroup.observe(\.windows, options: [.new]) { [weak self] _, _ in
+        windowsObservation = tabGroup.observe(\.windows, options: []) { [weak self] _, _ in
             // Our own reorder refreshes once it's done.
-            guard self?.isReordering != true else { return }
-            DispatchQueue.main.async { self?.refresh() }
+            guard let self, !self.isReordering, !self.pendingWindowsRefresh else { return }
+            self.pendingWindowsRefresh = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingWindowsRefresh else { return }
+                self.refresh()
+            }
         }
     }
 
@@ -378,6 +387,11 @@ final class VerticalTabsGroupHost {
 
     /// Moves the sidebar into `window`'s container (the selected tab), laid out
     /// before the next frame so it never shows a stale or unsized sidebar.
+    ///
+    /// Its frame is set by hand from the container's sidebar guide (the same
+    /// place its constraints put it) so it never animates in from the old
+    /// window's spot. A window being ordered in is laid out by AppKit right
+    /// away, so only a visible one is laid out here.
     func attach(to window: TerminalWindow) {
         guard let container = window.terminalViewContainerForVerticalTabs else { return }
         guard hostingView.superview !== container else { return }
@@ -392,7 +406,14 @@ final class VerticalTabsGroupHost {
             hostingView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             hostingView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        container.layoutSubtreeIfNeeded()
+        let guide = container.sidebarLayoutGuide.frame
+        if guide.width > 0 {
+            let top = container.safeAreaInsets.top
+            hostingView.frame = NSRect(
+                x: guide.minX, y: container.isFlipped ? top : 0,
+                width: guide.width, height: max(0, container.bounds.height - top))
+        }
+        if window.isVisible { container.layoutSubtreeIfNeeded() }
     }
 
     /// Whether `responder` is in the sidebar (a field editor sits inside its field).
@@ -416,6 +437,8 @@ final class VerticalTabsGroupHost {
     ///   drifted. The follow-up refresh after a reorder passes false so a reorder
     ///   AppKit refuses can't recurse.
     func refresh(enforceOrder: Bool = true) {
+        pendingWindowsRefresh = false
+        sessionCache = [:]
         guard let tabGroup else { return }
         let windows = tabGroup.windows.compactMap { $0 as? TerminalWindow }
         let selectedWindow = tabGroup.selectedWindow
@@ -455,9 +478,9 @@ final class VerticalTabsGroupHost {
             var titleSession: VerticalTabs.Agent.Session?
             if !agents.isEmpty, let controller {
                 focusedProvider = controller.focusedSurface
-                    .flatMap { agents.session(for: Self.agentTerminal($0)) }?.provider
+                    .flatMap { agentSession(of: $0, agents: agents) }?.provider
                 let sessions = Self.orderedSurfaces(controller).compactMap {
-                    agents.session(for: Self.agentTerminal($0))
+                    agentSession(of: $0, agents: agents)
                 }
                 sessionKeys[ObjectIdentifier(window)] = sessions.map(\.key)
                 agent = VerticalTabs.Agent.summary(of: sessions)
@@ -519,7 +542,8 @@ final class VerticalTabsGroupHost {
         updatePlacementKeys()
 
         let pins = manager.settings.pins.keys
-        let pinnedOrder = VerticalTabs.sections(tabs: tabs, pins: pins).pinned.map(\.id)
+        let pinSections = VerticalTabs.sections(tabs: tabs, pins: pins)
+        let pinnedOrder = pinSections.pinned.map(\.id)
         arrangement = syncGroups(pinned: pinnedOrder)
         if enforceOrder, !isReordering,
            arrangement.pinned != pinnedOrder || arrangement.native != tabs.map(\.id) {
@@ -531,7 +555,17 @@ final class VerticalTabsGroupHost {
         let settings = manager.settings
         let byProject = groupsByProject
         let icons = VerticalTabsProjectIconStore.shared
-        sections = VerticalTabs.sections(tabs: tabs, pins: pins)
+        // Pins are as they were above: reuse that matching, with the tabs as
+        // they are now (`syncGroups` updated their groups).
+        if manager.settings.pins.keys == pins {
+            let current = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            sections = .init(
+                pinned: pinSections.pinned.compactMap { current[$0.id] },
+                open: pinSections.open.compactMap { current[$0.id] })
+        } else {
+            sections = VerticalTabs.sections(tabs: tabs, pins: pins)
+        }
+        let shortcutNumbers = sections.shortcutNumbers()
         // Every row's project (a pinned or grouped one's too: a drag from it
         // knows its project), while grouping by project.
         let identities: [VerticalTabs.RowID: VerticalTabs.ProjectIdentity] = byProject
@@ -600,7 +634,7 @@ final class VerticalTabsGroupHost {
                         age: VerticalTabs.Agent.ageText(
                             summary: pane.agent, fallback: pane.lastActive, now: now),
                         // One per tab, on its first split: Ghostty's goto_tab addresses tabs.
-                        shortcut: sections.shortcutNumber(for: pane),
+                        shortcut: pane.isPrimaryPane ? shortcutNumbers[pane.tabID] : nil,
                         isSelected: pane.isFocusedPane,
                         isVisiblePartner: pane.isVisiblePartner,
                         isPrimaryPane: pane.isPrimaryPane,
@@ -775,7 +809,7 @@ final class VerticalTabsGroupHost {
         let pwd = reported ?? track.lastPwd ?? surface.initialWorkingDirectory
             ?? (focus.isPrimaryPane ? tracker.lastPwd : nil)
         let folder = VerticalTabs.folderName(forPath: pwd)
-        let session = agents.isEmpty ? nil : agents.session(for: Self.agentTerminal(surface))
+        let session = agents.isEmpty ? nil : agentSession(of: surface, agents: agents)
         let override = VerticalTabs.paneOverride(
             surface: MainActor.assumeIsolated { surface.titleOverride }, tab: controller.titleOverride,
             isPrimaryPane: focus.isPrimaryPane)
@@ -1814,6 +1848,23 @@ final class VerticalTabsGroupHost {
 
     /// What `agentd` matching needs from a split. Main thread only, like
     /// every sidebar refresh.
+    /// A split's session, matched once per refresh: by surface ID, then
+    /// (only if agentd reported any) its foreground PID and cached TTY.
+    private func agentSession(
+        of surface: Ghostty.SurfaceView, agents: VerticalTabs.Agent.Snapshot
+    ) -> VerticalTabs.Agent.Session? {
+        if let cached = sessionCache[surface.id] { return cached }
+        let track = manager.surfaceTrack(for: surface)
+        let session = agents.session(
+            surfaceID: surface.id.uuidString,
+            foregroundPID: {
+                MainActor.assumeIsolated { surface.surfaceModel?.foregroundPID.flatMap { Int32(exactly: $0) } }
+            },
+            tty: { track.ttyName(of: surface) })
+        sessionCache[surface.id] = .some(session)
+        return session
+    }
+
     static func agentTerminal(_ surface: Ghostty.SurfaceView) -> VerticalTabs.Agent.Snapshot.Terminal {
         MainActor.assumeIsolated {
             let pid = surface.surfaceModel?.foregroundPID.flatMap { Int32(exactly: $0) }

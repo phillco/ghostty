@@ -403,6 +403,40 @@ struct VerticalTabsAgentTests {
         #expect(state.session(for: .init(surfaceID: "other", pids: [42], tty: "ttys001")) == nil)
     }
 
+    @Test func lazyMatchAgreesWithEagerMatch() {
+        let state = matchingState
+        let cases: [Agent.Snapshot.Terminal] = [
+            .init(surfaceID: surfaceA, pids: [123], tty: "/dev/ttys004"),
+            .init(surfaceID: "other", pids: [123], tty: "/dev/ttys004"),
+            .init(surfaceID: "other", pids: [42], tty: "/dev/ttys004"),
+            .init(surfaceID: "other", pids: [42], tty: "ttys001"),
+            .init(surfaceID: "other", pids: [], tty: nil),
+        ]
+        for terminal in cases {
+            let lazy = state.session(
+                surfaceID: terminal.surfaceID, foregroundPID: { terminal.pids.first }, tty: { terminal.tty })
+            #expect(lazy?.key == state.session(for: terminal)?.key)
+        }
+    }
+
+    @Test func lazyMatchSkipsPIDAndTTYWhenTheSurfaceMatches() {
+        var asked = 0
+        let session = matchingState.session(
+            surfaceID: surfaceA, foregroundPID: { asked += 1; return 123 }, tty: { asked += 1; return nil })
+        #expect(session?.key == "bySurface")
+        #expect(asked == 0)
+    }
+
+    @Test func lazyMatchSkipsPIDWhenNoAttachmentHasOne() {
+        let state = Agent.Snapshot(
+            sessions: [.init(key: "byTTY")], attachments: [.init(sessionKey: "byTTY", pids: [], ttys: ["ttys004"])])
+        var askedPID = false
+        let session = state.session(
+            surfaceID: "other", foregroundPID: { askedPID = true; return nil }, tty: { "/dev/ttys004" })
+        #expect(session?.key == "byTTY")
+        #expect(!askedPID)
+    }
+
     @Test func attachmentsForUnknownSessionsNeverMatch() {
         let state = matchingState
         #expect(state.session(for: .init(surfaceID: "X", pids: [1], tty: "ttys009")) == nil)

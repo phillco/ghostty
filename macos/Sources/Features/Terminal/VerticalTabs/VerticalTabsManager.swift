@@ -117,10 +117,15 @@ final class VerticalTabsManager: NSObject {
         })
         // Restored or background windows may never become main; give their
         // groups a sidebar once they finish loading.
+        // Only that window's group, and only if nothing tracks it by then (a
+        // new tab becomes main, and has a sidebar, well before).
         observers.append(center.addObserver(
             forName: TerminalWindow.terminalDidAwake, object: nil, queue: .main
-        ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { self?.refreshAll() }
+        ) { [weak self] n in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak window = n.object as? TerminalWindow] in
+                guard let self, let window else { return }
+                self.refreshIfUntracked(window)
+            }
         })
 
         // A sibling tab doesn't lay out at the new size until it's selected, so
@@ -502,6 +507,15 @@ final class VerticalTabsManager: NSObject {
         return host
     }
 
+    /// Gives `window`'s group a sidebar if it has none yet (a restored or
+    /// background window that never became main).
+    private func refreshIfUntracked(_ window: TerminalWindow) {
+        guard isEnabled, window.tabbingMode != .disallowed, let tabGroup = window.tabGroup else { return }
+        if let host = hosts[ObjectIdentifier(tabGroup)], host.tabGroup === tabGroup { return }
+        // `refreshAll` also tears down hosts whose groups emptied meanwhile.
+        refreshAll()
+    }
+
     func refreshAll() {
         guard isEnabled else { return }
         pruneSurfaceTracks()
@@ -623,7 +637,10 @@ final class VerticalTabsManager: NSObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.evaluateAck()
-                if let group = window?.tabGroup { self.hosts[ObjectIdentifier(group)]?.refresh() }
+                // Only split rows show focus; a single-split tab's row doesn't change.
+                guard let window, window.terminalController?.surfaceTree.isSplit == true,
+                      let group = window.tabGroup else { return }
+                self.hosts[ObjectIdentifier(group)]?.refresh()
             }
         }
         trackers[key] = tracker

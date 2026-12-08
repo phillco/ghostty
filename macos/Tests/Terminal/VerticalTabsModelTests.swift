@@ -1463,6 +1463,23 @@ struct VerticalTabsModelTests {
         #expect(three.tab(for: .last)?.id == id(2))
     }
 
+    @Test(arguments: [0, 1, 3, 8, 9, 10, 12])
+    func shortcutNumbersMatchPerTabLookup(count: Int) {
+        let tabs = (0..<count).map { tab($0) }
+        for pins in [[], ["s2"], ["s11", "s0"]] {
+            let sections = VerticalTabs.sections(tabs: tabs, pins: pins)
+            let all = sections.shortcutNumbers()
+            for tab in tabs {
+                // Reference: the original index-based rule.
+                let list = sections.numbered
+                let index = list.firstIndex { $0.id == tab.id }
+                let expected: Int? = index.flatMap { $0 < 8 ? $0 + 1 : ($0 == list.count - 1 ? 9 : nil) }
+                #expect(all[tab.id] == expected)
+                #expect(sections.shortcutNumber(for: tab.id) == expected)
+            }
+        }
+    }
+
     @Test func pinnedFirstOrderRepairsDriftedNativeOrder() {
         // A new tab opened next to pinned P1 lands between the pinned tabs.
         let p1 = tab(0), new = tab(1), p2 = tab(2), open = tab(3)

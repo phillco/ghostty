@@ -20,6 +20,19 @@ struct VerticalTabsGroupsTests {
     private let g1 = UUID()
     private let g2 = UUID()
 
+    @Test func membershipPicksTheFirstListingGroup() {
+        // Tab 0's surfaces are listed by both groups: the earlier group wins,
+        // whichever of its surfaces it lists.
+        let groups = [
+            VerticalTabs.Group(id: g1, members: ["b", "x"]),
+            VerticalTabs.Group(id: g2, members: ["a", "y"]),
+        ]
+        let tabs = [tab(0, surfaces: ["a", "b"]), tab(1, surfaces: ["y"]), tab(2, surfaces: ["z"]),
+                    tab(3, group: g2, surfaces: ["x"])]
+        let membership = VerticalTabs.groupMembership(tabs: tabs, groups: groups)
+        #expect(membership == [id(0): g1, id(1): g2, id(3): g2])
+    }
+
     /// Pinned [0, 1], unpinned [2, 3, 4, 5, 6]; group g1 = [3, 4].
     private var arrangement: VerticalTabs.Arrangement {
         .init(pinned: ids([0, 1]), unpinned: ids([2, 3, 4, 5, 6]), groupOf: [id(3): g1, id(4): g1])

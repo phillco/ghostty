@@ -343,11 +343,19 @@ enum VerticalTabs {
         /// eight numbered rows show 1–8, and the last numbered row shows 9 once
         /// there are at least nine.
         func shortcutNumber(for id: ObjectIdentifier) -> Int? {
+            shortcutNumbers()[id]
+        }
+
+        /// Every numbered tab's shortcut label (see `shortcutNumber(for:)`), in
+        /// one pass: a refresh labels every row.
+        func shortcutNumbers() -> [ObjectIdentifier: Int] {
             let list = numbered
-            guard let index = list.firstIndex(where: { $0.id == id }) else { return nil }
-            if index < 8 { return index + 1 }
-            if index == list.count - 1 { return 9 }
-            return nil
+            var result: [ObjectIdentifier: Int] = [:]
+            for (index, tab) in list.prefix(8).enumerated() where result[tab.id] == nil {
+                result[tab.id] = index + 1
+            }
+            if list.count > 8, let last = list.last, result[last.id] == nil { result[last.id] = 9 }
+            return result
         }
 
         /// A row's shortcut label: only a tab's first split carries it.
