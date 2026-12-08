@@ -364,6 +364,26 @@ final class VerticalTabsStore: ObservableObject {
     }
 }
 
+/// The sidebar as hosted: the one live sidebar moves between its group's
+/// windows on every tab switch, and the window it leaves is key while the
+/// one it enters isn't yet. Left to follow the window, the active state
+/// flips twice per switch and re-renders every row; the sidebar draws the
+/// same either way, so it's pinned.
+struct VerticalTabsSidebarRoot: View {
+    let store: VerticalTabsStore
+    let settings: VerticalTabsSettings
+
+    var body: some View {
+        if #available(macOS 15.0, *) {
+            sidebar.environment(\.controlActiveState, .key).environment(\.appearsActive, true)
+        } else {
+            sidebar.environment(\.controlActiveState, .key)
+        }
+    }
+
+    private var sidebar: VerticalTabsSidebar { VerticalTabsSidebar(store: store, settings: settings) }
+}
+
 /// Owns the single live sidebar for one `NSWindowTabGroup`.
 final class VerticalTabsGroupHost {
     private(set) weak var tabGroup: NSWindowTabGroup?
@@ -457,10 +477,7 @@ final class VerticalTabsGroupHost {
         expandedForSelection = tabGroup.selectedWindow.map(ObjectIdentifier.init)
         // Selected since before we tracked it: the first switch away still counts.
         if let selected = lastSelectedWindow { manager.tracker(for: selected).lastEntered = .distantPast }
-        let view = NSHostingView(rootView: VerticalTabsSidebar(
-            store: store,
-            settings: manager.settings
-        ))
+        let view = NSHostingView(rootView: VerticalTabsSidebarRoot(store: store, settings: manager.settings))
         view.sizingOptions = []
         view.translatesAutoresizingMaskIntoConstraints = false
         hostingView = view

@@ -63,14 +63,19 @@ struct VerticalTabsProjectHeader: View {
                 .accessibilityLabel("Project \(info.label), \(countLabel), \(info.isCollapsed ? "collapsed" : "expanded")")
                 .accessibilityAction { store.host?.setProjectCollapsed(info.id, !info.isCollapsed) }
             if canAddTab {
-                // Always laid out, so the count doesn't shift when it shows.
-                VerticalTabsProjectNewTabButton(size: max(9, secondarySize - 1), help: newTabHelp) {
-                    store.host?.newTab(inProject: info.id, repeatClicks: true)
+                // Its place always held, so the count doesn't shift when it
+                // shows; a button only on hover, so AppKit's key view loop
+                // doesn't walk one per project on every tab switch.
+                if hovering {
+                    VerticalTabsProjectNewTabButton(size: max(9, secondarySize - 1), help: newTabHelp) {
+                        store.host?.newTab(inProject: info.id, repeatClicks: true)
+                    }
+                    .fixedSize()
+                } else {
+                    VerticalTabsProjectNewTabButton.label(size: max(9, secondarySize - 1), hovered: false)
+                        .fixedSize()
+                        .hidden()
                 }
-                .fixedSize()
-                .opacity(hovering ? 1 : 0)
-                .allowsHitTesting(hovering)
-                .accessibilityHidden(!hovering)
             }
             Spacer(minLength: 4)
             if info.isCollapsed { rollup }
@@ -188,25 +193,27 @@ struct VerticalTabsProjectHeader: View {
 }
 
 /// A project header's `+`.
-private struct VerticalTabsProjectNewTabButton: View {
+struct VerticalTabsProjectNewTabButton: View {
     let size: CGFloat
     let help: String
     let action: () -> Void
 
     @State private var hovered = false
 
+    static func label(size: CGFloat, hovered: Bool) -> some View {
+        Image(systemName: "plus")
+            .font(.system(size: size, weight: .bold))
+            .foregroundStyle(hovered ? Color.primary : Color.secondary)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.primary.opacity(hovered ? 0.12 : 0)))
+            .contentShape(Rectangle())
+    }
+
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "plus")
-                .font(.system(size: size, weight: .bold))
-                .foregroundStyle(hovered ? Color.primary : Color.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.primary.opacity(hovered ? 0.12 : 0)))
-                .contentShape(Rectangle())
-        }
+        Button(action: action) { Self.label(size: size, hovered: hovered) }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(help)

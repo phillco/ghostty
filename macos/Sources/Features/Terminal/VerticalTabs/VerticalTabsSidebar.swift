@@ -980,7 +980,9 @@ private struct VerticalTabRowView: View {
             if reserved {
                 ZStack(alignment: .trailing) {
                     trailingMark(trailing).opacity(hovering ? 0 : 1)
-                    closeButton.opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
+                    // Its place held while resting: no hidden button per row
+                    // for AppKit's key view loop to walk on every tab switch.
+                    if hovering { closeButton } else { closeLabel.hidden() }
                 }
             }
         }
@@ -1372,13 +1374,15 @@ private struct VerticalTabRowView: View {
         }
     }
 
+    private var closeLabel: some View {
+        Image(systemName: "xmark")
+            .font(.system(size: style.secondarySize - 1, weight: .semibold))
+            .frame(width: closeWidth, height: max(14, style.secondarySize + 3))
+            .contentShape(Rectangle())
+    }
+
     private var closeButton: some View {
-        Button { store.host?.close(row.id) } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: style.secondarySize - 1, weight: .semibold))
-                .frame(width: closeWidth, height: max(14, style.secondarySize + 3))
-                .contentShape(Rectangle())
-        }
+        Button { store.host?.close(row.id) } label: { closeLabel }
         .buttonStyle(.borderless)
         .help(row.isSplit ? "Close Split" : "Close Tab")
         .accessibilityLabel(row.isSplit ? "Close Split" : "Close Tab")
