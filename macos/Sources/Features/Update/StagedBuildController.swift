@@ -254,7 +254,7 @@ final class StagedBuildController {
     }
 
     nonisolated static func arguments(offer: StagedBuildOffer, idle: Bool, confirmFD: Int32?, requesterPID: pid_t,
-                          resultFile: URL) -> [String] {
+                                      resultFile: URL) -> [String] {
         var args = ["install", "--from-app"]
         if idle { args.append("--idle") }
         if let id = offer.manifest.artifactID { args += ["--expected-artifact-id", id] }
@@ -324,7 +324,7 @@ final class StagedBuildController {
 
     /// Detached (`setsid`) so it outlives Ghostty's quit; only `inheritFD` and stdio cross.
     nonisolated static func spawn(path: String, arguments: [String], environment: [String: String],
-                      logPath: String, inheritFD: Int32?) -> pid_t? {
+                                  logPath: String, inheritFD: Int32?) -> pid_t? {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
