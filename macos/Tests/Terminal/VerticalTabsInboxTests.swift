@@ -140,7 +140,9 @@ struct VerticalTabsInboxTests {
         let last = Dictionary(uniqueKeysWithValues: start.map { ($0.id, $0) })
         let (shown, next) = freeze.apply(live: live, last: last, open: open)
         #expect(shown.map(\.id) == [window(0), window(1), window(2)])
-        #expect(shown.map(\.bucket) == [.needsYou, .needsYou, .finished])
+        #expect(shown.map(\.shownBucket) == [.needsYou, .needsYou, .finished])
+        // Its styling follows where it is now.
+        #expect(shown[0].bucket == .finished)
         #expect(shown[0].reason == .finished)
         #expect(VerticalTabs.inboxDivider(above: 2, in: shown))
         #expect(!VerticalTabs.inboxDivider(above: 1, in: shown))
@@ -159,7 +161,7 @@ struct VerticalTabsInboxTests {
         let (shown, next) = freeze.apply(live: live, last: last, open: open)
         #expect(shown.map(\.id) == [window(0), window(2), window(3)])
         // Appended in the last slot's bucket: no new divider at the end.
-        #expect(shown.map(\.bucket) == [.needsYou, .finished, .finished])
+        #expect(shown.map(\.shownBucket) == [.needsYou, .finished, .finished])
         // The appended slot sticks on the next update.
         let (again, _) = next.apply(live: [item(2, .finished), item(3, .needsYou)], last: last, open: open)
         #expect(again.map(\.id) == [window(0), window(2), window(3)])

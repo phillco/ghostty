@@ -4,7 +4,15 @@ import Foundation
 /// Anything laid out in Inbox slots: an item, or a row drawing one.
 protocol VerticalTabsInboxSlotted: Equatable {
     var id: ObjectIdentifier { get }
-    var bucket: VerticalTabs.InboxBucket { get set }
+    /// Where the tab is now: its styling (a working row dims).
+    var bucket: VerticalTabs.InboxBucket { get }
+    /// The bucket of the frozen slot it's drawn in, while frozen: its dividers.
+    var slotBucket: VerticalTabs.InboxBucket? { get set }
+}
+
+extension VerticalTabsInboxSlotted {
+    /// The bucket its dividers follow.
+    var shownBucket: VerticalTabs.InboxBucket { slotBucket ?? bucket }
 }
 
 /// The History drawer's Inbox mode and `next_unread_tab`: every open tab
@@ -124,6 +132,7 @@ extension VerticalTabs {
         var surfaceID: UUID?
         var hostOrder: Int
         var tabOrder: Int
+        var slotBucket: InboxBucket?
     }
 
     /// Buckets and sorts `tabs`: needs you, then finished, then working,
@@ -195,9 +204,10 @@ extension VerticalTabs {
         var entry: HistoryEntry
 
         var id: ObjectIdentifier { item.id }
-        var bucket: InboxBucket {
-            get { item.bucket }
-            set { item.bucket = newValue }
+        var bucket: InboxBucket { item.bucket }
+        var slotBucket: InboxBucket? {
+            get { item.slotBucket }
+            set { item.slotBucket = newValue }
         }
     }
 
@@ -287,7 +297,7 @@ extension VerticalTabs {
         }
 
         init<T: VerticalTabsInboxSlotted>(items: [T], columns: HistoryColumns, tier: HistoryWidthTier? = nil) {
-            slots = items.map { Slot(id: $0.id, bucket: $0.bucket) }
+            slots = items.map { Slot(id: $0.id, bucket: $0.shownBucket) }
             self.columns = columns
             self.tier = tier
             rowCount = items.count
@@ -304,13 +314,13 @@ extension VerticalTabs {
             var next = self
             next.slots = slots.filter { open.contains($0.id) && (liveByID[$0.id] != nil || last[$0.id] != nil) }
             let held = Set(next.slots.map(\.id))
-            let tailBucket = next.slots.last?.bucket ?? live.first?.bucket ?? .needsYou
+            let tailBucket = next.slots.last?.bucket ?? live.first?.shownBucket ?? .needsYou
             for item in live where !held.contains(item.id) {
                 next.slots.append(Slot(id: item.id, bucket: tailBucket))
             }
             let items: [T] = next.slots.compactMap { slot in
                 guard var item = liveByID[slot.id] ?? last[slot.id] else { return nil }
-                item.bucket = slot.bucket
+                item.slotBucket = slot.bucket
                 return item
             }
             return (items, next)
@@ -319,7 +329,7 @@ extension VerticalTabs {
 
     /// Whether a divider goes above row `index`: its bucket differs from the row before.
     static func inboxDivider<T: VerticalTabsInboxSlotted>(above index: Int, in items: [T]) -> Bool {
-        index > 0 && index < items.count && items[index].bucket != items[index - 1].bucket
+        index > 0 && index < items.count && items[index].shownBucket != items[index - 1].shownBucket
     }
 }
 
