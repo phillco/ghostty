@@ -447,7 +447,7 @@ final class VerticalTabsManager: NSObject {
     private static let stepActions: Set<String> = ["next_tab", "previous_tab"]
     /// Actions that pick a tab (or window) themselves, whatever their parameter.
     private static let pickActions: Set<String> = [
-        "goto_tab", "last_tab", "tab_history_back", "tab_history_forward",
+        "goto_tab", "last_tab", "next_unread_tab", "tab_history_back", "tab_history_forward",
         "goto_window", "toggle_tab_overview", "new_tab", "new_window",
     ]
 
