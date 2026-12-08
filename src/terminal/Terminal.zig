@@ -2185,7 +2185,7 @@ pub fn semanticPrompt(
         .prompt_start => switch (cmd.readOption(.prompt_kind) orelse .initial) {
             .initial => self.screens.active.clearPromptInputStart(),
             .continuation, .secondary => self.screens.active.markPromptContinuation(),
-            .right => {},
+            .right => self.screens.active.markPromptRight(),
         },
         .end_prompt_start_input,
         .end_prompt_start_input_terminate_eol,
@@ -16679,62 +16679,97 @@ test "Terminal: promptState" {
     try testing.expectEqual(PromptState.at_prompt, t.promptState());
 }
 
-test "Terminal: promptState fish 4.9.2 with fish_right_prompt" {
+/// `s` with every `RIGHT` wrapped in OSC 133;P;k=r ... OSC 133;B when
+/// `mark`, as a shell marking its right prompt would send it.
+fn markRightPrompt(comptime s: []const u8, comptime mark: bool) []const u8 {
+    if (!mark) return s;
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        const needle = "RIGHT";
+        const repl = "\x1b]133;P;k=r\x07RIGHT\x1b]133;B\x07";
+        var buf: [std.mem.replacementSize(u8, s, needle, repl)]u8 = undefined;
+        _ = std.mem.replace(u8, s, needle, repl, &buf);
+        const final = buf;
+        return &final;
+    }
+}
+
+fn replayFishRightPrompt(comptime mark: bool) !void {
     // Recorded from a real PTY (80 columns) with Ghostty's shell
     // integration; OSC 7/2 noise trimmed.
     const alloc = testing.allocator;
+    // An unmarked right prompt is indistinguishable from typed text.
+    const empty: PromptState = if (mark) .at_prompt else .input;
     var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 10 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();
 
     // Empty two-line prompt with a right prompt: provably empty.
-    s.nextSlice("\x1b]133;A;click_events=1\x1b\\L1 prompt\x0d\x0a> \x1b]133;B\x1b\\\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C");
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    s.nextSlice(comptime markRightPrompt("\x1b]133;A;click_events=1\x1b\\L1 prompt\x0d\x0a> \x1b]133;B\x1b\\\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C", mark));
+    try testing.expectEqual(empty, t.promptState());
     // Typed `echo hi`: the right prompt is redrawn after every key.
-    s.nextSlice("echo \x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7Chi\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[9C\x1b[7Decho \x1b[36mhi\x1b[39m\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[9C");
+    s.nextSlice(comptime markRightPrompt("echo \x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7Chi\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[9C\x1b[7Decho \x1b[36mhi\x1b[39m\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[9C", mark));
     try testing.expectEqual(PromptState.input, t.promptState());
     // Cursor moved left: the text after it still counts.
-    s.nextSlice("\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[8C\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7C");
+    s.nextSlice(comptime markRightPrompt("\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[8C\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7C", mark));
     try testing.expectEqual(PromptState.input, t.promptState());
     // Line cleared (ctrl-a ctrl-k).
-    s.nextSlice("\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C");
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    s.nextSlice(comptime markRightPrompt("\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C", mark));
+    try testing.expectEqual(empty, t.promptState());
     // `echo a\\` then Enter: a second line of the same command.
-    s.nextSlice("echo \x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7Ca\\\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[K\x1b[2C\x1b[Aecho \x1b[36;4ma\\\x1b[39;24m\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[2C");
+    s.nextSlice(comptime markRightPrompt("echo \x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[7Ca\\\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[K\x1b[2C\x1b[Aecho \x1b[36;4ma\\\x1b[39;24m\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[2C", mark));
     try testing.expectEqual(PromptState.input, t.promptState());
     // `b`, Enter: the command runs and a new empty prompt follows.
-    s.nextSlice("\x1b[?2004l\x1b[?2031l\x1b[>4;0m\x1b>\x1b[A\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[2C\x1b[36;4mb\x1b[39;24m\x0d\x1b[3C\x0d\x0a\x1b[m\x1b]133;C;cmdline_url=echo%20a%5C%0Ab\x1b\\\x1b[0 q\x1b]133;C\x07\x1b]0;echo a\\ b ~/s/p/g/2026-12-08-ghostty-auto-update-fixes\x1b\\\x1b[m\x0dab\x0d\x0a\x1b]133;D;0\x1b\\\x1b]133;D;0\x07\x1b[?25h\x1b[2m\xe2\x8f\x8e\x1b[m                                                                               \x0d\xe2\x8f\x8e \x0d\x1b[K\x1b[5 q\x1b]133;D\x07\x1b]133;A;click_events=1\x07\x1b]0;~/s/p/g/2026-12-08-ghostty-auto-update-fixes\x1b\\\x1b[m\x1b]11;?\x1b\\\x1b[6n\x1b[0c\x1b[?2004h\x1b[?2031h\x1b[>4;1m\x1b=\x1b[K\x1b]133;A;click_events=1\x1b\\L1 prompt\x0d\x0a> \x1b]133;B\x1b\\\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C");
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    s.nextSlice(comptime markRightPrompt("\x1b[?2004l\x1b[?2031l\x1b[>4;0m\x1b>\x1b[A\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x0d\x0a\x1b[2C\x1b[36;4mb\x1b[39;24m\x0d\x1b[3C\x0d\x0a\x1b[m\x1b]133;C;cmdline_url=echo%20a%5C%0Ab\x1b\\\x1b[0 q\x1b]133;C\x07\x1b]0;echo a\\ b ~/s/p/g/2026-12-08-ghostty-auto-update-fixes\x1b\\\x1b[m\x0dab\x0d\x0a\x1b]133;D;0\x1b\\\x1b]133;D;0\x07\x1b[?25h\x1b[2m\xe2\x8f\x8e\x1b[m                                                                               \x0d\xe2\x8f\x8e \x0d\x1b[K\x1b[5 q\x1b]133;D\x07\x1b]133;A;click_events=1\x07\x1b]0;~/s/p/g/2026-12-08-ghostty-auto-update-fixes\x1b\\\x1b[m\x1b]11;?\x1b\\\x1b[6n\x1b[0c\x1b[?2004h\x1b[?2031h\x1b[>4;1m\x1b=\x1b[K\x1b]133;A;click_events=1\x1b\\L1 prompt\x0d\x0a> \x1b]133;B\x1b\\\x1b[K\x0d\x1b[75CRIGHT\x0d\x1b[75C\x0d\x1b[2C", mark));
+    try testing.expectEqual(empty, t.promptState());
 }
 
-test "Terminal: promptState zsh 5.9 with RPROMPT" {
+fn replayZshRightPrompt(comptime mark: bool) !void {
     // Recorded from a real PTY (80 columns) with Ghostty's shell
     // integration; OSC 7/2 noise trimmed.
     const alloc = testing.allocator;
+    // An unmarked right prompt is indistinguishable from typed text.
+    const empty: PromptState = if (mark) .at_prompt else .input;
     var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 10 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();
 
     // Empty prompt; RPROMPT ends one column short of the edge.
-    s.nextSlice("\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;A;cl=line\x07% \x1b]133;B\x07\x1b[K\x1b[72CRIGHT\x1b[77D\x1b[5 q\x1b[?2004h");
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    s.nextSlice(comptime markRightPrompt("\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;A;cl=line\x07% \x1b]133;B\x07\x1b[K\x1b[72CRIGHT\x1b[77D\x1b[5 q\x1b[?2004h", mark));
+    try testing.expectEqual(empty, t.promptState());
     // Typed `echo hi`.
-    s.nextSlice("e\x08echo hi");
+    s.nextSlice(comptime markRightPrompt("e\x08echo hi", mark));
     try testing.expectEqual(PromptState.input, t.promptState());
     // Cursor moved left.
-    s.nextSlice("\x08\x08");
+    s.nextSlice(comptime markRightPrompt("\x08\x08", mark));
     try testing.expectEqual(PromptState.input, t.promptState());
     // Line cleared (ctrl-e ctrl-u): zsh overwrites with spaces.
-    s.nextSlice("\x1b[2C\x08\x08\x08\x08\x08\x08\x08       \x08\x08\x08\x08\x08\x08\x08");
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    s.nextSlice(comptime markRightPrompt("\x1b[2C\x08\x08\x08\x08\x08\x08\x08       \x08\x08\x08\x08\x08\x08\x08", mark));
+    try testing.expectEqual(empty, t.promptState());
     // `echo "a` then Enter: PS2 (k=s) holds the unfinished command.
-    s.nextSlice("e\x08echo \"a\x1b[5 q\x1b[?2004l\x0d\x0d\x0a\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;P;k=s\x07dquote> \x1b]133;B\x07\x1b[K\x1b[5 q\x1b[?2004h");
+    s.nextSlice(comptime markRightPrompt("e\x08echo \"a\x1b[5 q\x1b[?2004l\x0d\x0d\x0a\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;P;k=s\x07dquote> \x1b]133;B\x07\x1b[K\x1b[5 q\x1b[?2004h", mark));
     try testing.expectEqual(PromptState.input, t.promptState());
     // `b"`, Enter: the command runs and a new empty prompt follows.
-    s.nextSlice("b\x08b\"\x1b[5 q\x1b[?2004l\x0d\x0d\x0a\x1b]133;C\x07\x1b[0 qa\x0d\x0ab\x0d\x0a\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                                                                               \x0d \x0d\x1b]133;D;0\x07\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;A;cl=line\x07% \x1b]133;B\x07\x1b[K\x1b[72CRIGHT\x1b[77D\x1b[5 q\x1b[?2004h");
-    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    s.nextSlice(comptime markRightPrompt("b\x08b\"\x1b[5 q\x1b[?2004l\x0d\x0d\x0a\x1b]133;C\x07\x1b[0 qa\x0d\x0ab\x0d\x0a\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                                                                               \x0d \x0d\x1b]133;D;0\x07\x0d\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b]133;A;cl=line\x07% \x1b]133;B\x07\x1b[K\x1b[72CRIGHT\x1b[77D\x1b[5 q\x1b[?2004h", mark));
+    try testing.expectEqual(empty, t.promptState());
+}
+
+test "Terminal: promptState fish 4.9.2 with unmarked fish_right_prompt" {
+    try replayFishRightPrompt(false);
+}
+
+test "Terminal: promptState fish 4.9.2 with k=r marked fish_right_prompt" {
+    try replayFishRightPrompt(true);
+}
+
+test "Terminal: promptState zsh 5.9 with unmarked RPROMPT" {
+    try replayZshRightPrompt(false);
+}
+
+test "Terminal: promptState zsh 5.9 with k=r marked RPROMPT" {
+    try replayZshRightPrompt(true);
 }
 
 test "Terminal: promptState bash 5.3" {
@@ -16786,32 +16821,53 @@ test "Terminal: promptState needs OSC 133;B" {
 
 test "Terminal: promptState input wrapping and right prompt edge cases" {
     const alloc = testing.allocator;
-    var t = try init(testing.io, alloc, .{ .cols = 20, .rows = 4 });
+    var t = try init(testing.io, alloc, .{ .cols = 20, .rows = 6 });
     defer t.deinit(alloc);
     var s = t.vtStream();
     defer s.deinit();
 
-    // A wide-character right prompt is still a right prompt.
+    // An unmarked wide-character right prompt counts as input.
     s.nextSlice("\x1b]133;A\x07$ \x1b]133;B\x07\x1b[14C日本\r\x1b[2C");
+    try testing.expectEqual(PromptState.input, t.promptState());
+
+    // Marked with k=r it is prompt text.
+    s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+    s.nextSlice("\x1b[14C\x1b]133;P;k=r\x07日本\x1b]133;B\x07\r\x1b[2C");
     try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    // The closing B didn't move the input start past the typed text.
+    s.nextSlice("ls");
+    try testing.expectEqual(PromptState.input, t.promptState());
+
+    // A right prompt before the first B: where input starts is unknown.
+    s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ ");
+    s.nextSlice("\x1b[14C\x1b]133;P;k=r\x07日本\x1b]133;B\x07\r\x1b[2C");
+    try testing.expectEqual(PromptState.input, t.promptState());
 
     // Text right after the prompt that runs to the edge is typed input.
     s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
     s.nextSlice("abcdefghijklmnopqr");
     try testing.expectEqual(PromptState.input, t.promptState());
 
-    // A leading space then one long word to the edge: typed, whether the
-    // cursor is after it or moved back to the start.
-    s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
-    s.nextSlice(" /usr/local/bin");
-    try testing.expectEqual(PromptState.input, t.promptState());
-    s.nextSlice("\r\x1b[2C");
-    try testing.expectEqual(PromptState.input, t.promptState());
-
-    // Input that soft-wraps onto the next row is typed input even when
-    // the first row's tail looks like a right prompt.
+    // Input that soft-wraps onto the next row is typed input.
     s.nextSlice("\x1b]133;D\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
     s.nextSlice("              abcdx");
+    try testing.expectEqual(PromptState.input, t.promptState());
+}
+
+test "Terminal: promptState indented command near the right edge" {
+    // `    /usr/local/bin/fish` after `$ ` ends one column short of a
+    // 26-column edge with a wide gap before it: shaped like a right
+    // prompt, but typed.
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 26, .rows = 3 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    s.nextSlice("\x1b]133;A\x07$ \x1b]133;B\x07    /usr/local/bin/fish");
+    try testing.expectEqual(PromptState.input, t.promptState());
+    s.nextSlice("\r");
+    try testing.expectEqual(@as(usize, 0), t.screens.active.cursor.x);
     try testing.expectEqual(PromptState.input, t.promptState());
 }
 
