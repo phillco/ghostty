@@ -52,15 +52,17 @@ enum TabNav {
     }
 }
 
-/// The per-process socket. Datagrams are read on `queue` (main in the app) in arrival
-/// order; each comes with when the kernel queued it, in `ProcessInfo.systemUptime`
-/// seconds, so a press made while the main thread was busy still reads as early.
+/// The per-process socket. A private serial queue reads each datagram as it arrives and
+/// stamps it then (`ProcessInfo.systemUptime` seconds; Darwin's `AF_UNIX` sockets carry
+/// no kernel timestamps), then hands it to `queue` (main in the app) in arrival order, so
+/// a press made while the main thread was busy still reads as early.
 final class TabNavSocket {
     /// `~/.local/state/ghostty-nav`; tests point it elsewhere.
     static var defaultDirectory: String { NSHomeDirectory() + "/.local/state/ghostty-nav" }
 
     let path: String
     private let queue: DispatchQueue
+    private let reader = DispatchQueue(label: "ghostty.tab-nav.reader", qos: .userInteractive)
     private let handler: (TabNav.Command, TimeInterval) -> Void
     private var fd: Int32 = -1
     private var source: DispatchSourceRead?
@@ -101,8 +103,6 @@ final class TabNavSocket {
         let flags = fcntl(fd, F_GETFL)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-        var on: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &on, socklen_t(MemoryLayout<Int32>.size))
         // A held key at 50 ms queues a few datagrams behind a slow switch; never drop them.
         var size: Int32 = 64 * 1024
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
@@ -122,7 +122,7 @@ final class TabNavSocket {
         chmod(path, 0o600)
         self.fd = fd
 
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: reader)
         source.setEventHandler { [weak self] in self?.drain() }
         source.setCancelHandler { close(fd) }
         source.resume()
@@ -142,64 +142,16 @@ final class TabNavSocket {
         unlink(path)
     }
 
-    /// Reads every queued datagram, in order.
+    /// Reads every queued datagram, in order, stamping each as it's read; runs on `reader`.
     private func drain() {
-        while let (data, time) = receive() {
-            guard let command = TabNav.parse(data) else { continue }
-            handler(command, time)
-        }
-    }
-
-    private static let timebase: mach_timebase_info_data_t = {
-        var info = mach_timebase_info_data_t()
-        mach_timebase_info(&info)
-        return info
-    }()
-
-    /// One datagram and when the kernel queued it (else now); nil once empty.
-    private func receive() -> (Data, TimeInterval)? {
         var buffer = [UInt8](repeating: 0, count: 128)
-        // Room for one cmsghdr plus a UInt64, with alignment slack.
-        var control = [UInt8](repeating: 0, count: 64)
-        var controlLength = 0
-        let count = buffer.withUnsafeMutableBytes { bytes in
-            control.withUnsafeMutableBytes { controlBytes in
-                var iov = iovec(iov_base: bytes.baseAddress, iov_len: bytes.count)
-                return withUnsafeMutablePointer(to: &iov) { iovPointer -> Int in
-                    var message = msghdr()
-                    message.msg_iov = iovPointer
-                    message.msg_iovlen = 1
-                    message.msg_control = controlBytes.baseAddress
-                    message.msg_controllen = socklen_t(controlBytes.count)
-                    let n = recvmsg(fd, &message, 0)
-                    controlLength = Int(message.msg_controllen)
-                    return n
-                }
-            }
+        while true {
+            let count = buffer.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+            guard count >= 0 else { return }
+            let time = ProcessInfo.processInfo.systemUptime
+            guard let command = TabNav.parse(Data(buffer.prefix(count))) else { continue }
+            // Serial reader to one target queue: handled in arrival order.
+            queue.async { [handler] in handler(command, time) }
         }
-        guard count >= 0 else { return nil }
-        let time = Self.kernelTime(control: control, length: controlLength) ?? ProcessInfo.processInfo.systemUptime
-        return (Data(buffer.prefix(count)), time)
-    }
-
-    /// `SCM_TIMESTAMP_MONOTONIC`'s `mach_absolute_time`, as uptime seconds.
-    static func kernelTime(control: [UInt8], length: Int) -> TimeInterval? {
-        let headerSize = MemoryLayout<cmsghdr>.size
-        var offset = 0
-        while offset + headerSize <= min(length, control.count) {
-            let header = control.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: cmsghdr.self) }
-            let size = Int(header.cmsg_len)
-            guard size >= headerSize else { return nil }
-            // CMSG_DATA: the header rounded up to 4-byte alignment.
-            let dataOffset = offset + ((headerSize + 3) & ~3)
-            if header.cmsg_level == SOL_SOCKET, header.cmsg_type == SCM_TIMESTAMP_MONOTONIC,
-               dataOffset + 8 <= control.count {
-                let ticks = control.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: dataOffset, as: UInt64.self) }
-                let nanos = Double(ticks) * Double(timebase.numer) / Double(timebase.denom)
-                return nanos / 1e9
-            }
-            offset += (size + 3) & ~3
-        }
-        return nil
     }
 }

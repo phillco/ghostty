@@ -75,7 +75,7 @@ struct TabNavSocketTests {
         for _ in 0..<200 where received.snapshot.count < count { usleep(10_000) }
     }
 
-    @Test func deliversInOrderWithKernelTimes() throws {
+    @Test func deliversInOrderWithArrivalTimes() throws {
         let dir = makeDirectory()
         let received = Received()
         let socket = TabNavSocket(directory: dir, pid: 4242, queue: DispatchQueue(label: "nav-test")) {
@@ -95,9 +95,29 @@ struct TabNavSocketTests {
             .step(.next, repeating: false), .step(.next, repeating: true), .step(.next, repeating: true),
             .step(.previous, repeating: true), .commit,
         ])
-        // Kernel receive times, on the same clock as `systemUptime` and in order.
+        // Arrival times, on the same clock as `systemUptime` and in order.
         for (_, time) in items { #expect(time >= before - 0.001 && time <= after + 0.001) }
         #expect(zip(items, items.dropFirst()).allSatisfy { $0.1 <= $1.1 })
+    }
+
+    @Test func stampsArrivalWhileTheHandlerQueueIsBusy() throws {
+        let dir = makeDirectory()
+        let received = Received()
+        let queue = DispatchQueue(label: "nav-busy")
+        let socket = TabNavSocket(directory: dir, pid: 4246, queue: queue) { received.append(($0, $1)) }
+        try socket.start()
+        defer { socket.stop() }
+        // The main thread is busy switching tabs: the press must still read as early.
+        queue.suspend()
+        let sent = ProcessInfo.processInfo.systemUptime
+        #expect(send("next tap", to: socket.path) == 0)
+        usleep(200_000)
+        let resumed = ProcessInfo.processInfo.systemUptime
+        queue.resume()
+        wait(for: 1, in: received)
+        let time = try #require(received.snapshot.first?.1)
+        #expect(time >= sent - 0.001)
+        #expect(time < resumed - 0.1)
     }
 
     @Test func manyQueuedDatagramsAllArrive() throws {
