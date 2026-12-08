@@ -224,6 +224,34 @@ extension VerticalTabs {
     }
 }
 
+extension VerticalTabs.HistoryEntry {
+    /// This entry marked for why the Inbox lists it, not the tab's loudest
+    /// split: a working split beside a belled or unread sibling shows the
+    /// bell or unread dot the row is ranked by.
+    func showing(_ reason: VerticalTabs.InboxReason) -> Self {
+        var entry = self
+        switch reason {
+        case .awaiting:
+            entry.status = .awaiting
+        case .error:
+            entry.status = .error
+        case .working:
+            entry.status = .working
+        case .unread:
+            entry.status = nil
+            entry.edge = .unread
+            entry.bell = false
+        case .bell:
+            entry.status = nil
+            entry.edge = nil
+            entry.bell = true
+        case .finished:
+            if let status = entry.status, VerticalTabsAgentBadges.showsStatusDot(status) { entry.status = nil }
+        }
+        return entry
+    }
+}
+
 extension VerticalTabs.HistoryDisplay {
     /// Inbox triage keeps its status and unread marks whatever History hides.
     var forInbox: Self {

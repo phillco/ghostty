@@ -527,7 +527,7 @@ private struct DrawerRowMenu: View {
         if let owner {
             Button(owner.isPinned(id) ? "Unpin Tab" : "Pin Tab") { owner.togglePin(id) }
             if owner === store.host {
-                Button("Rename Tab…") { owner.beginRename(tab: id, surface: nil) }
+                Button("Rename Tab…") { owner.beginRename(tab: id) }
             }
             Divider()
             groupItems(owner)

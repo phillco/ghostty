@@ -255,6 +255,17 @@ struct VerticalTabsInboxTests {
         #expect(entry.needsRead)
     }
 
+    @Test func rowMarkFollowsTheInboxReason() {
+        var entry = VerticalTabs.HistoryEntry(id: window(0), title: "t")
+        entry.status = .working
+        let display = VerticalTabs.HistoryDisplay(unreadStyle: .none).forInbox
+        #expect(entry.showing(.bell).statusIndicator(display) == .bell)
+        #expect(entry.showing(.unread).statusIndicator(display) == .unread)
+        #expect(entry.showing(.awaiting).statusIndicator(display) == .status(.awaiting))
+        #expect(entry.showing(.working).statusIndicator(display) == .status(.working))
+        #expect(entry.showing(.finished).statusIndicator(display) == nil)
+    }
+
     // MARK: Header
 
     @Test func headerDropsPositionThenStepsWhenNarrow() {

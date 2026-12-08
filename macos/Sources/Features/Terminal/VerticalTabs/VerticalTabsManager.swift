@@ -658,7 +658,7 @@ final class VerticalTabsManager: NSObject {
         let items = VerticalTabs.inboxItems(attentionTabs())
         return items.compactMap { item in
             guard let window = owningHost(of: item.id)?.terminalWindow(item.id) else { return nil }
-            var row = VerticalTabs.InboxRow(item: item, entry: entry(window))
+            var row = VerticalTabs.InboxRow(item: item, entry: entry(window).showing(item.reason))
             row.entry.age = VerticalTabs.inboxAge(item, now: now)
             return row
         }

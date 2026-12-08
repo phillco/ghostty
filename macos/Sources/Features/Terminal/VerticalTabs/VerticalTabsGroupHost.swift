@@ -2108,11 +2108,20 @@ final class VerticalTabsGroupHost {
         return tabs.first { $0.id == id }?.focusedRowID
     }
 
-    /// Rename Tab… from elsewhere (the drawer): the row's inline editor, its group or project shown first.
-    func beginRename(tab id: ObjectIdentifier, surface surfaceID: UUID?) {
-        guard let rowID = rowID(tab: id, surface: surfaceID) else { return }
-        expandGroup(of: id)
-        store.renamingID = rowID
+    /// Rename Tab… from elsewhere (the drawer): always the tab's own name,
+    /// never a split's. A whole-tab row edits inline; a tab drawn as split
+    /// rows (whose inline edit renames that split) gets Ghostty's Change Tab
+    /// Title prompt once it's selected.
+    func beginRename(tab id: ObjectIdentifier) {
+        if paneRefs[.tab(id)] != nil {
+            expandGroup(of: id)
+            store.renamingID = .tab(id)
+            return
+        }
+        guard let controller = (windowsByID[id] ?? terminalWindow(id))?.terminalController,
+              focusTab(id, surface: nil, policy: .explicit) else { return }
+        // After the switch `focusTab` queues, so the sheet attaches to a shown window.
+        DispatchQueue.main.async { DispatchQueue.main.async { controller.promptTabTitle() } }
     }
 
     func copyText(_ string: String) { copyToPasteboard(string) }
