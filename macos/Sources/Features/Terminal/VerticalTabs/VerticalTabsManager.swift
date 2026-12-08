@@ -180,6 +180,14 @@ final class VerticalTabsManager: NSObject {
         ) { [weak self] _ in
             self?.cancelScrub()
         })
+        // Another window (another group, a panel) took over: the scrub is
+        // dropped, never landed later over it.
+        observers.append(center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] n in
+            guard let self, let host = scrubHost, let window = n.object as? NSWindow else { return }
+            if window.tabGroup == nil || window.tabGroup !== host.tabGroup { cancelScrub() }
+        })
 
         // Acknowledging a reply needs to know which split is visibly focused.
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
@@ -310,7 +318,10 @@ final class VerticalTabsManager: NSObject {
     func select(_ shortcut: VerticalTabs.Shortcut, in tabGroup: NSWindowTabGroup) -> Bool {
         guard isEnabled else { return false }
         if shortcut == .previous || shortcut == .next {
-            return step(shortcut, kind: .tap, in: tabGroup, at: Self.inputTime())
+            // A held keybind's repeats scrub, like the nav socket's `repeat`.
+            let event = NSApp.currentEvent
+            let held = event?.type == .keyDown && event?.isARepeat == true
+            return step(shortcut, kind: held ? .hold : .tap, in: tabGroup, at: Self.inputTime())
         }
         // A number picks outright: any scrub is dropped, not landed.
         cancelScrub()
@@ -399,7 +410,22 @@ final class VerticalTabsManager: NSObject {
     /// to dispatch (readdressed to the landing window). Modifier-only
     /// changes aren't key downs; previous/next chords keep scrubbing.
     @MainActor func commitScrub(before event: NSEvent) -> NSEvent {
-        guard scrubHost != nil, event.type == .keyDown, !isNavigationKey(event) else { return event }
+        guard let host = scrubHost, event.type == .keyDown else { return event }
+        switch keyRole(event) {
+        case .step:
+            return event
+        case .pick:
+            // Cmd+N picks outright: the scrub is dropped, not visited first.
+            cancelScrub()
+            return event
+        case .other:
+            break
+        }
+        // A key for another window (a panel, another group) isn't the scrub's.
+        guard let window = event.window, window.tabGroup != nil, window.tabGroup === host.tabGroup else {
+            cancelScrub()
+            return event
+        }
         commitScrub()
         guard let key = NSApp.keyWindow, event.window !== key else { return event }
         return NSEvent.keyEvent(
@@ -409,17 +435,38 @@ final class VerticalTabsManager: NSObject {
             isARepeat: event.isARepeat, keyCode: event.keyCode) ?? event
     }
 
-    /// Whether `event` is a previous/next tab chord: a Ghostty `previous_tab`/
-    /// `next_tab` binding, or Window › Show Previous/Next Tab's equivalent.
-    @MainActor private func isNavigationKey(_ event: NSEvent) -> Bool {
+    private enum KeyRole {
+        /// previous/next: the scrub goes on.
+        case step
+        /// goto_tab / last_tab: an outright pick.
+        case pick
+        case other
+    }
+
+    private static let pickActions = (1...9).map { "goto_tab:\($0)" } + ["last_tab"]
+
+    /// What a key does to a scrub: a previous/next chord (a Ghostty binding,
+    /// or Window › Show Previous/Next Tab's equivalent), a tab pick, or anything else.
+    @MainActor private func keyRole(_ event: NSEvent) -> KeyRole {
         if let surface = (NSApp.keyWindow as? TerminalWindow)?.terminalController?.focusedSurface?.surfaceModel {
             var key = event.ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
-            let bound = (event.characters ?? "").withCString { text in
+            let role: KeyRole? = (event.characters ?? "").withCString { text in
                 key.text = text
-                return ["next_tab", "previous_tab"].contains { surface.keyBindingFlags(key, matching: $0) != nil }
+                if ["next_tab", "previous_tab"].contains(where: { surface.keyBindingFlags(key, matching: $0) != nil }) {
+                    return .step
+                }
+                if Self.pickActions.contains(where: { surface.keyBindingFlags(key, matching: $0) != nil }) {
+                    return .pick
+                }
+                return nil
             }
-            if bound { return true }
+            if let role { return role }
         }
+        return isMenuNavigationKey(event) ? .step : .other
+    }
+
+    /// Window › Show Previous/Next Tab's key equivalent.
+    private func isMenuNavigationKey(_ event: NSEvent) -> Bool {
         let actions: Set<Selector> = [#selector(NSWindow.selectNextTab(_:)), #selector(NSWindow.selectPreviousTab(_:))]
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
