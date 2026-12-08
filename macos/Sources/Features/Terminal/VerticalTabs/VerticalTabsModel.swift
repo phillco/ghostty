@@ -371,6 +371,13 @@ enum VerticalTabs {
         /// the selection itself is hidden: then they step into the hidden
         /// rows (selecting one expands its group).
         func tab(for shortcut: Shortcut) -> Tab? {
+            tab(for: shortcut, from: nil)
+        }
+
+        /// Like `tab(for:)`, but previous/next step from tab `from` (a
+        /// scrub's highlight) rather than the selected tab. A `from` no
+        /// longer listed falls back to the selection.
+        func tab(for shortcut: Shortcut, from: ObjectIdentifier?) -> Tab? {
             switch shortcut {
             case .last:
                 return numbered.last
@@ -380,7 +387,8 @@ enum VerticalTabs {
                 return list[min(n - 1, list.count - 1)]
             case .previous, .next:
                 let list = visual
-                guard let index = list.firstIndex(where: \.isSelected) else {
+                let start = from.flatMap { id in list.firstIndex { $0.id == id } }
+                guard let index = start ?? list.firstIndex(where: \.isSelected) else {
                     return list.first { !hidden.contains($0.id) } ?? list.first
                 }
                 let step = shortcut == .next ? 1 : -1
