@@ -276,21 +276,23 @@ enum ClarcReady {
         json["frontend"] as? String == "ag" || json["agent"] as? String == "agy"
     }
 
-    /// Pid of the live `ag` whose `.ready` is ours and names `tty`.
-    static func agPID(tty: String) -> Int32? {
+    /// True when `pid`'s `.ready` file is ours, identifies `ag`, and names `tty`.
+    /// Looks up `readyPath(pid:)` directly without scanning `directory`.
+    static func isAgReady(pid: Int32, tty: String) -> Bool {
+        guard let (data, owner) = try? readOwned(readyPath(pid: pid)) else { return false }
+        return checkAgReady(data: data, ownerUID: owner, myUID: getuid(), pid: pid, tty: tty)
+    }
+
+    /// Trust check for `isAgReady(pid:tty:)`, separated for tests.
+    static func checkAgReady(data: Data, ownerUID: uid_t, myUID: uid_t, pid: Int32, tty: String) -> Bool {
         let want = bareTTY(tty)
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
-        for name in files where name.hasPrefix("claude-clarc-") && name.hasSuffix(".ready") {
-            guard let pid = Int32(name.dropFirst(13).dropLast(6)),
-                  let (data, owner) = try? readOwned("\(directory)/\(name)"), owner == getuid(),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  isAg(ready: json),
-                  (json["pid"] as? NSNumber)?.int32Value == pid,
-                  (json["tty"] as? String).map(bareTTY) == want,
-                  ForegroundJob.process(pid)?.isAg == true else { continue }
-            return pid
-        }
-        return nil
+        guard !want.isEmpty,
+              ownerUID == myUID,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              isAg(ready: json),
+              (json["pid"] as? NSNumber)?.int32Value == pid,
+              (json["tty"] as? String).map(bareTTY) == want else { return false }
+        return true
     }
 
     static func bareTTY(_ tty: String) -> String {
@@ -429,6 +431,7 @@ enum ForegroundJob {
     }
 
     static func group(_ pgid: Int32) -> [Process] {
+        guard pgid > 0 else { return [] }
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pgid]
         var size = 0
         guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [] }
@@ -488,6 +491,43 @@ enum ForegroundJob {
             cur = parent.ppid
         }
         return !members.contains { !ancestors.contains($0.pid) && readsTTY($0.pid) }
+    }
+
+    /// Returns the sole foreground `ag` pid in `foregroundPGID` on `tty`, verifying its
+    /// `.ready` file directly by pid without scanning `/tmp`. Returns `nil` immediately
+    /// without touching the filesystem when the foreground group contains no live `ag`.
+    static func onlyAgPID(foregroundPGID: Int32, tty: String) -> Int32? {
+        let members = group(foregroundPGID)
+        guard members.contains(where: \.isAg) else { return nil }
+        let device = "/dev/" + ClarcReady.bareTTY(tty)
+        var stdinCache: [Int32: Bool] = [:]
+        return onlyAgPID(
+            foregroundPGID: foregroundPGID,
+            group: members,
+            lookup: process,
+            readsTTY: { pid in
+                if let cached = stdinCache[pid] { return cached }
+                let reads = stdinPath(pid) == device
+                stdinCache[pid] = reads
+                return reads
+            },
+            isReady: { ClarcReady.isAgReady(pid: $0, tty: tty) })
+    }
+
+    static func onlyAgPID(
+        foregroundPGID: Int32,
+        group members: [Process],
+        lookup: (Int32) -> Process? = { _ in nil },
+        readsTTY: (Int32) -> Bool,
+        isReady: (Int32) -> Bool
+    ) -> Int32? {
+        for member in members where member.isAg && member.pgid == foregroundPGID {
+            guard isReady(member.pid),
+                  isOnly(agPID: member.pid, foregroundPGID: foregroundPGID, group: members,
+                         lookup: lookup, readsTTY: readsTTY) else { continue }
+            return member.pid
+        }
+        return nil
     }
 }
 

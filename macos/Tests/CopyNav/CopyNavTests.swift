@@ -166,6 +166,19 @@ struct ClarcReadyTests {
         #expect(!ClarcReady.isAg(ready: ["frontend": "AG"]))
         #expect(!ClarcReady.isAg(ready: [:]))
     }
+
+    @Test func checkAgReadyValidatesOwnerPidTtyAndFrontend() {
+        #expect(ClarcReady.checkAgReady(data: ready(), ownerUID: 501, myUID: 501, pid: 42, tty: "/dev/ttys012"))
+        #expect(ClarcReady.checkAgReady(data: ready(), ownerUID: 501, myUID: 501, pid: 42, tty: "ttys012"))
+        #expect(!ClarcReady.checkAgReady(data: ready(), ownerUID: 0, myUID: 501, pid: 42, tty: "ttys012"))
+        #expect(!ClarcReady.checkAgReady(data: ready(pid: 43), ownerUID: 501, myUID: 501, pid: 42, tty: "ttys012"))
+        #expect(!ClarcReady.checkAgReady(data: ready(), ownerUID: 501, myUID: 501, pid: 42, tty: "ttys013"))
+        #expect(!ClarcReady.checkAgReady(data: ready(), ownerUID: 501, myUID: 501, pid: 42, tty: ""))
+        let claude = Data(#"{"v":1,"pid":42,"agent":"claude","tty":"/dev/ttys012"}"#.utf8)
+        #expect(!ClarcReady.checkAgReady(data: claude, ownerUID: 501, myUID: 501, pid: 42, tty: "ttys012"))
+        let frontendAg = Data(#"{"v":1,"pid":42,"frontend":"ag","agent":"claude","tty":"/dev/ttys012"}"#.utf8)
+        #expect(ClarcReady.checkAgReady(data: frontendAg, ownerUID: 501, myUID: 501, pid: 42, tty: "ttys012"))
+    }
 }
 
 /// A fake `ag` on a real Unix socket in a private directory.
@@ -287,6 +300,29 @@ struct ClarcSocketTests {
             try CopyResolver.resolve(pid: ag.pid, tty: "ttys099", line: Data("{\"id\":\"x\"}\n".utf8), id: "x",
                                      deadline: Date(timeIntervalSinceNow: 1))
         }
+    }
+
+    @Test func isAgReadyLooksUpByPidWithoutListingDirectory() throws {
+        let dir = "/tmp/cnt-direct-\(UUID().uuidString.prefix(8))"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer {
+            chmod(dir, 0o700)
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+        let pid: Int32 = 4242
+        let ready: [String: Any] = ["pid": pid, "tty": "/dev/ttys099", "frontend": "ag"]
+        try JSONSerialization.data(withJSONObject: ready)
+            .write(to: URL(fileURLWithPath: "\(dir)/claude-clarc-\(pid).ready"))
+        // Execute-only directory: direct path open succeeds, directory enumeration fails.
+        #expect(chmod(dir, 0o111) == 0)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: dir)) == nil)
+
+        ClarcReady.directory = dir
+        defer { ClarcReady.directory = "/tmp" }
+        #expect(ClarcReady.isAgReady(pid: pid, tty: "ttys099"))
+        #expect(ClarcReady.isAgReady(pid: pid, tty: "/dev/ttys099"))
+        #expect(!ClarcReady.isAgReady(pid: pid, tty: "ttys098"))
+        #expect(!ClarcReady.isAgReady(pid: pid + 1, tty: "ttys099"))
     }
 }
 
@@ -540,6 +576,54 @@ struct ForegroundJobTests {
             foregroundPGID: 100,
             group: [login, fish, ag],
             readsTTY: { [100, 101].contains($0) }))
+    }
+
+    @Test func onlyAgPIDChecksCandidatesDirectlyWithoutTouchingReadyForNonAgGroups() {
+        let uid = getuid()
+        let login = ForegroundJob.Process(pid: 100, ppid: 50, pgid: 100, uid: uid, comm: "login")
+        let fish = ForegroundJob.Process(pid: 101, ppid: 100, pgid: 100, uid: uid, comm: "fish")
+        let ag = ForegroundJob.Process(pid: 102, ppid: 101, pgid: 100, uid: uid, comm: "ag")
+        let innerAg = ForegroundJob.Process(pid: 103, ppid: 102, pgid: 100, uid: uid, comm: "ag")
+        let editor = ForegroundJob.Process(pid: 104, ppid: 102, pgid: 100, uid: uid, comm: "nvim")
+
+        // Non-ag foreground group never probes `.ready` or tty fds.
+        var readyChecks: [Int32] = []
+        var ttyChecks: [Int32] = []
+        #expect(ForegroundJob.onlyAgPID(
+            foregroundPGID: 100,
+            group: [login, fish],
+            readsTTY: { ttyChecks.append($0); return true },
+            isReady: { readyChecks.append($0); return true }) == nil)
+        #expect(readyChecks.isEmpty && ttyChecks.isEmpty)
+
+        // Restored tab with live ready ag resolves directly by pid.
+        #expect(ForegroundJob.onlyAgPID(
+            foregroundPGID: 100,
+            group: [login, fish, ag],
+            readsTTY: { [100, 101, 102].contains($0) },
+            isReady: { readyChecks.append($0); return $0 == 102 }) == 102)
+        #expect(readyChecks == [102])
+
+        // Non-ready process named `ag` (e.g. The Silver Searcher) is rejected.
+        #expect(ForegroundJob.onlyAgPID(
+            foregroundPGID: 100,
+            group: [login, fish, ag],
+            readsTTY: { [100, 101, 102].contains($0) },
+            isReady: { _ in false }) == nil)
+
+        // Foreground editor sharing tty rejects ag.
+        #expect(ForegroundJob.onlyAgPID(
+            foregroundPGID: 100,
+            group: [login, fish, ag, editor],
+            readsTTY: { [100, 101, 102, 104].contains($0) },
+            isReady: { $0 == 102 }) == nil)
+
+        // Nested ag in the same group selects the inner ag (outer is its ancestor).
+        #expect(ForegroundJob.onlyAgPID(
+            foregroundPGID: 100,
+            group: [login, fish, ag, innerAg],
+            readsTTY: { [100, 101, 102, 103].contains($0) },
+            isReady: { [102, 103].contains($0) }) == 103)
     }
 }
 

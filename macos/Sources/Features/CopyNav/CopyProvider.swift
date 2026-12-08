@@ -85,9 +85,9 @@ enum AgComposerKeys {
         // A composer selection (OSC 7337 prompt-sel) is `ag`'s to copy or cut.
         guard !ghostty_surface_has_terminal_selection(surface),
               ghostty_surface_kitty_keyboard_flags(surface) == 0,
-              let tty = model.ttyName, let pid = ClarcReady.agPID(tty: tty),
-              let fg = model.foregroundPID,
-              ForegroundJob.isOnly(agPID: pid, foregroundPGID: Int32(fg), tty: tty) else { return false }
+              let fg = model.foregroundPID.flatMap(Int32.init(exactly:)),
+              let tty = model.ttyName,
+              ForegroundJob.onlyAgPID(foregroundPGID: fg, tty: tty) != nil else { return false }
         let action = key == "c" ? "text:\\x1b[99;9u" : "text:\\x1b[120;9u"
         return ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
     }
