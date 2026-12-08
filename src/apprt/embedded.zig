@@ -1937,6 +1937,21 @@ pub const CAPI = struct {
         return surface.core_surface.child_exited;
     }
 
+    /// Whether the surface's shell is at a prompt (see
+    /// `terminal.Terminal.PromptState`). Matches ghostty_prompt_state_e.
+    export fn ghostty_surface_prompt_state(surface: *Surface) c_int {
+        return switch (surface.core_surface.promptState()) {
+            .at_prompt => 0,
+            .busy => 1,
+            .no_integration => 2,
+        };
+    }
+
+    /// Returns true if the alternate screen is active.
+    export fn ghostty_surface_is_alternate_screen(surface: *Surface) bool {
+        return surface.core_surface.isAlternateScreen();
+    }
+
     /// Returns true if the surface has a selection.
     /// The current Kitty keyboard protocol flags; 0 when it's inactive.
     export fn ghostty_surface_kitty_keyboard_flags(surface: *Surface) u8 {

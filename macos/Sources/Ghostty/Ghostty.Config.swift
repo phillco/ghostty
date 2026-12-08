@@ -876,6 +876,25 @@ extension Ghostty {
             return AutoUpdateChannel(rawValue: str) ?? defaultValue
         }
 
+        var autoUpdateIdleRelaunch: Bool {
+            guard let config = self.config else { return false }
+            var v = false
+            let key = "auto-update-idle-relaunch"
+            _ = ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8)))
+            return v
+        }
+
+        /// Clamped to 1...120.
+        var autoUpdateIdleMinutes: Int {
+            let defaultValue: UInt32 = 10
+            var v = defaultValue
+            if let config = self.config {
+                let key = "auto-update-idle-minutes"
+                if !ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) { v = defaultValue }
+            }
+            return min(max(Int(v), 1), 120)
+        }
+
         var autoSecureInput: Bool {
             guard let config = self.config else { return true }
             var v = false

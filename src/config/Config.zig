@@ -4335,6 +4335,25 @@ term: []const u8 = "xterm-ghostty",
 /// This only works on macOS since only macOS has an auto-update feature.
 @"auto-update-channel": ?build_config.ReleaseChannel = null,
 
+/// Restart into a ready update by itself once the Mac has been idle for
+/// `auto-update-idle-minutes`. Covers downloaded Sparkle updates and, for
+/// local builds, clean Release builds staged by `ghostty-rebuild`.
+///
+/// The restart never happens while any tab is running something other than
+/// an idle shell or a resumable, idle `ag` session: an active tab pauses it.
+///
+/// Changing this value at runtime takes effect immediately.
+///
+/// This only works on macOS.
+@"auto-update-idle-relaunch": bool = false,
+
+/// How many minutes without keyboard or pointer input before
+/// `auto-update-idle-relaunch` restarts into a ready update. Clamped to
+/// 1 through 120.
+///
+/// This only works on macOS.
+@"auto-update-idle-minutes": u32 = 10,
+
 /// This is set by the CLI parser for deinit.
 _arena: ?ArenaAllocator = null,
 

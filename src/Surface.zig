@@ -1023,6 +1023,22 @@ pub fn needsConfirmQuit(self: *Surface) bool {
     };
 }
 
+/// Whether the shell is at a prompt, busy, or has no shell integration.
+/// A surface whose child exited counts as at a prompt: nothing can be lost.
+pub fn promptState(self: *Surface) terminal.Terminal.PromptState {
+    if (self.child_exited) return .at_prompt;
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal.promptState();
+}
+
+/// True if the alternate screen (full-screen programs) is active.
+pub fn isAlternateScreen(self: *Surface) bool {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal.screens.active_key == .alternate;
+}
+
 /// Called from the app thread to handle mailbox messages to our specific
 /// surface.
 pub fn handleMessage(self: *Surface, msg: Message) !void {

@@ -2305,6 +2305,31 @@ pub const SemanticPrompt = enum {
     command,
 };
 
+/// Whether the shell is waiting at a prompt, as far as OSC 133 can tell.
+pub const PromptState = enum {
+    /// Semantic prompt marks were seen and the cursor is at a prompt.
+    at_prompt,
+    /// Semantic prompt marks were seen but the cursor is in output (or
+    /// on the alternate screen): something is running.
+    busy,
+    /// No semantic prompt marks were ever seen: no shell integration.
+    no_integration,
+};
+
+/// See `PromptState`. Marks count from either screen, so a full-screen
+/// program started from an integrated shell reads as busy.
+pub fn promptState(self: *Terminal) PromptState {
+    const seen = seen: {
+        for ([_]ScreenSet.Key{ .primary, .alternate }) |key| {
+            const screen = self.screens.get(key) orelse continue;
+            if (screen.semantic_prompt.seen) break :seen true;
+        }
+        break :seen false;
+    };
+    if (!seen) return .no_integration;
+    return if (self.cursorIsAtPrompt()) .at_prompt else .busy;
+}
+
 /// Returns true if the cursor is currently at a prompt. Another way to look
 /// at this is it returns false if the shell is currently outputting something.
 /// This requires shell integration (semantic prompt integration).
@@ -16573,6 +16598,34 @@ test "Terminal: cursorIsAtPrompt" {
     try t.linefeed();
     try t.semanticPrompt(.init(.prompt_start));
     try testing.expect(t.cursorIsAtPrompt());
+}
+
+test "Terminal: promptState" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    try testing.expectEqual(PromptState.no_integration, t.promptState());
+    for ("hello") |c| try t.print(c);
+    try testing.expectEqual(PromptState.no_integration, t.promptState());
+
+    try t.linefeed();
+    t.carriageReturn();
+    try t.semanticPrompt(.init(.prompt_start));
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    for ("$ ") |c| try t.print(c);
+    try t.semanticPrompt(.init(.end_prompt_start_input));
+    try testing.expectEqual(PromptState.at_prompt, t.promptState());
+    try t.semanticPrompt(.init(.end_input_start_output));
+    try t.linefeed();
+    try testing.expectEqual(PromptState.busy, t.promptState());
+
+    // A full-screen program is busy, never "no integration".
+    try t.switchScreenMode(.@"1049", true);
+    try testing.expectEqual(PromptState.busy, t.promptState());
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expectEqual(PromptState.busy, t.promptState());
 }
 
 test "Terminal: cursorIsAtPrompt alternate screen" {
