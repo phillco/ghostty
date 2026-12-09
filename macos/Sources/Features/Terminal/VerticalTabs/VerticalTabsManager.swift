@@ -652,7 +652,8 @@ final class VerticalTabsManager: NSObject {
             window.terminalViewContainerForVerticalTabs?.leadingInset = inset
         }
         // Rows first, then the move: the sidebar's first frame in this window
-        // already shows this tab selected.
+        // already shows this tab selected. AppKit is still selecting it here:
+        // any native reorder this wants runs on a later turn (GH #8).
         host.refresh()
         // The dwell (or none) for this arrival is known now.
         evaluateAck()

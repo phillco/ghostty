@@ -419,6 +419,12 @@ final class VerticalTabsGroupHost {
     /// Set while we reorder the tab group: its windows' KVO, main/key and
     /// focus notifications are moves, not changes or picks, and are ignored.
     private(set) var isReordering = false
+    /// The native order the sidebar wants, applied once AppKit is done
+    /// selecting (see `VerticalTabs.DeferredReorder`). Until then the
+    /// sidebar already shows it.
+    private let deferredReorder = VerticalTabs.DeferredReorder<ObjectIdentifier>()
+    /// Set while the deferred pass runs: only then may a refresh move windows.
+    private var reorderingNow = false
 
     /// The latest snapshot, in tab group order.
     private(set) var tabs: [VerticalTabs.Tab] = []
@@ -496,6 +502,7 @@ final class VerticalTabsGroupHost {
         view.translatesAutoresizingMaskIntoConstraints = false
         hostingView = view
         store.host = self
+        deferredReorder.perform = { [weak self] in self?.performDeferredReorder() }
 
         middleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .otherMouseUp]) {
             [weak self] event in
@@ -514,6 +521,7 @@ final class VerticalTabsGroupHost {
     }
 
     func tearDown() {
+        deferredReorder.cancel()
         endScrubTimer()
         manager.reportTabGroups(nil, from: self)
         windowsObservation?.invalidate()
@@ -615,7 +623,12 @@ final class VerticalTabsGroupHost {
         pendingWindowsRefresh = false
         sessionCache = [:]
         guard let tabGroup else { return }
-        let windows = tabGroup.windows.compactMap { $0 as? TerminalWindow }
+        let liveWindows = tabGroup.windows.compactMap { $0 as? TerminalWindow }
+        let liveOrder = liveWindows.map(ObjectIdentifier.init)
+        // In the order a pending reorder will leave them: the sidebar shows
+        // it now, and everything below plans from it.
+        let liveByID = Dictionary(liveWindows.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { a, _ in a })
+        let windows = deferredReorder.ordered(liveOrder).compactMap { liveByID[$0] }
         let selectedWindow = tabGroup.selectedWindow
         let observedAt = Date()
         settlePendingSelection(windows: windows)
@@ -734,12 +747,22 @@ final class VerticalTabsGroupHost {
         let pinnedOrder = pinSections.pinned.map(\.id)
         arrangement = syncGroups(pinned: pinnedOrder)
         if enforceOrder, !isReordering,
-           arrangement.pinned != pinnedOrder || arrangement.native != tabs.map(\.id) {
+           arrangement.pinned != pinnedOrder || arrangement.native != liveOrder {
             applyPins(arrangement)
-            reorderTabGroup(to: arrangement.native)
+            // Never now from an ordinary refresh: it may be running inside
+            // AppKit's selection of a window (GH #8). Only the deferred pass,
+            // which recomputed this from the live tab group, moves windows.
+            if reorderingNow {
+                deferredReorder.cancel()
+                reorderTabGroup(to: arrangement.native)
+            } else {
+                deferredReorder.request(arrangement.native)
+            }
             refresh(enforceOrder: false)
             return
         }
+        // The windows already stand as wanted: nothing left to move.
+        if enforceOrder, deferredReorder.isPending, arrangement.native == liveOrder { deferredReorder.cancel() }
         let settings = manager.settings
         let byProject = groupsByProject
         let icons = VerticalTabsProjectIconStore.shared
@@ -1229,7 +1252,8 @@ final class VerticalTabsGroupHost {
             saveGroups(arrangement, renaming: renaming, prepare: prepare)
             // After the save: its pruning of Open's order must see new groups.
             clearPlacements(in: arrangement)
-            reorderTabGroup(to: arrangement.native)
+            // Deferred like every reorder; the refresh below already shows it.
+            deferredReorder.request(arrangement.native)
         }
         refresh(enforceOrder: false)
         // Every window shares Open's order.
@@ -2427,10 +2451,29 @@ final class VerticalTabsGroupHost {
 
     // MARK: Tab group order
 
+    /// The deferred reorder's pass, on a main-queue turn of its own: a full
+    /// refresh from the tab group as it is now (tabs opened, closed or
+    /// regrouped since, pins, the selection) works out the order afresh and
+    /// moves the windows there. Gone groups, a reorder already underway, or
+    /// an order already met move nothing.
+    private func performDeferredReorder() {
+        guard tabGroup != nil, !isReordering else {
+            deferredReorder.cancel()
+            return
+        }
+        reorderingNow = true
+        defer { reorderingNow = false }
+        refresh()
+        // Whatever the refresh decided, this request is settled; a later
+        // change requests again.
+        deferredReorder.cancel()
+    }
+
     /// Puts the tab group in `order` with the fewest window moves (see
     /// `VerticalTabs.minimalMoves`), keeping the selected tab still when it
     /// can. Window notifications for this group are ignored meanwhile: the
-    /// caller refreshes once afterwards.
+    /// caller refreshes once afterwards. Only `performDeferredReorder` gets
+    /// here: never call it from a selection, main/key or new-tab callback.
     private func reorderTabGroup(to order: [ObjectIdentifier]) {
         guard let tabGroup else { return }
         let current = tabGroup.windows.map(ObjectIdentifier.init)

@@ -89,3 +89,67 @@ extension VerticalTabs {
         return result
     }
 }
+
+extension VerticalTabs {
+    /// `desired` brought up to date with the tab group as it is now (`live`):
+    /// tabs closed since are dropped, and tabs added since sit right after
+    /// the live tab before them (first when none), so a new tab stays where
+    /// AppKit opened it relative to its neighbor.
+    static func reconcilingOrder<Element: Hashable>(_ desired: [Element], live: [Element]) -> [Element] {
+        let alive = Set(live)
+        var result: [Element] = []
+        var placed = Set<Element>()
+        for element in desired where alive.contains(element) && placed.insert(element).inserted {
+            result.append(element)
+        }
+        guard result.count < alive.count else { return result }
+        for (position, element) in live.enumerated() where !placed.contains(element) {
+            let previous = live[..<position].last
+            let index = previous.flatMap { result.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            result.insert(element, at: index)
+            placed.insert(element)
+        }
+        return result
+    }
+
+    /// A native tab order the sidebar wants, applied on a later main-queue
+    /// turn instead of now. Selection, main/key and new-tab callbacks all run
+    /// while AppKit is still selecting a window; removing and re-adding the
+    /// group's windows then throws inside `NSWindowStackController` (GH #8).
+    ///
+    /// Requests coalesce: the latest order wins, and one pass runs for any
+    /// number of them. The pass (`perform`) reads the tab group afresh.
+    final class DeferredReorder<Element: Hashable> {
+        /// The order wanted last; nil once applied or dropped.
+        private(set) var pending: [Element]?
+        private var scheduled = false
+        private let schedule: (@escaping () -> Void) -> Void
+        /// The pass: recompute the order from the live tab group and apply it.
+        var perform: (() -> Void)?
+
+        init(schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+            self.schedule = schedule
+        }
+
+        var isPending: Bool { pending != nil }
+
+        func request(_ order: [Element]) {
+            pending = order
+            guard !scheduled else { return }
+            scheduled = true
+            schedule { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                guard self.pending != nil else { return }
+                self.perform?()
+            }
+        }
+
+        /// `live` as the pending order would leave it (unchanged when none).
+        func ordered(_ live: [Element]) -> [Element] {
+            pending.map { VerticalTabs.reconcilingOrder($0, live: live) } ?? live
+        }
+
+        func cancel() { pending = nil }
+    }
+}
