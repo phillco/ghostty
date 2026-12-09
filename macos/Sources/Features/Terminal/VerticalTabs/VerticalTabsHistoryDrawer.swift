@@ -760,8 +760,21 @@ private struct DrawerActionsButton: NSViewRepresentable {
 
         @MainActor @objc func click(_ sender: NSButton) {
             guard let menu = menu?() else { return }
-            let below = sender.isFlipped ? sender.bounds.maxY + 4 : sender.bounds.minY - 4
-            menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.minX, y: below), in: sender)
+            // The drawer sits at the sidebar's foot: open upward when the
+            // menu wouldn't fit below (it would scroll, cut off).
+            let height = menu.size.height
+            let screenRect = sender.window?.convertToScreen(sender.convert(sender.bounds, to: nil))
+            let floor = sender.window?.screen?.visibleFrame.minY ?? 0
+            let up = screenRect.map { $0.minY - 4 - height < floor } ?? false
+            // `at` is the menu's top-left corner, in the button's coordinates.
+            let gap: CGFloat = 4
+            let y: CGFloat = switch (up, sender.isFlipped) {
+            case (false, true): sender.bounds.maxY + gap
+            case (false, false): sender.bounds.minY - gap
+            case (true, true): sender.bounds.minY - gap - height
+            case (true, false): sender.bounds.maxY + gap + height
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.minX, y: y), in: sender)
         }
     }
 }
