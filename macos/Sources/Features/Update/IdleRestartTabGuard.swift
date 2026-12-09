@@ -10,7 +10,7 @@ import Darwin
 ///   so it blocks);
 /// - an idle `ag` session that resumes after the restart: login shell plus `ag` alone on
 ///   the tty, window restoration on and this surface's window in the snapshot, a resume
-///   record that runs `ag`, and `ag` itself reporting no open dialog. Unless `ag` says
+///   record `ag` owns, and `ag` itself reporting no open dialog. Unless `ag` says
 ///   `ag -r` will resume this session (`persistsDrafts`), its draft, attachments and
 ///   queued steers must be empty and no turn may be running; when it does, a turn that's
 ///   thinking or running a tool also passes, since its detached host survives the
@@ -179,21 +179,18 @@ enum IdleRestartTabGuard {
 
     /// Reads resume records and asks `ag` for its state; injectable for tests.
     protocol AgProbe {
-        /// The command field of `~/.local/state/ghostty-resume/<surface>`, if any.
-        func resumeCommand(surfaceID: UUID) -> String?
+        /// This surface's resume record (`SurfaceResumeRecord.directory()`), if any.
+        func resumeRecord(surfaceID: UUID) -> SurfaceResumeRecord?
         /// Nil when `ag` can't be reached or trusted in time.
         func sessionState(agPID: Int32, tty: String) -> AgSessionState?
     }
 
     struct LiveAgProbe: AgProbe {
-        var resumeDirectory = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/state/ghostty-resume")
+        var resumeDirectory = SurfaceResumeRecord.directory()
         var timeout: TimeInterval = 0.2
 
-        func resumeCommand(surfaceID: UUID) -> String? {
-            let url = resumeDirectory.appendingPathComponent(surfaceID.uuidString)
-            guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-            return IdleRestartTabGuard.resumeCommand(fromRecord: contents)
+        func resumeRecord(surfaceID: UUID) -> SurfaceResumeRecord? {
+            SurfaceResumeRecord.load(surfaceID, in: resumeDirectory)
         }
 
         func sessionState(agPID: Int32, tty: String) -> AgSessionState? {
@@ -209,25 +206,6 @@ enum IdleRestartTabGuard {
             if parsed.persistsDrafts { return parsed }
             return AgSessionState.parse(state: state, draft: ask("getDraft"))
         }
-    }
-
-    /// `<cwd>\t<command>` (first line).
-    static func resumeCommand(fromRecord contents: String) -> String? {
-        let line = contents.prefix { !$0.isNewline }
-        let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-        guard fields.count == 2 else { return nil }
-        let command = fields[1].trimmingCharacters(in: .whitespaces)
-        return command.isEmpty ? nil : command
-    }
-
-    /// True when the command runs `ag` (`ag …`, `if ag --resumable …`, `/path/to/ag …`),
-    /// not a stale `claude`/`codex`/`agy` record.
-    static func invokesAg(_ command: String) -> Bool {
-        command.split(whereSeparator: { $0.isWhitespace || $0 == ";" || $0 == "&" || $0 == "|" || $0 == "(" })
-            .contains { token in
-                let bare = token.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
-                return bare == "ag" || bare.hasSuffix("/ag")
-            }
     }
 
     // MARK: Classification
@@ -329,7 +307,7 @@ enum IdleRestartTabGuard {
             if ag.isStopped { return blocked("stopped") }
             guard restorationEnabled else { return blocked("window restore off") }
             guard surface.windowRestorable else { return blocked("window not restored") }
-            guard let command = agProbe.resumeCommand(surfaceID: surface.id), invokesAg(command) else {
+            guard agProbe.resumeRecord(surfaceID: surface.id)?.isAg == true else {
                 return blocked("not resumable")
             }
             guard let state = agProbe.sessionState(agPID: ag.pid, tty: tty) else {

@@ -185,7 +185,7 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             return
         }
 
-        guard let state = archive.decode() else {
+        guard let state = SurfaceResumeLaunch.restoring({ archive.decode() }) else {
             completionHandler(nil, TerminalRestoreError.stateDecodeFailed)
             return
         }

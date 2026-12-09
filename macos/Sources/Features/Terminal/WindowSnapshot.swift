@@ -268,8 +268,7 @@ final class WindowSnapshot {
         restorePolicy = WindowRestorePolicy(
             allowedTabs: allowedTabs, closedSurfaces: closedSurfaces,
             pinnedSurfaces: resumableOnly ? Set(VerticalTabsSettings.shared.pins.keys) : nil,
-            resumeDirectory: FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".local/state/ghostty-resume"))
+            resumeDirectory: SurfaceResumeRecord.directory())
     }
 
     func allowsAppKitTab(_ surfaces: Set<String>, config: Ghostty.Config) -> Bool {
@@ -278,7 +277,7 @@ final class WindowSnapshot {
     }
 
     func didRestoreAppKitTab(_ surfaces: Set<String>) {
-        restorePolicy?.didRestoreAppKitTab(surfaces)
+        restorePolicy?.didRestoreTab(surfaces)
     }
 
     private func restoreMissing(_ ghostty: Ghostty.App) {
@@ -301,10 +300,7 @@ final class WindowSnapshot {
         for (w, window) in summary.windows.enumerated() {
             let rawTabs = rawWindows[w]["tabs"] as? [[String: Any]] ?? []
             guard rawTabs.count == window.tabs.count else { continue }
-            let liveWindow = { (tab: Summary.Window.Tab) in tab.surfaces.lazy.compactMap { live[$0] }.first }
-
-            // Recreates tab t next to `anchor` (a new window when nil); returns its window.
-            func recreate(_ t: Int, next anchor: NSWindow?, ordered: NSWindow.OrderingMode) -> NSWindow? {
+            Self.restoreTabs(window.tabs.map(\.surfaces), live: &live) { t, anchor, ordered in
                 let surfaces = Set(window.tabs[t].surfaces)
                 guard restorePolicy?.allowsTab(surfaces, fromAppKit: false) == true,
                       let state = decodeState(rawTabs[t]["state"]) else { return nil }
@@ -323,26 +319,9 @@ final class WindowSnapshot {
                     (controller.window as? TerminalWindow)?.tabColor = tabColor
                 }
                 controller.titleOverride = state.titleOverride
+                restorePolicy?.didRestoreTab(surfaces)
                 restored += 1
                 return controller.window
-            }
-
-            // Tabs before the first survivor go in front of it, nearest first; the rest
-            // follow the tab before them. Saved order wins over window-new-tab-position.
-            let first = window.tabs.firstIndex { liveWindow($0) != nil }
-            var previous = first.flatMap { liveWindow(window.tabs[$0]) }
-            if let first {
-                var next = previous
-                for t in (0..<first).reversed() {
-                    next = recreate(t, next: next, ordered: .below) ?? next
-                }
-            }
-            for t in (first ?? -1) + 1 ..< window.tabs.count {
-                if let existing = liveWindow(window.tabs[t]) {
-                    previous = existing
-                } else {
-                    previous = recreate(t, next: previous, ordered: .above) ?? previous
-                }
             }
         }
         if restored > 0 {
@@ -350,10 +329,45 @@ final class WindowSnapshot {
         }
     }
 
+    /// Recreates one saved window's tabs that AppKit didn't restore, in saved order.
+    /// `live` maps each running surface UUID to its window and gains every recreated
+    /// tab's surfaces, so a tab sharing a UUID with a live or already-recreated tab is
+    /// never recreated (two PTYs with one UUID would both claim its resume record).
+    /// `recreate(t, anchor, ordered)` builds tab `t` beside `anchor` (a new window when nil).
+    static func restoreTabs<W>(_ tabs: [[String]], live: inout [String: W],
+                               recreate: (Int, W?, NSWindow.OrderingMode) -> W?) {
+        func liveWindow(_ t: Int) -> W? { tabs[t].first { live[$0] != nil }.flatMap { live[$0] } }
+        func make(_ t: Int, next anchor: W?, ordered: NSWindow.OrderingMode) -> W? {
+            guard liveWindow(t) == nil, let made = recreate(t, anchor, ordered) else { return nil }
+            for surface in tabs[t] { live[surface] = made }
+            return made
+        }
+
+        // Tabs before the first survivor go in front of it, nearest first; the rest
+        // follow the tab before them. Saved order wins over window-new-tab-position.
+        let first = tabs.indices.first { liveWindow($0) != nil }
+        var previous = first.flatMap { liveWindow($0) }
+        if let first {
+            var next = previous
+            for t in (0..<first).reversed() {
+                next = make(t, next: next, ordered: .below) ?? next
+            }
+        }
+        for t in (first ?? -1) + 1 ..< tabs.count {
+            if let existing = liveWindow(t) {
+                previous = existing
+            } else {
+                previous = make(t, next: previous, ordered: .above) ?? previous
+            }
+        }
+    }
+
     private func decodeState(_ raw: Any?) -> TerminalRestorableState? {
         guard let raw, let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
         do {
-            return try JSONDecoder().decode(TerminalRestorableState.self, from: data)
+            return try SurfaceResumeLaunch.restoring {
+                try JSONDecoder().decode(TerminalRestorableState.self, from: data)
+            }
         } catch {
             Self.logger.error("window snapshot tab decode failed: \(error, privacy: .public)")
             return nil

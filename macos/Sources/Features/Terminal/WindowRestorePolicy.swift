@@ -32,18 +32,13 @@ struct WindowRestorePolicy {
         return false
     }
 
-    mutating func didRestoreAppKitTab(_ surfaces: Set<String>) {
+    mutating func didRestoreTab(_ surfaces: Set<String>) {
         restoredSurfaces.formUnion(surfaces)
     }
 
-    // ghostty-resume-mark writes one working-directory and Fish command pair per surface.
+    /// Any agent's resume marker keeps the tab, whether or not `ag` can resume it natively.
     private func hasResumeMarker(_ surface: String) -> Bool {
         guard let id = UUID(uuidString: surface) else { return false }
-        let marker = resumeDirectory.appendingPathComponent(id.uuidString).resolvingSymlinksInPath()
-        guard (try? marker.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-              let contents = try? String(contentsOf: marker, encoding: .utf8) else { return false }
-        let line = contents.prefix { !$0.isNewline }
-        let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-        return fields.count == 2 && !fields[0].isEmpty && !fields[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return SurfaceResumeRecord.load(id, in: resumeDirectory) != nil
     }
 }

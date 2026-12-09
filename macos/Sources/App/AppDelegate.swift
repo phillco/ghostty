@@ -522,8 +522,7 @@ class AppDelegate: NSObject,
         let controller = NSApp.orderedWindows.lazy
             .compactMap { $0.windowController as? TerminalController }.first
         guard let surface = controller?.focusedSurface else { return }
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/state/ghostty-resume/.focused")
+        let url = SurfaceResumeRecord.directory().appendingPathComponent(".focused")
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? Data((surface.id.uuidString + "\n").utf8).write(to: url, options: .atomic)
     }

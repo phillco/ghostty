@@ -66,7 +66,7 @@ struct WindowSnapshotTests {
         #expect(policy.allowsTab([open], fromAppKit: true) == false)
         #expect(policy.allowsTab([open, split, closed], fromAppKit: true) == false)
         #expect(policy.allowsTab([open, split], fromAppKit: true) == true)
-        policy.didRestoreAppKitTab([open, split])
+        policy.didRestoreTab([open, split])
         #expect(policy.allowsTab([open, split], fromAppKit: true) == false)
 
         // Periodic snapshots can predate an open tab, but their explicit closes still apply.

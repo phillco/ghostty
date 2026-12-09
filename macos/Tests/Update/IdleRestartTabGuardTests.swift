@@ -25,9 +25,12 @@ struct IdleRestartTabGuardTests {
 
     struct FakeAg: TabGuard.AgProbe {
         var command: String? = "if ag --resumable agy 'abc'"
+        var metadata: String?
         var state: TabGuard.AgSessionState? = .init(ready: true, hostPid: 9, status: "idle", steerText: "", othersCount: 0,
                                              dialog: nil, draftText: "", hasAttachments: false)
-        func resumeCommand(surfaceID: UUID) -> String? { command }
+        func resumeRecord(surfaceID: UUID) -> SurfaceResumeRecord? {
+            command.flatMap { SurfaceResumeRecord.parse("/x\t\($0)\n" + (metadata.map { $0 + "\n" } ?? "")) }
+        }
         func sessionState(agPID: Int32, tty: String) -> TabGuard.AgSessionState? { state }
     }
 
@@ -320,16 +323,14 @@ struct IdleRestartTabGuardTests {
         #expect(TabGuard.AgSessionState.parse(state: state, draft: noAtt)?.blockingReason == "unsent draft")
     }
 
-    @Test func resumeRecords() {
-        #expect(TabGuard.resumeCommand(fromRecord: "/Users/x/src\tif ag --resumable agy 'a8'\n") == "if ag --resumable agy 'a8'")
-        #expect(TabGuard.resumeCommand(fromRecord: "/Users/x\t\n") == nil)
-        #expect(TabGuard.resumeCommand(fromRecord: "garbage") == nil)
-        #expect(TabGuard.invokesAg("if ag --resumable agy 'a8'"))
-        #expect(TabGuard.invokesAg("/Users/x/bin/pc/ag resume"))
-        #expect(TabGuard.invokesAg("cd x; ag"))
-        #expect(!TabGuard.invokesAg("sid -q -k claude abc"))
-        #expect(!TabGuard.invokesAg("agy --resume x"))
-        #expect(!TabGuard.invokesAg("codex resume ag-thing"))
+    @Test func resumeRecordsMustBeAgs() {
+        let procs = [Self.login, Self.fish, Self.ag]
+        // `ag` as another command's argument isn't an `ag` record.
+        #expect(Self.classify(procs, ag: FakeAg(command: "echo ag")) == .blockingAg("ag (not resumable)"))
+        // New `ag` records carry v1 JSON on line 2, whatever line 1 runs.
+        #expect(Self.classify(procs, ag: FakeAg(command: "fish-resume x", metadata: #"{"v":1,"sid":"s"}"#)) == .safe)
+        #expect(Self.classify(procs, ag: FakeAg(command: "fish-resume x", metadata: #"{"v":2}"#)) ==
+                .blockingAg("ag (not resumable)"))
     }
 
     // MARK: Scan

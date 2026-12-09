@@ -2140,8 +2140,8 @@ extension Ghostty {
 
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let uuid = UUID(uuidString: try container.decode(String.self, forKey: .uuid))
-            var config = Ghostty.SurfaceConfiguration()
-            config.workingDirectory = try container.decode(String?.self, forKey: .pwd)
+            let config = Self.restoredConfiguration(
+                pwd: try container.decode(String?.self, forKey: .pwd), uuid: uuid)
             let savedTitle = try container.decodeIfPresent(String.self, forKey: .title)
             let isUserSetTitle = try container.decodeIfPresent(Bool.self, forKey: .isUserSetTitle) ?? false
 
@@ -2152,6 +2152,18 @@ extension Ghostty {
                 // A user-set title stays an override, so the pty can't overwrite it.
                 updateTitleState { $0.restore(title, isUserSet: isUserSetTitle) }
             }
+        }
+
+        /// The configuration a decoded surface starts with. Only terminal window
+        /// restoration binds `SurfaceResumeLaunch.current`, so the Quick Terminal and
+        /// fresh surfaces never resume an `ag` session natively.
+        static func restoredConfiguration(pwd: String?, uuid: UUID?) -> Ghostty.SurfaceConfiguration {
+            var config = Ghostty.SurfaceConfiguration()
+            config.workingDirectory = pwd
+            if let uuid, let resume = SurfaceResumeLaunch.current {
+                resume.apply(to: &config, id: uuid)
+            }
+            return config
         }
 
         func encode(to encoder: Encoder) throws {
