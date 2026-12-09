@@ -917,7 +917,7 @@ struct VerticalTabsModelTests {
             "Platform Icons", "Project Labels", "Idle Time", "-",
             "Visit Dwell", "Commit on Input", "Commit on Scroll", "Promote Delay",
         ])
-        #expect(items("Text Size").map(\.title) == ["Default", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt"])
+        #expect(items("Text Size").map(\.title) == ["Default", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt", "15 pt", "16 pt"])
         #expect(items("Text Size").first?.state == .on)
         #expect(items("Visit Dwell").map(\.title) == ["Off (Record Immediately)", "1 s", "2 s", "3 s", "5 s"])
         #expect(items("Visit Dwell").first { $0.state == .on }?.title == "2 s")
@@ -926,7 +926,7 @@ struct VerticalTabsModelTests {
 
         config.historyFontSize = 9
         config.tabHistorySettleDelay = 0.5
-        #expect(items("Text Size").map(\.title) == ["Default", "9 pt", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt"])
+        #expect(items("Text Size").map(\.title) == ["Default", "9 pt", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt", "15 pt", "16 pt"])
         #expect(items("Text Size").first { $0.state == .on }?.title == "9 pt")
         #expect(items("Promote Delay").map(\.title) == ["Off", "0.5 s", "2 s", "4 s", "8 s"])
 
@@ -1283,17 +1283,18 @@ struct VerticalTabsModelTests {
 
     @Test func historyDragCanExceedBothConfiguredLimits() {
         let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+        let header = VerticalTabsHistoryDrawer.HeaderMetrics(rowFontSize: metrics.fontSize).height
         func viewport(_ height: CGFloat, rows: Int = 30) -> VerticalTabsHistoryDrawer.Viewport {
-            .init(metrics: metrics, sidebarHeight: height, rows: rows, defaultRows: 6, defaultShare: 0.35)
+            .init(metrics: metrics, headerHeight: header, sidebarHeight: height, rows: rows, defaultRows: 6, defaultShare: 0.35)
         }
         let tall = viewport(600)
         #expect(tall.height(preferred: nil) == 6 * metrics.rowHeight + metrics.listBottomPadding)
         let short = viewport(320)
-        #expect(short.height(preferred: nil) + metrics.headerHeight == 112)
+        #expect(short.height(preferred: nil) + header == 112)
 
         #expect(tall.changedHeight(350, replacing: nil) == 350)
         #expect(tall.height(preferred: 350) == 350)
-        #expect(tall.height(preferred: 5_000) + metrics.headerHeight == 470)
+        #expect(tall.height(preferred: 5_000) + header == 470)
         #expect(viewport(600, rows: 8).height(preferred: 350) == 8 * metrics.rowHeight + metrics.listBottomPadding)
         #expect(tall.height(preferred: 0) == metrics.rowHeight)
         #expect(viewport(120).height(preferred: 500) == metrics.rowHeight)
@@ -1306,12 +1307,13 @@ struct VerticalTabsModelTests {
             settings.applyConfig(.init())
             settings.setHistoryHeight(350)
             let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+            let header = VerticalTabsHistoryDrawer.HeaderMetrics(rowFontSize: metrics.fontSize).height
             let short = VerticalTabsHistoryDrawer.Viewport(
-                metrics: metrics, sidebarHeight: 280, rows: 30, defaultRows: 6, defaultShare: 0.35)
+                metrics: metrics, headerHeight: header, sidebarHeight: 280, rows: 30, defaultRows: 6, defaultShare: 0.35)
             let tall = VerticalTabsHistoryDrawer.Viewport(
-                metrics: metrics, sidebarHeight: 600, rows: 30, defaultRows: 6, defaultShare: 0.35)
+                metrics: metrics, headerHeight: header, sidebarHeight: 600, rows: 30, defaultRows: 6, defaultShare: 0.35)
             let fewRows = VerticalTabsHistoryDrawer.Viewport(
-                metrics: metrics, sidebarHeight: 600, rows: 3, defaultRows: 6, defaultShare: 0.35)
+                metrics: metrics, headerHeight: header, sidebarHeight: 600, rows: 3, defaultRows: 6, defaultShare: 0.35)
 
             let start = short.height(preferred: settings.historyHeight)
             #expect(start < 350)
@@ -1327,10 +1329,11 @@ struct VerticalTabsModelTests {
 
     @Test func draggingUpAtTheShortWindowCapPreservesTheDefaultHeight() {
         let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+        let header = VerticalTabsHistoryDrawer.HeaderMetrics(rowFontSize: metrics.fontSize).height
         let viewport = VerticalTabsHistoryDrawer.Viewport(
-            metrics: metrics, sidebarHeight: 400, rows: 30, defaultRows: 20, defaultShare: 0.75)
+            metrics: metrics, headerHeight: header, sidebarHeight: 400, rows: 30, defaultRows: 20, defaultShare: 0.75)
         let start = viewport.height(preferred: nil)
-        #expect(start + metrics.headerHeight == 270)
+        #expect(start + header == 270)
         #expect(viewport.changedHeight(start + 30, replacing: nil) == nil)
     }
 
@@ -1432,15 +1435,16 @@ struct VerticalTabsModelTests {
             let m = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: size)
             #expect((10...11).contains(m.fontSize))
             #expect((18...20).contains(m.rowHeight))
-            #expect((23...26).contains(m.headerHeight))
+            #expect((30...31).contains(VerticalTabsHistoryDrawer.HeaderMetrics(rowFontSize: m.fontSize).height))
         }
         let small = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 32, override: 7)
         let large = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 12, override: 28)
         #expect(small.fontSize == 7)
         #expect(large.fontSize == 28)
-        #expect(large.headerHeight > small.headerHeight)
+        let header = { (m: VerticalTabsHistoryDrawer.Metrics) in VerticalTabsHistoryDrawer.HeaderMetrics(rowFontSize: m.fontSize) }
+        #expect(header(large).height > header(small).height)
+        #expect(header(large).fontSize > header(small).fontSize)
         #expect(large.rowHeight > small.rowHeight)
-        #expect(large.stepButtonWidth > small.stepButtonWidth)
         #expect(large.rowPadding > small.rowPadding)
     }
 

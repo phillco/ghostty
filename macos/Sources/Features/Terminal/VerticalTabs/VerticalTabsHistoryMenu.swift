@@ -19,7 +19,7 @@ final class VerticalTabsHistoryMenu: NSObject {
     typealias Config = VerticalTabsSettings.ConfigValues
 
     /// History text sizes offered; `Default` writes 0.
-    static let textSizes: [CGFloat] = [10, 11, 12, 13, 14]
+    static let textSizes: [CGFloat] = [10, 11, 12, 13, 14, 15, 16]
     static let visitDwells: [TimeInterval] = [0, 1, 2, 3, 5]
     static let promoteDelays: [TimeInterval] = [0, 2, 4, 8]
 

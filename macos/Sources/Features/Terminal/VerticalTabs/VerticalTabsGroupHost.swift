@@ -141,10 +141,13 @@ final class VerticalTabsStore: ObservableObject {
     private var openTabIDs = Set<ObjectIdentifier>()
     /// The Inbox list, for checking where the pointer really is.
     weak var inboxListView: NSView?
+    /// A menu opened over a held Inbox: its row's context menu, say. The
+    /// hover that ends meanwhile never thaws; the menu's end checks again.
+    var isInboxMenuOpen = false
     /// Sent: open agent tabs by your last message to them (every window's tabs).
     @Published var sent = VerticalTabs.SentState()
-    /// Sent's hover card: one panel for this sidebar, reused row to row.
-    let sentTooltip = VerticalTabsHoverTooltip()
+    /// The drawer lists' hover card: one panel for this sidebar, reused row to row and list to list.
+    let drawerTooltip = VerticalTabsHoverTooltip()
     @Published var renamingID: VerticalTabs.RowID?
     /// Groups by ID, for the cards; rows say which they're in.
     @Published var groups: [UUID: VerticalTabGroupInfo] = [:]
@@ -239,6 +242,7 @@ final class VerticalTabsStore: ObservableObject {
     func thawInbox() {
         guard inboxFreeze != nil else { return }
         inboxFreeze = nil
+        isInboxMenuOpen = false
         let live = Set(inbox.rows.map(\.id))
         inboxLast = inboxLast.filter { live.contains($0.key) }
     }
@@ -247,7 +251,7 @@ final class VerticalTabsStore: ObservableObject {
     /// over the list (a tab switch reattaching the sidebar ends hovers too).
     func pointerLeftInbox() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, inboxFreeze != nil else { return }
+            guard let self, inboxFreeze != nil, !isInboxMenuOpen else { return }
             if let view = inboxListView, let window = view.window {
                 let frame = window.convertToScreen(view.convert(view.bounds, to: nil))
                 if frame.contains(NSEvent.mouseLocation) { return }

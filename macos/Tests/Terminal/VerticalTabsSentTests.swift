@@ -170,20 +170,55 @@ struct VerticalTabsSentTests {
 
     // MARK: Header
 
-    /// The header's budget at sidebar width `width`, as the drawer computes it.
-    private func budget(_ width: CGFloat, _ metrics: VerticalTabsHistoryDrawer.Metrics) -> CGFloat {
-        width - 2 * VerticalTabsMetrics.sidebarGutter - metrics.rowPadding - 2
+    private typealias Header = VerticalTabsHistoryDrawer.HeaderMetrics
+    private typealias Tier = VerticalTabsHistoryDrawer.HeaderTier
+
+    /// The header's sizes for drawer rows in `rowFont`.
+    private func header(_ rowFont: CGFloat) -> Header { Header(rowFontSize: rowFont) }
+
+    @Test func headerScalesWithTheRowFontWithinBounds() {
+        #expect(header(10).fontSize == Header.minFontSize)
+        #expect(header(11).fontSize == Header.minFontSize)
+        #expect(header(14).fontSize > header(12).fontSize)
+        #expect(header(15).fontSize >= 13.5)
+        #expect(header(16).fontSize == Header.maxFontSize)
+        #expect(header(30).fontSize == Header.maxFontSize)
+        // Roomier than the rows' old 2.3× header, never under 30.
+        for font: CGFloat in [10, 13, 16] {
+            #expect(header(font).height >= 30)
+            #expect(header(font).height >= (header(font).fontSize * 2.6).rounded())
+            #expect((20...22).contains(header(font).buttonWidth))
+        }
+        #expect(Header.budget(sidebarWidth: 160) == 138)
+    }
+
+    @Test(arguments: [VerticalTabsSettings.DrawerMode.history, .inbox, .sent])
+    func headerNeverOverflowsAtAnyRealSidebarWidth(mode: VerticalTabsSettings.DrawerMode) {
+        for rowFont: CGFloat in [11, 15, 16] {
+            let metrics = header(rowFont)
+            for width: CGFloat in [160, 220, 300] {
+                let room = Header.budget(sidebarWidth: width)
+                let tier = Tier.fitting(
+                    width: room, metrics: metrics, mode: mode, badge: "99+",
+                    position: mode == .history ? "12/30" : nil, steps: mode == .history)
+                let switcher = DrawerModeSwitcher.width(
+                    metrics: metrics, badge: "99+", mode: mode, style: tier.switcher)
+                // Switcher, `⋯` and pin, each control after its gap.
+                var used = switcher + Tier.fixedWidth(metrics)
+                #expect(used <= room, "width \(width) row font \(rowFont) \(tier)")
+                if tier.showsSteps { used += 2 * (metrics.buttonWidth + Tier.spacing) }
+                #expect(used <= room, "width \(width) row font \(rowFont) \(tier)")
+            }
+        }
     }
 
     @Test(arguments: [VerticalTabsSettings.DrawerMode.history, .inbox, .sent])
     func headerCompactsTheSwitcherDownToTheNarrowestSidebar(mode: VerticalTabsSettings.DrawerMode) {
-        typealias Tier = VerticalTabsHistoryDrawer.HeaderTier
-        for fontSize: CGFloat in [11, 13, 16] {
-            let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: fontSize)
-            let pin = 2 * Tier.spacing + metrics.stepButtonWidth
+        for rowFont: CGFloat in [11, 13, 16] {
+            let metrics = header(rowFont)
             var last = DrawerModeSwitcher.Style.full
             for width in stride(from: CGFloat(420), through: 100, by: -4) {
-                let room = budget(width, metrics)
+                let room = Header.budget(sidebarWidth: width)
                 let tier = Tier.fitting(
                     width: room, metrics: metrics, mode: mode, badge: "99+",
                     position: mode == .history ? "12/30" : nil, steps: mode == .history)
@@ -193,102 +228,120 @@ struct VerticalTabsSentTests {
                 let switcher = DrawerModeSwitcher.width(
                     metrics: metrics, badge: "99+", mode: mode, style: tier.switcher)
                 if width >= 160 {
-                    // Switcher and a full-size pin always fit a real sidebar.
-                    #expect(switcher + pin <= room, "width \(width) font \(fontSize) \(tier)")
+                    #expect(switcher + Tier.fixedWidth(metrics) <= room, "width \(width) font \(rowFont) \(tier)")
                 }
-                if tier.showsSteps { #expect(switcher + pin + 2 * (metrics.stepButtonWidth + Tier.spacing) <= room) }
+                if tier.showsSteps {
+                    #expect(switcher + Tier.fixedWidth(metrics) + 2 * (metrics.buttonWidth + Tier.spacing) <= room)
+                }
             }
         }
     }
 
     @Test func headerShowsEveryLabelWhenWideAndTrimsLabelsWhenNarrow() {
-        let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
-        let wide = VerticalTabsHistoryDrawer.HeaderTier.fitting(
-            width: budget(300, metrics), metrics: metrics, mode: .sent, badge: "99+", position: nil, steps: false)
+        let metrics = header(11)
+        let wide = Tier.fitting(
+            width: Header.budget(sidebarWidth: 300), metrics: metrics, mode: .sent, badge: "99+",
+            position: nil, steps: false)
         #expect(wide.switcher == .full)
-        let narrow = VerticalTabsHistoryDrawer.HeaderTier.fitting(
-            width: budget(160, metrics), metrics: metrics, mode: .sent, badge: "99+", position: nil, steps: false)
+        let narrow = Tier.fitting(
+            width: Header.budget(sidebarWidth: 160), metrics: metrics, mode: .sent, badge: "99+",
+            position: nil, steps: false)
         #expect(narrow.switcher > .full)
         #expect(narrow.switcher <= .icons, "the count still shows at the minimum width")
         // Every style is narrower than the last.
-        let widths = DrawerModeSwitcher.Style.allCases.map {
-            DrawerModeSwitcher.width(metrics: metrics, badge: "99+", mode: .history, style: $0)
+        for rowFont: CGFloat in [11, 16] {
+            let widths = DrawerModeSwitcher.Style.allCases.map {
+                DrawerModeSwitcher.width(metrics: header(rowFont), badge: "99+", mode: .history, style: $0)
+            }
+            #expect(widths == widths.sorted(by: >))
         }
-        #expect(widths == widths.sorted(by: >))
         #expect(DrawerModeSwitcher.titles.map(\.1) == ["History", "Inbox", "Sent"])
+    }
+
+    @Test func textSizesRunTenToSixteen() {
+        #expect(VerticalTabsHistoryMenu.textSizes == [10, 11, 12, 13, 14, 15, 16])
     }
 
     // MARK: Hover card timing
 
-    @Test func firstHoverWaitsThenShows() {
+    @Test func showsAtOnceAndSwapsRowToRow() {
         var machine = Machine()
-        let t0 = now
-        #expect(machine.hover(1, now: t0) == .schedule(Machine.delay))
-        #expect(machine.hover(1, now: t0.addingTimeInterval(0.05)) == .nothing)
-        // An early timer re-arms for the rest.
-        if case .schedule(let left) = machine.fire(now: t0.addingTimeInterval(0.1)) {
-            #expect(abs(left - 0.1) < 0.01)
-        } else {
-            Issue.record("expected a re-arm")
-        }
-        #expect(machine.fire(now: t0.addingTimeInterval(0.2)) == .show(1))
-        #expect(machine.shownID == 1)
+        #expect(Machine.delay == 0)
+        #expect(machine.hover(1) == .show(1))
+        #expect(machine.hover(1) == .nothing)
+        #expect(machine.hover(2) == .show(2))
+        #expect(machine.hover(nil) == .hide)
+        #expect(machine.hover(nil) == .nothing)
+        #expect(machine.hover(3) == .show(3))
+        #expect(machine.shownID == 3)
     }
 
-    @Test func movingRowsBeforeTheDelayRestartsIt() {
+    @Test func aClickedRowStaysQuietUntilLeft() {
         var machine = Machine()
-        _ = machine.hover(1, now: now)
-        #expect(machine.hover(2, now: now.addingTimeInterval(0.15)) == .schedule(Machine.delay))
-        #expect(machine.fire(now: now.addingTimeInterval(0.2)) != .show(2))
-        #expect(machine.fire(now: now.addingTimeInterval(0.35)) == .show(2))
-    }
-
-    @Test func warmHandoffSwapsAtOnce() {
-        var machine = Machine()
-        _ = machine.hover(1, now: now)
-        _ = machine.fire(now: now.addingTimeInterval(0.2))
-        #expect(machine.hover(2, now: now.addingTimeInterval(0.3)) == .show(2))
-        #expect(machine.hover(2, now: now.addingTimeInterval(0.31)) == .nothing)
-        // Leaving through a gap: hides, and the next row within the window is instant.
-        #expect(machine.hover(nil, now: now.addingTimeInterval(0.4)) == .hide)
-        #expect(machine.hover(3, now: now.addingTimeInterval(0.5)) == .show(3))
-        // After the window, cold again.
-        #expect(machine.hover(nil, now: now.addingTimeInterval(1)) == .hide)
-        #expect(machine.hover(4, now: now.addingTimeInterval(1.5)) == .schedule(Machine.delay))
-    }
-
-    @Test func leavingBeforeTheDelayCancels() {
-        var machine = Machine()
-        _ = machine.hover(1, now: now)
-        #expect(machine.hover(nil, now: now.addingTimeInterval(0.1)) == .nothing)
-        #expect(machine.fire(now: now.addingTimeInterval(0.2)) == .nothing)
-        #expect(machine.phase == .idle)
-    }
-
-    @Test func dismissIsColdAndAClickedRowStaysQuietUntilLeft() {
-        var machine = Machine()
-        _ = machine.hover(1, now: now)
-        _ = machine.fire(now: now.addingTimeInterval(0.2))
+        _ = machine.hover(1)
         #expect(machine.dismiss(suppressing: 1) == .hide)
-        #expect(machine.hover(1, now: now.addingTimeInterval(0.25)) == .nothing)
-        #expect(machine.pendingID == nil)
-        // Another row: cold, not warm.
-        #expect(machine.hover(2, now: now.addingTimeInterval(0.3)) == .schedule(Machine.delay))
-        // Back to the clicked row: it may show again.
-        #expect(machine.hover(1, now: now.addingTimeInterval(0.35)) == .schedule(Machine.delay))
+        #expect(machine.hover(1) == .nothing)
+        #expect(machine.shownID == nil)
+        // Another row shows at once; back on the clicked row, it may show again.
+        #expect(machine.hover(2) == .show(2))
+        #expect(machine.hover(1) == .show(1))
+        #expect(machine.dismiss() == .hide)
         #expect(machine.dismiss() == .nothing)
     }
 
     @Test func aPlainDismissKeepsAClickedRowQuiet() {
         var machine = Machine()
-        _ = machine.hover(1, now: now)
-        _ = machine.fire(now: now.addingTimeInterval(0.2))
+        _ = machine.hover(1)
         // The mouse-down quiets the row; the click's own dismiss follows.
         _ = machine.dismiss(suppressing: 1)
         _ = machine.dismiss()
         #expect(machine.suppressed == 1)
-        #expect(machine.hover(1, now: now.addingTimeInterval(0.3)) == .nothing)
-        #expect(machine.pendingID == nil)
+        #expect(machine.hover(1) == .nothing)
+        // Leaving lifts it.
+        _ = machine.hover(nil)
+        #expect(machine.hover(1) == .show(1))
+    }
+
+    @Test func scrollingHidesUntilTheListSettles() {
+        var machine = Machine()
+        _ = machine.hover(1)
+        #expect(machine.scrolled() == .hide)
+        // Rows sliding under the pointer, or the pointer moving, never re-show mid-scroll.
+        for id in [1, 2, 2, 3] { #expect(machine.hover(id) == .nothing) }
+        #expect(machine.scrolled() == .nothing)
+        machine.settled()
+        #expect(machine.hover(3) == .show(3))
+        #expect(Machine.scrollSettle > 0 && Machine.scrollSettle <= 0.25)
+    }
+
+    @Test func anOpenMenuBlocksTheCardUntilItCloses() {
+        var machine = Machine()
+        _ = machine.hover(1)
+        #expect(machine.menuTracking(true) == .hide)
+        #expect(machine.hover(1) == .nothing)
+        #expect(machine.hover(2) == .nothing)
+        #expect(machine.menuTracking(false) == .nothing)
+        #expect(machine.hover(2) == .show(2))
+        // A right-clicked row stays quiet through its menu and after.
+        _ = machine.dismiss(suppressing: 2)
+        _ = machine.menuTracking(true)
+        _ = machine.menuTracking(false)
+        #expect(machine.hover(2) == .nothing)
+    }
+
+    @MainActor @Test func onlyTheOwningListClearsTheCardOnTeardown() {
+        let tooltip = VerticalTabsHoverTooltip()
+        let outgoing = DrawerTooltipTracker.TrackerView()
+        outgoing.tooltip = tooltip
+        tooltip.owner = outgoing
+        // The next mode's list mounts before the old one unmounts.
+        let incoming = DrawerTooltipTracker.TrackerView()
+        incoming.tooltip = tooltip
+        tooltip.owner = incoming
+        outgoing.resign()
+        #expect(tooltip.owner === incoming)
+        incoming.resign()
+        #expect(tooltip.owner == nil)
     }
 
     // MARK: Hover card placement
@@ -326,8 +379,137 @@ struct VerticalTabsSentTests {
     }
 
     @Test func cardBodyFoldsBlankRuns() {
-        #expect(SentTooltipCard.body("  \n\nOne\n\n\n\nTwo\n  three \n\n") == "One\n\nTwo\n  three")
-        #expect(SentTooltipCard.body(" \n ") == nil)
-        #expect(SentTooltipCard.body(nil) == nil)
+        #expect(DrawerTooltipContent.body("  \n\nOne\n\n\n\nTwo\n  three \n\n") == "One\n\nTwo\n  three")
+        #expect(DrawerTooltipContent.body(" \n ") == nil)
+        #expect(DrawerTooltipContent.body(nil) == nil)
+    }
+
+    // MARK: Card content
+
+    @Test func sentCardIsYoursAgedFromThePrompt() throws {
+        let item = try #require(VerticalTabs.sentItems([
+            tab(0, split(UUID(), session("a", .awaiting, excerpt: ("Fix\nthe drawer", 120)))),
+        ]).first)
+        var entry = VerticalTabs.HistoryEntry(id: window(0), title: "Drawer")
+        entry.folder = "ghostty"
+        let card = try #require(VerticalTabs.SentRow(item: item, entry: entry, now: now).tooltip)
+        #expect(card.id == window(0))
+        #expect(card.content.title == "Drawer")
+        #expect(card.content.speaker == "You")
+        #expect(card.content.date == ago(120))
+        #expect(card.content.byline(now: now) == "You · 2m ago")
+        #expect(card.content.byline(now: ago(110)) == "You · just now")
+        #expect(card.content.body == "Fix\nthe drawer")
+        #expect(card.content.meta == "ghostty · Awaiting you")
+        // No indexed text: no card, so the row keeps its native tooltip.
+        let bare = VerticalTabs.SentItem(
+            id: window(1), surfaceID: UUID(), sentDate: now, text: nil, hostOrder: 0, tabOrder: 0)
+        #expect(VerticalTabs.SentRow(item: bare, entry: .init(id: window(1), title: "T"), now: now).tooltip == nil)
+    }
+
+    // MARK: History replies
+
+    private func replying(
+        _ key: String, _ text: String, _ secondsAgo: Double, provider: String = "claude"
+    ) -> Agent.Session {
+        .init(key: key, status: .idle, lastReplyMs: ms(secondsAgo),
+              lastReply: .init(text: text, atMs: ms(secondsAgo)), provider: provider)
+    }
+
+    @Test func decodesLastReplyAndToleratesItsAbsenceOrDamage() throws {
+        let json = """
+        [{"key":"a","lastReplyMs":1796766800000,"lastReply":{"text":"Done.\\nTests pass","atMs":1796766821000}},
+         {"key":"b","lastReplyMs":1796766800000},
+         {"key":"c","lastReply":{"text":5}}]
+        """
+        let sessions = try JSONDecoder().decode([Agent.Session].self, from: Data(json.utf8))
+        #expect(sessions[0].lastReply == .init(text: "Done.\nTests pass", atMs: 1_796_766_821_000))
+        #expect(sessions[1].lastReply == nil)
+        #expect(sessions[2].lastReply == nil)
+        let split = split(UUID(), sessions[0])
+        #expect(split.replyText == "Done.\nTests pass")
+        #expect(split.replyTextDate == Agent.date(ms: 1_796_766_821_000))
+        // `replyDate` stays `lastReplyMs`, which the Inbox sorts unread replies by.
+        #expect(split.replyDate == Agent.date(ms: 1_796_766_800_000))
+    }
+
+    @Test func historyReplyIsTheNewestNonBlankAcrossSplits() throws {
+        let reply = try #require(VerticalTabs.historyReply(tab(0,
+            split(UUID(), replying("a", "older", 300)),
+            split(UUID(), replying("b", "newest", 20, provider: "codex")),
+            split(UUID(), replying("c", "  \n\t ", 5)),
+            split())))
+        #expect(reply.text == "newest")
+        #expect(reply.preview == "newest")
+        #expect(reply.date == ago(20))
+        #expect(reply.platform == .codex)
+        // A tie goes to the earlier split in tree order.
+        let tie = try #require(VerticalTabs.historyReply(tab(0,
+            split(UUID(), replying("a", "first", 60)), split(UUID(), replying("b", "second", 60)))))
+        #expect(tie.text == "first")
+        // Plain shells and sessions without a reply have none.
+        #expect(VerticalTabs.historyReply(tab(0, split(), split(UUID(), session("x", prompt: 10)))) == nil)
+    }
+
+    @Test func aReplyInAnUnfocusedSplitAloneRefreshesHistory() {
+        func state(_ tabs: [Tab]) -> VerticalTabs.HistoryState {
+            let replies = VerticalTabs.historyReplies(tabs)
+            let entries: [VerticalTabs.HistoryEntry?] = tabs.map { tab in
+                var entry = VerticalTabs.HistoryEntry(id: tab.windowID, title: "T")
+                entry.reply = replies[tab.windowID]
+                return entry
+            }
+            return .init(entries: entries, current: 0, canGoBack: false, canGoForward: false)
+        }
+        let focused = UUID(), background = UUID()
+        let before = state([tab(0,
+            split(focused, replying("a", "focused", 100)), split(background, replying("b", "old", 200)))])
+        // Only the background split's reply moved: status, title and unread are unchanged.
+        let after = state([tab(0,
+            split(focused, replying("a", "focused", 100)), split(background, replying("b", "fresh", 10)))])
+        #expect(before != after)
+        #expect(after.rows.first?.entry.reply?.text == "fresh")
+    }
+
+    @Test func historyCardSpeaksForTheAgentAgedFromItsReply() throws {
+        var entry = VerticalTabs.HistoryEntry(id: window(0), title: "Build", age: "3h")
+        entry.reply = VerticalTabs.historyReply(tab(0, split(UUID(), replying("a", "All green.", 180))))
+        let row = VerticalTabs.HistoryRow(entry: entry, entryIndex: 0, role: .current)
+        let card = try #require(row.tooltip(hasPendingVisit: false))
+        #expect(card.content.speaker == "Claude")
+        #expect(card.content.date == ago(180))
+        #expect(card.content.byline(now: now) == "Claude · 3m ago")
+        #expect(card.content.body == "All green.")
+        #expect(card.content.meta == nil)
+        // The pending-visit hint moves from the native tooltip into the card.
+        let pending = try #require(row.tooltip(hasPendingVisit: true))
+        #expect(pending.content.meta?.contains("Click to return") == true)
+        // A plain shell's row has no card.
+        let shell = VerticalTabs.HistoryRow(entry: .init(id: window(1), title: "zsh"), entryIndex: 1, role: .back)
+        #expect(shell.tooltip(hasPendingVisit: false) == nil)
+        #expect(DrawerTooltipContent.speaker(.terminal) == "Agent")
+        #expect(DrawerTooltipContent.speaker(.agy) == "AGY")
+    }
+
+    // MARK: Preview layout
+
+    @Test func folderLabelIsNeverCrushedByAPreview() {
+        func widths(_ available: CGFloat, title: CGFloat, preview: CGFloat?, folder: CGFloat?)
+            -> PreviewTitleLayout.Widths {
+            PreviewTitleLayout.widths(
+                available: available, title: title, preview: preview, trailing: folder, gap: 5, minPrefix: 30)
+        }
+        // A long title and preview: the folder keeps its width; the title truncates; no preview.
+        let tight = widths(200, title: 150, preview: 300, folder: 60)
+        #expect(tight == .init(title: 135, preview: nil, trailing: 60))
+        // Room to spare: all three, the preview filling what's left.
+        let roomy = widths(300, title: 80, preview: 300, folder: 60)
+        #expect(roomy == .init(title: 80, preview: 150, trailing: 60))
+        #expect(roomy.title + 5 + (roomy.preview ?? 0) + 5 + (roomy.trailing ?? 0) == 300)
+        // Short preview: drawn whole.
+        #expect(widths(300, title: 80, preview: 40, folder: 60).preview == 40)
+        // No folder: the old title-then-preview layout.
+        #expect(widths(200, title: 40, preview: 400, folder: nil) == .init(title: 40, preview: 155, trailing: nil))
+        #expect(widths(200, title: 40, preview: nil, folder: 60) == .init(title: 40, preview: nil, trailing: 60))
     }
 }
