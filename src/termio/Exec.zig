@@ -19,6 +19,7 @@ const fastmem = @import("../fastmem.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const shell_integration = @import("shell_integration.zig");
+const fish_resume = @import("fish_resume.zig");
 const terminal = @import("../terminal/main.zig");
 const termio = @import("../termio.zig");
 const Command = @import("../Command.zig");
@@ -831,10 +832,14 @@ const Subprocess = struct {
             );
         }
 
+        // Ghostty Phil: a restored `ag` surface resumes from an interactive Fish's
+        // `-C`, with or without shell integration (fish_resume.zig).
+        const launch_command = try fish_resume.inject(alloc, shell_command, &env);
+
         // Build our args list
         const args: []const [:0]const u8 = execCommand(
             alloc,
-            shell_command,
+            launch_command,
             internal_os.passwd,
         ) catch |err| switch (err) {
             // If we fail to allocate space for the command we want to
@@ -2120,6 +2125,50 @@ test "execCommand darwin: direct command" {
     try testing.expectEqualStrings(result[2], "testuser");
     try testing.expectEqualStrings(result[3], "foo");
     try testing.expectEqualStrings(result[4], "bar baz");
+}
+
+test "execCommand darwin: fish resume survives login quoting" {
+    if (comptime !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const passwd = struct {
+        fn get(_: Allocator) !PasswdEntry {
+            return .{ .name = "testuser" };
+        }
+    };
+
+    var env: EnvMap = .init(alloc);
+    try env.put(fish_resume.surface_key, "11111111-2222-3333-4444-555555555555");
+
+    // .shell: one bash word, single-quoted once, after `exec -l`.
+    const shell = try execCommand(
+        alloc,
+        try fish_resume.inject(alloc, .{ .shell = "/opt/homebrew/bin/fish -l" }, &env),
+        passwd,
+    );
+    try testing.expectEqual(8, shell.len);
+    try testing.expectEqualStrings("/bin/bash", shell[3]);
+    try testing.expectEqualStrings("-c", shell[6]);
+    try testing.expectEqualStrings(
+        "exec -l /opt/homebrew/bin/fish -C '" ++ fish_resume.snippet ++ "' -l",
+        shell[7],
+    );
+
+    // .direct: login execs the argv as-is, the snippet one unquoted element.
+    const direct = try execCommand(
+        alloc,
+        try fish_resume.inject(alloc, .{ .direct = &.{ "/opt/homebrew/bin/fish", "-l" } }, &env),
+        passwd,
+    );
+    try testing.expectEqual(7, direct.len);
+    try testing.expectEqualStrings("/usr/bin/login", direct[0]);
+    try testing.expectEqualStrings("/opt/homebrew/bin/fish", direct[3]);
+    try testing.expectEqualStrings("-C", direct[4]);
+    try testing.expectEqualStrings(fish_resume.snippet, direct[5]);
+    try testing.expectEqualStrings("-l", direct[6]);
 }
 
 test "execCommand: shell command, empty passwd" {

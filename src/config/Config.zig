@@ -2347,12 +2347,16 @@ keybind: Keybinds = .{},
 @"window-save-state": WindowSaveState = .default,
 
 /// On macOS, restore pinned tabs and tabs with a saved agent resume marker in
-/// `~/.local/state/ghostty-resume/`. If any pane qualifies, restore the whole
-/// tab with its existing split layout. If every tab is filtered out, open one
-/// fresh window. The default is false.
+/// `$GHOSTTY_RESUME_DIR` (default `~/.local/state/ghostty-resume/`). If any
+/// pane qualifies, restore the whole tab with its existing split layout. If
+/// every tab is filtered out, open one fresh window. The default is false.
 ///
 /// Set `GHOSTTY_RESTORE_RESUMABLE_ONLY=1` in the app's environment to enable
 /// this for one launch. Restoration still depends on `window-save-state`.
+///
+/// Independently of this option, a restored pane whose marker belongs to `ag`
+/// runs `ag --resume-surface` when its shell is an interactive Fish, without a
+/// conf.d hook. Set `GHOSTTY_RESUME_DISABLED=1` to resume nothing.
 @"macos-restore-resumable-only": bool = false,
 
 /// Resize the window in discrete increments of the focused surface's cell size.
