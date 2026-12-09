@@ -2153,7 +2153,7 @@ test "execCommand darwin: fish resume survives login quoting" {
     try testing.expectEqualStrings("/bin/bash", shell[3]);
     try testing.expectEqualStrings("-c", shell[6]);
     try testing.expectEqualStrings(
-        "exec -l /opt/homebrew/bin/fish -C '" ++ fish_resume.snippet ++ "' -l",
+        "exec -l /opt/homebrew/bin/fish -l -C '" ++ fish_resume.snippet ++ "'",
         shell[7],
     );
 
@@ -2166,9 +2166,9 @@ test "execCommand darwin: fish resume survives login quoting" {
     try testing.expectEqual(7, direct.len);
     try testing.expectEqualStrings("/usr/bin/login", direct[0]);
     try testing.expectEqualStrings("/opt/homebrew/bin/fish", direct[3]);
-    try testing.expectEqualStrings("-C", direct[4]);
-    try testing.expectEqualStrings(fish_resume.snippet, direct[5]);
-    try testing.expectEqualStrings("-l", direct[6]);
+    try testing.expectEqualStrings("-l", direct[4]);
+    try testing.expectEqualStrings("-C", direct[5]);
+    try testing.expectEqualStrings(fish_resume.snippet, direct[6]);
 }
 
 test "execCommand: shell command, empty passwd" {

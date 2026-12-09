@@ -75,29 +75,30 @@ pub fn inject(
         return command;
     }
 
+    // Last, so the user's own `-C` commands (which may set up `PATH` for `ag`) run
+    // first. Safe because `isInteractiveFish` admits no positional arguments.
     switch (command) {
         .direct => |args| {
             const result = try alloc.alloc([:0]const u8, args.len + 2);
-            result[0] = args[0];
-            result[1] = "-C";
-            result[2] = snippet;
-            @memcpy(result[3..], args[1..]);
+            @memcpy(result[0..args.len], args);
+            result[args.len] = "-C";
+            result[args.len + 1] = snippet;
             return .{ .direct = result };
         },
 
         .shell => |v| {
-            // Splice after the first word so the rest keeps the user's own quoting
-            // and expansions.
-            const end = firstWordEnd(v) orelse {
+            // Append to the user's string as-is, keeping their quoting and
+            // expansions, but only to a single simple command.
+            if (!isSimpleCommand(v)) {
                 _ = env.orderedRemove(surface_key);
                 return command;
-            };
+            }
+            const trimmed = std.mem.trimEnd(u8, v, " \t");
             return .{ .shell = try std.mem.concatWithSentinel(alloc, u8, &.{
-                v[0..end],
+                trimmed,
                 " -C '",
                 snippet,
                 "'",
-                v[end..],
             }, 0) };
         },
     }
@@ -182,13 +183,12 @@ fn interactiveArgs(it: anytype) bool {
     return true;
 }
 
-/// End of the first word of a POSIX shell string, honoring quotes and backslashes;
-/// null when it can't be found (empty, or an unterminated quote).
-fn firstWordEnd(s: []const u8) ?usize {
-    var i: usize = 0;
-    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
-    if (i == s.len) return null;
+/// True when `s` is one simple POSIX shell command we can append arguments to: no
+/// unquoted operators, redirections, substitutions or comments, no unterminated quote
+/// and no trailing backslash.
+fn isSimpleCommand(s: []const u8) bool {
     var quote: ?u8 = null;
+    var i: usize = 0;
     while (i < s.len) : (i += 1) {
         const c = s[i];
         if (quote) |q| {
@@ -196,18 +196,22 @@ fn firstWordEnd(s: []const u8) ?usize {
                 quote = null;
             } else if (c == '\\' and q == '"') {
                 i += 1;
+            } else if (q == '"' and (c == '`' or c == '$')) {
+                return false;
             }
             continue;
         }
         switch (c) {
-            ' ', '\t', '\n', ';', '&', '|' => return i,
             '\'', '"' => quote = c,
-            '\\' => i += 1,
+            '\\' => {
+                if (i + 1 >= s.len) return false;
+                i += 1;
+            },
+            ';', '&', '|', '<', '>', '(', ')', '`', '$', '#', '\n' => return false,
             else => {},
         }
     }
-    // Unterminated quote, or a trailing backslash.
-    return if (quote == null and i == s.len) s.len else null;
+    return quote == null and i == s.len;
 }
 
 // MARK: Tests
@@ -231,7 +235,7 @@ test "fish_resume: interactive fish shell command" {
 
     const result = try inject(alloc, .{ .shell = "/opt/homebrew/bin/fish -l" }, &env);
     try testing.expectEqualStrings(
-        "/opt/homebrew/bin/fish -C '" ++ snippet ++ "' -l",
+        "/opt/homebrew/bin/fish -l -C '" ++ snippet ++ "'",
         result.shell,
     );
     // Fish reads and erases it itself.
@@ -247,7 +251,7 @@ test "fish_resume: quoted fish path keeps its quoting" {
     var env = try testEnv(alloc, test_id, null);
 
     const result = try inject(alloc, .{ .shell = "'/my apps/fish' --login" }, &env);
-    try testing.expectEqualStrings("'/my apps/fish' -C '" ++ snippet ++ "' --login", result.shell);
+    try testing.expectEqualStrings("'/my apps/fish' --login -C '" ++ snippet ++ "'", result.shell);
 
     var env2 = try testEnv(alloc, test_id, null);
     const bare = try inject(alloc, .{ .shell = "fish" }, &env2);
@@ -263,9 +267,9 @@ test "fish_resume: direct fish command" {
     const result = try inject(alloc, .{ .direct = &.{ "/usr/local/bin/fish", "-l" } }, &env);
     try testing.expectEqual(4, result.direct.len);
     try testing.expectEqualStrings("/usr/local/bin/fish", result.direct[0]);
-    try testing.expectEqualStrings("-C", result.direct[1]);
-    try testing.expectEqualStrings(snippet, result.direct[2]);
-    try testing.expectEqualStrings("-l", result.direct[3]);
+    try testing.expectEqualStrings("-l", result.direct[1]);
+    try testing.expectEqualStrings("-C", result.direct[2]);
+    try testing.expectEqualStrings(snippet, result.direct[3]);
 }
 
 test "fish_resume: non-interactive fish untouched" {
@@ -355,14 +359,29 @@ test "fish_resume: needs a surface and no disable" {
     try testing.expect(std.mem.indexOf(u8, (try inject(alloc, .{ .shell = "fish" }, &blank)).shell, snippet) != null);
 }
 
-test "fish_resume: firstWordEnd" {
-    try testing.expectEqual(4, firstWordEnd("fish -l").?);
-    try testing.expectEqual(6, firstWordEnd("  fish").?);
-    try testing.expectEqual(11, firstWordEnd("'/a b/fish' -l x").?);
-    try testing.expectEqual(11, firstWordEnd("\"/a\\\"/fish\" -l").?);
-    try testing.expectEqual(9, firstWordEnd("a\\ b/fish -l").?);
-    try testing.expectEqual(4, firstWordEnd("fish;x").?);
-    try testing.expect(firstWordEnd("") == null);
-    try testing.expect(firstWordEnd("   ") == null);
-    try testing.expect(firstWordEnd("'unterminated fish") == null);
+test "fish_resume: user -C runs before the resume" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var env = try testEnv(alloc, test_id, null);
+
+    const result = try inject(alloc, .{ .shell = "fish -C 'set -gx PATH ~/bin $PATH' -l  " }, &env);
+    try testing.expectEqualStrings("fish -C 'set -gx PATH ~/bin $PATH' -l -C '" ++ snippet ++ "'", result.shell);
+}
+
+test "fish_resume: only simple shell commands are extended" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    for ([_][:0]const u8{
+        "fish -l;",      "fish -l >/dev/null", "fish -l # c", "fish $FLAGS",
+        "fish \"$(x)\"", "fish 'unterminated", "fish -l \\",  "fish -l\nfish",
+    }) |cmd| {
+        var env = try testEnv(alloc, test_id, null);
+        const result = try inject(alloc, .{ .shell = cmd }, &env);
+        try testing.expectEqualStrings(cmd, result.shell);
+        try testing.expect(env.get(surface_key) == null);
+    }
+    try testing.expect(isSimpleCommand("'/a b/fish' \"-l\" a\\ b"));
 }
