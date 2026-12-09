@@ -256,6 +256,15 @@ class AppDelegate: NSObject,
 
         // Start our update checker.
         updateController.startUpdater()
+
+        // Upload our own crash reports when this Mac is enrolled. The gate reads
+        // the Keychain, so it runs off the main thread; it stays inert in tests.
+        if !StagedBuildRules.isRunningUnitTests {
+            Task.detached(priority: .utility) {
+                await CrashUploader.makeLive()?.start()
+            }
+        }
+
         MainActor.assumeIsolated {
             updateViewModel.refreshIdleStatus = { [weak self] in
                 MainActor.assumeIsolated { self?.idleRestarter.refreshStatus(scanTabs: true) }
