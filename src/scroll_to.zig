@@ -115,7 +115,9 @@ pub fn handle(alloc: Allocator, screen: *Screen, cmd: Command) Allocator.Error!b
         if (!screen.viewportIsBottom()) screen.scroll(.active);
         return true;
     }
-    const target = top.up(cmd.margin) orelse screen.pages.getTopLeft(.screen);
+    // Keep at least the target's top row on screen.
+    const margin = @min(cmd.margin, screen.pages.rows -| 1);
+    const target = top.up(margin) orelse screen.pages.getTopLeft(.screen);
     screen.scroll(.{ .pin = target });
     return true;
 }
@@ -227,6 +229,16 @@ test "scroll_to: multi-row target scrolls to its top row" {
     h.filler(30);
     try testing.expect(try h.osc("7337;scroll-to;token=img;margin=1"));
     try testing.expectEqual(@as(u32, 19), h.viewportTop());
+}
+
+test "scroll_to: margin leaves the target row on a short pane" {
+    var h: Harness = try .init(20, 5);
+    defer h.deinit();
+    h.filler(20);
+    h.block("t", 1); // screen row 20
+    h.filler(30);
+    try testing.expect(try h.osc("7337;scroll-to;token=t;margin=5"));
+    try testing.expectEqual(@as(u32, 16), h.viewportTop());
 }
 
 test "scroll_to: margin clamps at the top of scrollback" {
