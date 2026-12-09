@@ -37,7 +37,10 @@ pub const snippet =
     "set -l __uuid \"$GHOSTTY_SURFACE_UUID\"; " ++
     "test -n \"$__uuid\"; or set __uuid \"$__id\"; " ++
     "set -l __dir ~/.local/state/ghostty-resume; " ++
-    "test -n \"$GHOSTTY_RESUME_DIR\"; and set __dir \"$GHOSTTY_RESUME_DIR\"; " ++
+    "set -l __d \"$GHOSTTY_RESUME_DIR\"; " ++
+    "test \"$__d\" = \"~\"; and set __d $HOME; " ++
+    "string match -q \"~/*\" -- $__d; and set __d $HOME/(string sub -s 3 -- $__d); " ++
+    "string match -q \"/*\" -- $__d; and set __dir $__d; " ++
     "if test -n \"$__uuid\"; and not functions -q __ghostty_phil_resume_clear; " ++
     "set -g __ghostty_phil_resume_file \"$__dir/$__uuid\"; " ++
     "function __ghostty_phil_resume_clear --on-event fish_preexec; " ++
@@ -153,7 +156,8 @@ fn interactiveArgs(it: anytype) bool {
     if (!std.mem.eql(u8, std.fs.path.basename(arg0), "fish")) return false;
 
     while (it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--")) return it.next() == null;
+        // `fish --` would read anything appended after it as a script name.
+        if (std.mem.eql(u8, arg, "--")) return false;
         if (std.mem.startsWith(u8, arg, "--")) {
             const name = if (std.mem.indexOfScalar(u8, arg, '=')) |eq| arg[0..eq] else arg;
             for (long_non_interactive) |opt| {
@@ -289,6 +293,7 @@ test "fish_resume: non-interactive fish untouched" {
         "fish --version",
         "fish -- script.fish",
         "fish -c",
+        "fish --",
     };
     for (cases) |cmd| {
         var env = try testEnv(alloc, test_id, null);
@@ -316,7 +321,6 @@ test "fish_resume: option values are not scripts" {
         "fish -dall",
         "fish --features qmark-noglob",
         "fish -l -i -N -P",
-        "fish --",
     };
     for (cases) |cmd| {
         var env = try testEnv(alloc, test_id, null);
