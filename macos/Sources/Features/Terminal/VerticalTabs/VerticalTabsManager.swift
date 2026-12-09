@@ -756,6 +756,8 @@ final class VerticalTabsManager: NSObject {
         let windows: [TerminalWindow?] = history.tabs.map {
             ($0 as? TerminalController)?.window as? TerminalWindow
         }
+        // One pass over every split feeds the Inbox, Sent and History's replies.
+        let tabs = attentionTabs()
         // Per window, the same in every sidebar: resolved once.
         let now = Date()
         func entry(_ window: TerminalWindow) -> VerticalTabs.HistoryEntry {
@@ -778,9 +780,16 @@ final class VerticalTabsManager: NSObject {
                 edge: tab?.agentEdge,
                 bell: tab?.bell ?? false)
         }
-        let base: [VerticalTabs.HistoryEntry?] = windows.map { $0.map(entry) }
-        // One pass over every split feeds both the Inbox and Sent.
-        let tabs = attentionTabs()
+        // Replies go on History's entries alone: `entry` also feeds the
+        // Inbox and Sent, which a new reply must not diff.
+        let replies = VerticalTabs.historyReplies(tabs)
+        let base: [VerticalTabs.HistoryEntry?] = windows.map { window in
+            window.map { window in
+                var base = entry(window)
+                base.reply = replies[base.id]
+                return base
+            }
+        }
         let inbox = inboxRows(tabs, now: now, entry: entry)
         let sent = sentRows(tabs, now: now, entry: entry)
         let open = Set(hosts.values.flatMap { $0.tabGroup?.windows.map(ObjectIdentifier.init) ?? [] })

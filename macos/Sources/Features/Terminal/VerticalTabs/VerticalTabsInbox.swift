@@ -51,6 +51,11 @@ extension VerticalTabs {
         var sentDate: Date?
         /// That message's text, when `agentd` indexed it.
         var sentText: String?
+        /// The beginning of the agent's last message (`Session.lastReply`), for History.
+        var replyText: String?
+        /// When that message was sent. Not `replyDate` (`lastReplyMs`, which
+        /// daemons without `lastReply` still send).
+        var replyTextDate: Date?
         /// The session's own row state (nil: unknown), for a Sent row drawn from this split.
         var display: Agent.Display?
         var hasNewActivity = false
@@ -72,6 +77,8 @@ extension VerticalTabs {
             activityDate = Agent.date(ms: session.lastActivityMs)
             sentDate = Agent.date(ms: session.sentPromptMs)
             sentText = session.lastPrompt?.text
+            replyText = session.lastReply?.text
+            replyTextDate = Agent.date(ms: session.lastReply?.atMs)
             display = Agent.Display(session)
             hasNewActivity = session.hasNewActivity
             provider = session.provider
@@ -146,6 +153,26 @@ extension VerticalTabs {
         var hostOrder: Int
         var tabOrder: Int
         var slotBucket: InboxBucket?
+        /// That split's last prompt (`SplitAttention.sentText`) and when it was
+        /// sent; nil for a bell, which no prompt explains.
+        var promptText: String?
+        var sentDate: Date?
+
+        init(id: ObjectIdentifier, bucket: InboxBucket, reason: InboxReason, sortDate: Date?, surfaceID: UUID?,
+             hostOrder: Int, tabOrder: Int, slotBucket: InboxBucket? = nil, prompt split: SplitAttention? = nil) {
+            self.id = id
+            self.bucket = bucket
+            self.reason = reason
+            self.sortDate = sortDate
+            self.surfaceID = surfaceID
+            self.hostOrder = hostOrder
+            self.tabOrder = tabOrder
+            self.slotBucket = slotBucket
+            if let split, reason != .bell, split.sentText.flatMap(Agent.oneLine) != nil {
+                promptText = split.sentText
+                sentDate = split.sentDate
+            }
+        }
     }
 
     /// Buckets and sorts `tabs`: needs you, then finished, then working,
@@ -159,7 +186,7 @@ extension VerticalTabs {
                 return InboxItem(
                     id: tab.windowID, bucket: .needsYou, reason: reason,
                     sortDate: date ?? tab.lastActive, surfaceID: split.surfaceID,
-                    hostOrder: tab.hostOrder, tabOrder: tab.tabOrder)
+                    hostOrder: tab.hostOrder, tabOrder: tab.tabOrder, prompt: split)
             }
             let sessions = tab.splits.filter { $0.hasSession }
             guard !sessions.isEmpty else { return nil }
@@ -168,12 +195,13 @@ extension VerticalTabs {
                 return InboxItem(
                     id: tab.windowID, bucket: .working, reason: .working,
                     sortDate: busy.compactMap { $0.date(for: .working) }.max() ?? tab.lastActive,
-                    surfaceID: busy[0].surfaceID, hostOrder: tab.hostOrder, tabOrder: tab.tabOrder)
+                    surfaceID: busy[0].surfaceID, hostOrder: tab.hostOrder, tabOrder: tab.tabOrder, prompt: busy[0])
             }
             return InboxItem(
                 id: tab.windowID, bucket: .finished, reason: .finished,
                 sortDate: sessions.compactMap { $0.date(for: .finished) }.max() ?? tab.lastActive,
-                surfaceID: sessions[0].surfaceID, hostOrder: tab.hostOrder, tabOrder: tab.tabOrder)
+                surfaceID: sessions[0].surfaceID, hostOrder: tab.hostOrder, tabOrder: tab.tabOrder,
+                prompt: sessions[0])
         }
         return items.sorted(by: inboxOrder)
     }
@@ -196,6 +224,19 @@ extension VerticalTabs {
         return item.bucket == .working ? Agent.elapsedText(since: date, now: now) : ageText(since: date, now: now)
     }
 
+    /// Why a row is listed, for its tooltip: `Awaiting you for 3m`, `Replied 2m ago`.
+    static func inboxReasonText(_ reason: InboxReason, age: String) -> String {
+        let ago = age == "now" ? "just now" : "\(age) ago"
+        switch reason {
+        case .awaiting: return "Awaiting you for \(age)"
+        case .working: return "Working for \(age)"
+        case .error: return "Failed \(ago)"
+        case .unread: return "Replied \(ago)"
+        case .bell: return "Rang \(ago)"
+        case .finished: return "Finished \(ago)"
+        }
+    }
+
     /// The Inbox header's count: tabs that need you.
     static func needsYouCount(_ items: [InboxItem]) -> Int {
         items.lazy.filter { $0.bucket == .needsYou }.count
@@ -215,6 +256,14 @@ extension VerticalTabs {
     struct InboxRow: VerticalTabsInboxSlotted, Identifiable {
         var item: InboxItem
         var entry: HistoryEntry
+        /// The clicked split's prompt on one line, after the title; the card wraps `item.promptText`.
+        var preview: String?
+
+        init(item: InboxItem, entry: HistoryEntry) {
+            self.item = item
+            self.entry = entry
+            preview = item.promptText.flatMap(Agent.oneLine)
+        }
 
         var id: ObjectIdentifier { item.id }
         var bucket: InboxBucket { item.bucket }

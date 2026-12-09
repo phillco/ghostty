@@ -23,6 +23,39 @@ extension VerticalTabs {
         var status: Agent.Display?
         var edge: Agent.EdgeMark?
         var bell = false
+        /// History rows only (never Inbox or Sent, so a reply never diffs
+        /// them): the agent's last message, see `historyReply`.
+        var reply: HistoryReply?
+    }
+
+    /// The beginning of a tab's newest agent message, for its History row.
+    struct HistoryReply: Equatable {
+        /// As sent; the card wraps it.
+        var text: String
+        /// On one line, after the row's title.
+        var preview: String
+        var date: Date
+        var platform: Platform
+    }
+
+    /// Each tab's `historyReply`, by its window.
+    static func historyReplies(_ tabs: [TabAttention]) -> [ObjectIdentifier: HistoryReply] {
+        Dictionary(tabs.compactMap { tab in historyReply(tab).map { (tab.windowID, $0) } },
+                   uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The newest `lastReply` among `tab`'s splits with any text, the
+    /// earlier split in tree order on a tie; nil when none has one.
+    static func historyReply(_ tab: TabAttention) -> HistoryReply? {
+        var best: (split: SplitAttention, date: Date, preview: String)?
+        for split in tab.splits {
+            guard let date = split.replyTextDate, let preview = split.replyText.flatMap(Agent.oneLine) else { continue }
+            if let current = best?.date, current >= date { continue }
+            best = (split, date, preview)
+        }
+        guard let best, let text = best.split.replyText else { return nil }
+        return .init(text: text, preview: best.preview, date: best.date,
+                     platform: platform(.terminal, provider: best.split.provider))
     }
 
     struct HistoryRow: Identifiable, Equatable {
