@@ -829,6 +829,25 @@ struct VerticalTabsGroupsTests {
         #expect(kept.keys == ["a", "R", "P", "b"])
     }
 
+    @Test func undoingAPromotionsPinRestoresTheParentsPin() {
+        // The parent's own key split moved: undo drops the new pin and gives
+        // the parent its key back, in its slot.
+        let before = ["a", "P", "b"]
+        var own = VerticalTabs.Pins(keys: before)
+        own.insert("P", after: "P", rekeying: (old: "P", new: "Q"))
+        own.undoInsert("P", before: before)
+        #expect(own.keys == before)
+        var end = VerticalTabs.Pins(keys: ["P", "x", "b"])
+        end.insert("P", after: "x", rekeying: (old: "P", new: "Q"))
+        end.undoInsert("P", before: ["P", "x", "b"])
+        #expect(end.keys == ["P", "x", "b"])
+        // Another split moved: only its new pin goes.
+        var other = VerticalTabs.Pins(keys: ["a", "R", "b"])
+        other.insert("P", after: "R", rekeying: (old: "R", new: "Q"))
+        other.undoInsert("P", before: ["a", "R", "b"])
+        #expect(other.keys == ["a", "R", "b"])
+    }
+
     /// Builds the tabs as a refresh would: surfaces, claimed pin keys and groups.
     private func liveTabs(
         _ order: [ObjectIdentifier], surfaces: [Int: [String]], pins: [String: Int],

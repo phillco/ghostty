@@ -360,6 +360,7 @@ class BaseTerminalController: NSWindowController,
         _ destination: TerminalController,
         tree: SplitTree<Ghostty.SurfaceView>,
         focus: Ghostty.SurfaceView?,
+        restore: (() -> Void)? = nil,
         redo: @escaping (BaseTerminalController) -> Void
     ) {
         guard let manager = undoManager else { return }
@@ -387,6 +388,7 @@ class BaseTerminalController: NSWindowController,
                     }
                 }
                 source.surfaceTree = tree
+                restore?()
                 source.focusedSurfaceDidChange(to: focus)
                 if let focus { source.restoreSourceFocus(focus) }
             },

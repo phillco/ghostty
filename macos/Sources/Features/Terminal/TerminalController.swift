@@ -630,6 +630,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         let originalTree = surfaceTree
         let originalFocus = focusedSurface
+        let settings = VerticalTabsManager.shared.settings
+        let pinsBefore = settings.pins.keys
         let controller = Self.newTab(
             ghostty,
             from: parentWindow,
@@ -650,7 +652,16 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             // nor the live view's existing wrapper has changed.
             return nil
         }
-        registerSplitPromotionUndo(controller, tree: originalTree, focus: originalFocus) { source in
+        // Joining a pinned group pinned the split under its own key: undo,
+        // which puts the split back in its old tab, takes that pin back too,
+        // or the tab would hold two pins and stay pinned after one Unpin.
+        let key = target.id.uuidString
+        let restore: (() -> Void)? = settings.pins.keys == pinsBefore ? nil : {
+            settings.pins.undoInsert(key, before: pinsBefore)
+        }
+        registerSplitPromotionUndo(
+            controller, tree: originalTree, focus: originalFocus, restore: restore
+        ) { source in
             guard let source = source as? TerminalController else { return }
             _ = source.promoteSurfaceToNewTab(target, background: background)
         }
