@@ -120,6 +120,60 @@ struct ConfigWatcherTests {
         #expect(relinked.matches(fx.join("bin-shared/dotfiles/phil.local.ghostty")))
     }
 
+    /// Issue #6: only the stock config at launch; ghostty-phil/ appears later.
+    /// Its creation counts and the set doesn't change, so the stream (rooted
+    /// at `.config`) keeps covering later edits without a restart.
+    @Test func ghosttyPhilDirCreatedAfterLaunch() throws {
+        let fx = try Fixture()
+        defer { fx.remove() }
+        try fx.write("home/.config/ghostty/config")
+        let before = fx.watchSet()
+        #expect(before.roots == [fx.config])
+        try fx.write("home/.config/ghostty-phil/config.ghostty")
+        #expect(before.matches(fx.join("home/.config/ghostty-phil")))
+        #expect(before.matches(fx.join("home/.config/ghostty-phil/config.ghostty")))
+        #expect(!before.matches(fx.join("home/.config/ghostty-phil/.config.ghostty.vtabs-1234abcd")))
+        let after = fx.watchSet()
+        #expect(after == before)
+        #expect(after.roots == [fx.config])
+    }
+
+    /// The real FSEvents stream: creating ghostty-phil/config.ghostty after
+    /// start reloads, and so does each later edit.
+    @Test func liveReloadOfALaterPhilConfig() async throws {
+        let fx = try Fixture()
+        defer { fx.remove() }
+        try fx.write("home/.config/ghostty/config")
+        let watcher = await MainActor.run {
+            let watcher = ConfigWatcher(watchSet: { fx.watchSet() }) {
+                MainActor.assumeIsolated { Self.reloads += 1 }
+            }
+            watcher.start()
+            return watcher
+        }
+        /// Waits up to 10s for the reload count to reach `count`.
+        func reloads(reach count: Int) async -> Bool {
+            for _ in 0..<100 {
+                if await MainActor.run(body: { Self.reloads >= count }) { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return false
+        }
+        // FSEvents only reports changes after the stream starts.
+        try await Task.sleep(for: .milliseconds(500))
+        let start = await MainActor.run { Self.reloads }
+        try fx.write("home/.config/ghostty-phil/config.ghostty", "vertical-tabs-group-by-project = true\n")
+        #expect(await reloads(reach: start + 1))
+        try await Task.sleep(for: .milliseconds(500))
+        let first = await MainActor.run { Self.reloads }
+        try fx.write("home/.config/ghostty-phil/config.ghostty", "vertical-tabs-group-by-project = false\n")
+        #expect(await reloads(reach: first + 1))
+        await MainActor.run { watcher.stop() }
+    }
+
+    /// The live test's reload count (the stream calls back on main).
+    @MainActor private static var reloads = 0
+
     @Test func appSupportOnlyConfigFiles() throws {
         let fx = try Fixture()
         defer { fx.remove() }

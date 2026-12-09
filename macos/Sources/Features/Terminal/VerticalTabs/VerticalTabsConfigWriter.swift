@@ -89,21 +89,26 @@ enum VerticalTabsConfigWriter {
     /// 2. `phil`: Ghostty Phil's XDG config, when core loads one (`philTarget`);
     ///    a refusal there stands, so App Support can't take a shared write.
     /// 3. The App Support config core loads (`ghostty_config_app_support_path`).
-    ///
-    /// Never stock Ghostty's XDG config: when only that exists, a new App
-    /// Support file would shadow it and take over Open Config, so this refuses.
+    /// 4. When only stock Ghostty's XDG config exists, `philNew`: a new
+    ///    `ghostty-phil/config.ghostty` (`philNewTarget`). Core loads it after
+    ///    the stock file, and it stays Phil's own: the stock config is shared
+    ///    with stock Ghostty and never edited, and an App Support file would
+    ///    take over Open Config.
+    /// 5. Nothing at all: App Support (core writes its template there).
     ///
     /// - Parameter exists: true for anything at the path, a dangling symlink included.
     static func target(
-        configPath: String?, phil: Result<String, Failure>? = nil, appSupportPath: String?, xdgPaths: [String],
-        exists: (String) -> Bool
+        configPath: String?, phil: Result<String, Failure>? = nil, philNew: Result<String, Failure>? = nil,
+        appSupportPath: String?, xdgPaths: [String], exists: (String) -> Bool
     ) -> Result<String, Failure> {
         if let configPath, !configPath.isEmpty { return .success(configPath) }
         if let phil { return phil }
         guard let appSupportPath, !appSupportPath.isEmpty else {
             return .failure(.io("no App Support config path"))
         }
-        if !exists(appSupportPath), let xdg = xdgPaths.first(where: exists) { return .failure(.onlyXDG(xdg)) }
+        if !exists(appSupportPath), let xdg = xdgPaths.first(where: exists) {
+            return philNew ?? .failure(.onlyXDG(xdg))
+        }
         return .success(appSupportPath)
     }
 
@@ -137,6 +142,17 @@ enum VerticalTabsConfigWriter {
         let text = FileManager.default.contents(atPath: main).flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
         if includes(local, text: text, dir: dir) { return .success(local) }
         return isSymlink(main) ? .failure(.sharedPhil(main)) : .success(main)
+    }
+
+    /// A new main config in Ghostty Phil's dir, for when core loads none
+    /// there (`philTarget` is nil): `config.ghostty`, created by `write`
+    /// along with the dir. Refuses what would write into a shared file: a
+    /// symlinked dir, or a (dangling) symlink at `config.ghostty`.
+    static func philNewTarget(dir: String) -> Result<String, Failure> {
+        if isSymlink(dir) { return .failure(.sharedPhil(dir)) }
+        let main = (dir as NSString).appendingPathComponent("config.ghostty")
+        if isSymlink(main) { return .failure(.sharedPhil(main)) }
+        return .success(main)
     }
 
     static func isSymlink(_ path: String) -> Bool {
@@ -278,30 +294,56 @@ enum VerticalTabsConfigWriter {
     // MARK: Applying
 
     /// Writes `key = value`, reloads the config, and checks the setting took:
-    /// a later `config-file` include or a CLI flag can override it, which
-    /// beeps and logs. Call after the menu closes.
+    /// a later `config-file` include or a CLI flag can override it. A refusal,
+    /// a failed write or an override shows its reason in a toast (and beeps);
+    /// creating a config file says where. Call after the menu closes.
     @MainActor
     static func apply(_ key: String, _ value: String,
                       took: @escaping (VerticalTabsSettings.ConfigValues) -> Bool) {
         guard let ghostty = (NSApp.delegate as? AppDelegate)?.ghostty else { return }
         let appSupport = Ghostty.AllocatedString(ghostty_config_app_support_path()).string
+        let path: String
+        let created: Bool
         do {
             let philDir = (xdgConfigHome() as NSString).appendingPathComponent("ghostty-phil")
-            let path = try target(
-                configPath: ghostty.configPath, phil: philTarget(dir: philDir), appSupportPath: appSupport,
+            let phil = philTarget(dir: philDir)
+            path = try target(
+                configPath: ghostty.configPath, phil: phil,
+                philNew: phil == nil ? philNewTarget(dir: philDir) : nil, appSupportPath: appSupport,
                 xdgPaths: xdgPaths(), exists: isActive).get()
+            let resolved = try resolvedTarget(path)
+            created = !lexists(resolved)
             try write(key, value: value, toFileAt: path)
         } catch {
             Ghostty.logger.warning("vertical tabs: can't set \(key, privacy: .public): \(String(describing: error), privacy: .public)")
-            NSSound.beep()
+            notify("Couldn't save \(key): \(error)", failed: true)
             return
+        }
+        if created {
+            Ghostty.logger.info("vertical tabs: created \(path, privacy: .public) for \(key, privacy: .public)")
         }
         ghostty.reloadConfig()
         DispatchQueue.main.async {
-            guard !took(VerticalTabsSettings.shared.config) else { return }
+            guard !took(VerticalTabsSettings.shared.config) else {
+                if created { notify("Saved to new config \(tilde(path))", failed: false) }
+                return
+            }
             Ghostty.logger.warning(
                 "vertical tabs: \(key, privacy: .public) = \(value, privacy: .public) was overridden (a later config-file or a CLI flag)")
-            NSSound.beep()
+            notify("Saved \(key) = \(value) to \(tilde(path)), but a later config-file or CLI flag overrides it",
+                   failed: true)
         }
+    }
+
+    private static func tilde(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+
+    /// A toast over the frontmost terminal window; failures also beep.
+    @MainActor
+    private static func notify(_ message: String, failed: Bool) {
+        if failed { NSSound.beep() }
+        let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.orderedWindows.first { $0.isVisible }
+        guard let view = window?.contentView else { return }
+        let home = NSHomeDirectory() + "/"
+        CopyToast.show(message.replacingOccurrences(of: home, with: "~/"), over: view, duration: failed ? 6 : 2.5)
     }
 }

@@ -10,10 +10,13 @@ final class ConfigWatcher {
     private static let appSupportBundleID = "io.phillip.ghostty-phil"
 
     private let onChange: () -> Void
+    /// What to watch, recomputed after each change (tests pass a fixture's).
+    private let watchSet: () -> WatchSet
     private var stream: FSEventStreamRef?
     private var watching = WatchSet()
 
-    init(onChange: @escaping () -> Void) {
+    init(watchSet: @escaping () -> WatchSet = ConfigWatcher.currentWatchSet, onChange: @escaping () -> Void) {
+        self.watchSet = watchSet
         self.onChange = onChange
     }
 
@@ -21,7 +24,7 @@ final class ConfigWatcher {
 
     func start() {
         stop()
-        watching = Self.currentWatchSet()
+        watching = watchSet()
         let roots = watching.roots
         guard !roots.isEmpty else { return }
 
@@ -59,7 +62,7 @@ final class ConfigWatcher {
         self.stream = nil
     }
 
-    private static func currentWatchSet() -> WatchSet {
+    static func currentWatchSet() -> WatchSet {
         let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
             .flatMap { $0.isEmpty ? nil : $0 }
             ?? (NSHomeDirectory() as NSString).appendingPathComponent(".config")
@@ -78,7 +81,7 @@ final class ConfigWatcher {
         // outside this callback; releasing a stream from its own callback is unsafe.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if Self.currentWatchSet() != watching { start() }
+            if watchSet() != watching { start() }
         }
     }
 }

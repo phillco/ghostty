@@ -100,19 +100,22 @@ enum AgComposerKeys {
     }
 }
 
-/// A brief "Copied" label over the surface. A borderless, click-through child panel that
-/// never becomes key, so it can't take focus.
+/// A brief "Copied" label over the surface (or a longer, wrapped message). A borderless,
+/// click-through child panel that never becomes key, so it can't take focus.
 @MainActor
 enum CopyToast {
     private static var panel: NSPanel?
     private static var generation = 0
 
-    static func show(_ text: String, over view: NSView) {
+    static func show(_ text: String, over view: NSView, duration: TimeInterval = 0.9) {
         guard let window = view.window else { return }
-        let label = NSTextField(labelWithString: text)
+        let label = NSTextField(wrappingLabelWithString: text)
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .labelColor
-        label.sizeToFit()
+        label.isSelectable = false
+        // Wrap long messages to the view's width, capped for readability.
+        label.preferredMaxLayoutWidth = min(520, max(160, view.bounds.width - 80))
+        label.frame.size = label.fittingSize
         let size = NSSize(width: label.frame.width + 28, height: label.frame.height + 14)
 
         let effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
@@ -144,7 +147,7 @@ enum CopyToast {
 
         generation += 1
         let mine = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             guard mine == generation, let p = panel else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.2

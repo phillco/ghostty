@@ -107,11 +107,35 @@ struct VerticalTabsConfigWriterTests {
         #expect(try result.get() == "/as/config.ghostty")
     }
 
-    @Test func refusesToShadowXDG() {
+    @Test func refusesToShadowXDGWithoutAPhilFile() {
         let result = VerticalTabsConfigWriter.target(
             configPath: nil, appSupportPath: "/as/config.ghostty", xdgPaths: ["/x/config.ghostty", "/x/config"]
         ) { $0 == "/x/config" }
         #expect(result == .failure(.onlyXDG("/x/config")))
+    }
+
+    /// Issue #6: only stock `~/.config/ghostty/config` exists, so a new
+    /// Phil file takes the write, not the stock file or App Support.
+    @Test func onlyXDGCreatesAPhilFile() throws {
+        let new = "/x/ghostty-phil/config.ghostty"
+        let result = VerticalTabsConfigWriter.target(
+            configPath: nil, phil: nil, philNew: .success(new), appSupportPath: "/as/config.ghostty",
+            xdgPaths: ["/x/ghostty/config.ghostty", "/x/ghostty/config"]) { $0 == "/x/ghostty/config" }
+        #expect(try result.get() == new)
+        // Its refusal stands too.
+        let shared = VerticalTabsConfigWriter.target(
+            configPath: nil, phil: nil, philNew: .failure(.sharedPhil("/x/ghostty-phil")),
+            appSupportPath: "/as/config.ghostty", xdgPaths: ["/x/ghostty/config"]) { $0 == "/x/ghostty/config" }
+        #expect(shared == .failure(.sharedPhil("/x/ghostty-phil")))
+        // An existing App Support config, or a config path, still wins.
+        let appSupport = VerticalTabsConfigWriter.target(
+            configPath: nil, phil: nil, philNew: .success(new), appSupportPath: "/as/config.ghostty",
+            xdgPaths: ["/x/ghostty/config"]) { _ in true }
+        #expect(try appSupport.get() == "/as/config.ghostty")
+        let env = VerticalTabsConfigWriter.target(
+            configPath: "/tmp/t.ghostty", phil: nil, philNew: .success(new), appSupportPath: "/as/config.ghostty",
+            xdgPaths: ["/x/ghostty/config"]) { $0 == "/x/ghostty/config" }
+        #expect(try env.get() == "/tmp/t.ghostty")
     }
 
     @Test func createsAppSupportWhenNothingExists() throws {
@@ -369,5 +393,56 @@ struct VerticalTabsConfigWriterTests {
         #expect(VerticalTabsConfigWriter.philTarget(dir: link) == .failure(.sharedPhil(link)))
         #expect(VerticalTabsConfigWriter.philTarget(dir: link + "/") == .failure(.sharedPhil(link + "/")))
         #expect(VerticalTabsConfigWriter.philTarget(dir: sharedDir) == .success((sharedDir as NSString).appendingPathComponent("local.ghostty")))
+    }
+
+    // MARK: Issue #6: only the stock XDG config
+
+    /// End to end on disk: ghostty-phil/ doesn't exist; the write creates it
+    /// and config.ghostty, and the stock config stays byte for byte.
+    @Test func onlyStockConfigCreatesPhilConfig() throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let config = (root as NSString).appendingPathComponent(".config")
+        let stockDir = (config as NSString).appendingPathComponent("ghostty")
+        try FileManager.default.createDirectory(atPath: stockDir, withIntermediateDirectories: true)
+        let stock = (stockDir as NSString).appendingPathComponent("config")
+        let stockText = "font-size = 14\nvertical-tabs-group-by-project = false\n"
+        try stockText.write(toFile: stock, atomically: false, encoding: .utf8)
+        let philDir = (config as NSString).appendingPathComponent("ghostty-phil")
+        let appSupport = (root as NSString).appendingPathComponent("AppSupport/config.ghostty")
+
+        let phil = VerticalTabsConfigWriter.philTarget(dir: philDir)
+        #expect(phil == nil)
+        let path = try VerticalTabsConfigWriter.target(
+            configPath: nil, phil: phil, philNew: VerticalTabsConfigWriter.philNewTarget(dir: philDir),
+            appSupportPath: appSupport, xdgPaths: [stockDir + "/config.ghostty", stock],
+            exists: VerticalTabsConfigWriter.isActive).get()
+        #expect(path == (philDir as NSString).appendingPathComponent("config.ghostty"))
+        #expect(try VerticalTabsConfigWriter.write("vertical-tabs-group-by-project", value: "true", toFileAt: path))
+        #expect(read(path) == "vertical-tabs-group-by-project = true\n")
+        #expect(read(stock) == stockText)
+        #expect(!FileManager.default.fileExists(atPath: appSupport))
+        // The next toggle edits the new file through philTarget.
+        #expect(VerticalTabsConfigWriter.philTarget(dir: philDir) == .success(path))
+    }
+
+    @Test func philNewTargetRefusesSharedPaths() throws {
+        let (root, phil, _) = try philFixture()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let main = (phil as NSString).appendingPathComponent("config.ghostty")
+        #expect(VerticalTabsConfigWriter.philNewTarget(dir: phil) == .success(main))
+        // An empty file isn't loaded but is ours to fill.
+        FileManager.default.createFile(atPath: main, contents: Data())
+        #expect(VerticalTabsConfigWriter.philNewTarget(dir: phil) == .success(main))
+        try FileManager.default.removeItem(atPath: main)
+        // A dangling link into shared dotfiles: never create its target.
+        let shared = (root as NSString).appendingPathComponent("bin-shared/ghostty/phil.ghostty")
+        try FileManager.default.createSymbolicLink(atPath: main, withDestinationPath: shared)
+        #expect(VerticalTabsConfigWriter.philNewTarget(dir: phil) == .failure(.sharedPhil(main)))
+        // A symlinked dir is shared whole.
+        let sharedDir = (root as NSString).appendingPathComponent("bin-shared/ghostty")
+        let linkedDir = (root as NSString).appendingPathComponent(".config/ghostty-phil-linked")
+        try FileManager.default.createSymbolicLink(atPath: linkedDir, withDestinationPath: sharedDir)
+        #expect(VerticalTabsConfigWriter.philNewTarget(dir: linkedDir) == .failure(.sharedPhil(linkedDir)))
     }
 }

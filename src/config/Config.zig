@@ -4745,6 +4745,78 @@ test "default files: ghostty < ghostty-phil < its local.ghostty; App Support las
     try testing.expectEqual(4, try Check.runtime(stock));
 }
 
+test "default files: a ghostty-phil/ created after the first load is read on reload" {
+    // Issue #6: the sidebar menu creates ghostty-phil/config.ghostty (and
+    // the dir) while only ghostty/config exists; the reload must see it.
+    const testing = std.testing;
+    const io = testing.io;
+
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try td.dir.realPath(io, &root_buf)];
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc_arena = arena.allocator();
+    const join = struct {
+        fn f(a: Allocator, base: []const u8, sub: []const u8) []const u8 {
+            return std.fs.path.join(a, &.{ base, sub }) catch unreachable;
+        }
+    }.f;
+
+    try td.dir.createDirPath(io, "ghostty");
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty/config",
+        .data = "abnormal-command-exit-runtime = 1\n",
+    });
+    const paths: DefaultPaths = .{
+        .xdg = .{
+            .legacy = join(alloc_arena, root, "ghostty/config"),
+            .path = join(alloc_arena, root, "ghostty/config.ghostty"),
+        },
+        .phil_xdg = .{
+            .legacy = join(alloc_arena, root, "ghostty-phil/config"),
+            .path = join(alloc_arena, root, "ghostty-phil/config.ghostty"),
+        },
+        .app_support = .{
+            .legacy = join(alloc_arena, root, "AppSupport/config"),
+            .path = join(alloc_arena, root, "AppSupport/config.ghostty"),
+        },
+    };
+    const Check = struct {
+        fn runtime(p: DefaultPaths) !?u32 {
+            var cfg = try Config.default(testing.allocator);
+            defer cfg.deinit();
+            if (!cfg.loadDefaultPaths(testing.allocator, p)) return null;
+            try cfg.loadRecursiveFiles(testing.allocator);
+            try cfg.finalize();
+            try testing.expect(cfg._diagnostics.empty());
+            return cfg.@"abnormal-command-exit-runtime";
+        }
+    };
+    // Neither ghostty-phil/ nor App Support exists: no diagnostics.
+    try testing.expectEqual(1, try Check.runtime(paths));
+
+    try td.dir.createDirPath(io, "ghostty-phil");
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty-phil/config.ghostty",
+        .data = "abnormal-command-exit-runtime = 2\n",
+    });
+    try testing.expectEqual(2, try Check.runtime(paths));
+
+    // An include in the stock file loads after every default file, so it
+    // overrides the menu's choice (the app reports this).
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty/config",
+        .data = "abnormal-command-exit-runtime = 1\nconfig-file = later.ghostty\n",
+    });
+    try td.dir.writeFile(io, .{
+        .sub_path = "ghostty/later.ghostty",
+        .data = "abnormal-command-exit-runtime = 3\n",
+    });
+    try testing.expectEqual(3, try Check.runtime(paths));
+}
+
 /// Load and parse the CLI args.
 pub fn loadCliArgs(self: *Config, alloc_gpa: Allocator) !void {
     switch (builtin.target.os.tag) {
