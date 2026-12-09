@@ -619,11 +619,17 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// Returns the newly created tab controller, or `nil` if the target surface
     /// isn't part of this tree, is already the only pane, or tabs can't be
     /// attached in the current window state.
+    ///
+    /// - Parameter pinEdit: redo's: where this move records its pin edit for
+    ///   the undo the first move registered.
     @discardableResult
     func promoteSurfaceToNewTab(
         _ target: Ghostty.SurfaceView,
-        background: Bool = false
+        background: Bool = false,
+        pinEdit: PromotionPinEdit? = nil
     ) -> TerminalController? {
+        let edit = pinEdit ?? PromotionPinEdit()
+        edit.undo = nil
         guard canMoveSplitToNewTab(target), let parentWindow = window,
               let detached = surfaceTree.detaching(view: target) else { return nil }
         guard !background || !parentWindow.isMiniaturized else { return nil }
@@ -655,16 +661,26 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // Joining a pinned group pinned the split under its own key: undo,
         // which puts the split back in its old tab, takes that pin back too,
         // or the tab would hold two pins and stay pinned after one Unpin.
-        let restore = settings.pins.insertUndo(target.id.uuidString, before: pinsBefore).map { undo in
-            { settings.pins.undoInsert(undo) }
+        // Redo reruns this move under the first move's undo, so each run
+        // records its own edit (none with the sidebar hidden).
+        edit.undo = settings.pins.insertUndo(target.id.uuidString, before: pinsBefore)
+        let restore = {
+            if let undo = edit.undo { settings.pins.undoInsert(undo) }
+            edit.undo = nil
         }
         registerSplitPromotionUndo(
             controller, tree: originalTree, focus: originalFocus, restore: restore
         ) { source in
             guard let source = source as? TerminalController else { return }
-            _ = source.promoteSurfaceToNewTab(target, background: background)
+            _ = source.promoteSurfaceToNewTab(target, background: background, pinEdit: edit)
         }
         return controller
+    }
+
+    /// The pin edit a split's latest move to a new tab made, which its undo
+    /// reverses.
+    final class PromotionPinEdit {
+        var undo: (key: String, replacement: String?)?
     }
 
     @discardableResult
