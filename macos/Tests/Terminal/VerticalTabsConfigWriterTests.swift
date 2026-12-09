@@ -124,9 +124,9 @@ struct VerticalTabsConfigWriterTests {
         #expect(try result.get() == new)
         // Its refusal stands too.
         let shared = VerticalTabsConfigWriter.target(
-            configPath: nil, phil: nil, philNew: .failure(.sharedPhil("/x/ghostty-phil")),
+            configPath: nil, phil: nil, philNew: .failure(.sharedPhilDir("/x/ghostty-phil")),
             appSupportPath: "/as/config.ghostty", xdgPaths: ["/x/ghostty/config"]) { $0 == "/x/ghostty/config" }
-        #expect(shared == .failure(.sharedPhil("/x/ghostty-phil")))
+        #expect(shared == .failure(.sharedPhilDir("/x/ghostty-phil")))
         // An existing App Support config, or a config path, still wins.
         let appSupport = VerticalTabsConfigWriter.target(
             configPath: nil, phil: nil, philNew: .success(new), appSupportPath: "/as/config.ghostty",
@@ -390,8 +390,8 @@ struct VerticalTabsConfigWriterTests {
             toFile: (sharedDir as NSString).appendingPathComponent("config.ghostty"), atomically: false, encoding: .utf8)
         let link = (root as NSString).appendingPathComponent(".config/ghostty-phil-linked")
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: sharedDir)
-        #expect(VerticalTabsConfigWriter.philTarget(dir: link) == .failure(.sharedPhil(link)))
-        #expect(VerticalTabsConfigWriter.philTarget(dir: link + "/") == .failure(.sharedPhil(link + "/")))
+        #expect(VerticalTabsConfigWriter.philTarget(dir: link) == .failure(.sharedPhilDir(link)))
+        #expect(VerticalTabsConfigWriter.philTarget(dir: link + "/") == .failure(.sharedPhilDir(link + "/")))
         #expect(VerticalTabsConfigWriter.philTarget(dir: sharedDir) == .success((sharedDir as NSString).appendingPathComponent("local.ghostty")))
     }
 
@@ -443,6 +443,6 @@ struct VerticalTabsConfigWriterTests {
         let sharedDir = (root as NSString).appendingPathComponent("bin-shared/ghostty")
         let linkedDir = (root as NSString).appendingPathComponent(".config/ghostty-phil-linked")
         try FileManager.default.createSymbolicLink(atPath: linkedDir, withDestinationPath: sharedDir)
-        #expect(VerticalTabsConfigWriter.philNewTarget(dir: linkedDir) == .failure(.sharedPhil(linkedDir)))
+        #expect(VerticalTabsConfigWriter.philNewTarget(dir: linkedDir) == .failure(.sharedPhilDir(linkedDir)))
     }
 }

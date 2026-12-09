@@ -15,6 +15,8 @@ enum VerticalTabsConfigWriter {
         case onlyXDG(String)
         /// Ghostty Phil's config is shared (a symlink) and includes no local file.
         case sharedPhil(String)
+        /// Ghostty Phil's whole config dir is shared (a symlink), local.ghostty included.
+        case sharedPhilDir(String)
         case symlinkLoop(String)
         case notRegularFile(String)
         /// The file changed while we edited it; nothing was written.
@@ -27,6 +29,8 @@ enum VerticalTabsConfigWriter {
                 return "the config lives at \(path); add vertical-tabs-* keys there by hand"
             case .sharedPhil(let path):
                 return "\(path) is shared; add `config-file = ?local.ghostty` to it to save menu choices locally"
+            case .sharedPhilDir(let path):
+                return "\(path) is a symlinked, shared directory, so nothing in it stays local; set vertical-tabs-* keys by hand"
             case .symlinkLoop(let path): return "symlink loop at \(path)"
             case .notRegularFile(let path): return "\(path) is not a regular file"
             case .changedUnderneath(let path): return "\(path) changed while saving"
@@ -130,14 +134,14 @@ enum VerticalTabsConfigWriter {
     /// - its `local.ghostty` when the main file includes it: it loads later,
     ///   so it wins. It may not exist yet, or be a symlink (`write` follows it).
     /// - else the main file, unless that's a symlink (a shared, tracked config).
-    /// - else `sharedPhil`: no fallback, since App Support may link to the
+    /// - else `sharedPhil` (`sharedPhilDir` for a symlinked dir): no fallback, since App Support may link to the
     ///   same shared file. A symlinked dir is shared whole.
     static func philTarget(dir: String) -> Result<String, Failure>? {
         let main = ["config.ghostty", "config"]
             .map { (dir as NSString).appendingPathComponent($0) }
             .first(where: isActive)
         guard let main else { return nil }
-        if isSymlink(dir) { return .failure(.sharedPhil(dir)) }
+        if isSymlink(dir) { return .failure(.sharedPhilDir(dir)) }
         let local = (dir as NSString).appendingPathComponent("local.ghostty")
         let text = FileManager.default.contents(atPath: main).flatMap { String(bytes: $0, encoding: .utf8) } ?? ""
         if includes(local, text: text, dir: dir) { return .success(local) }
@@ -149,7 +153,7 @@ enum VerticalTabsConfigWriter {
     /// along with the dir. Refuses what would write into a shared file: a
     /// symlinked dir, or a (dangling) symlink at `config.ghostty`.
     static func philNewTarget(dir: String) -> Result<String, Failure> {
-        if isSymlink(dir) { return .failure(.sharedPhil(dir)) }
+        if isSymlink(dir) { return .failure(.sharedPhilDir(dir)) }
         let main = (dir as NSString).appendingPathComponent("config.ghostty")
         if isSymlink(main) { return .failure(.sharedPhil(main)) }
         return .success(main)
@@ -294,7 +298,7 @@ enum VerticalTabsConfigWriter {
     // MARK: Applying
 
     /// Writes `key = value`, reloads the config, and checks the setting took:
-    /// a later `config-file` include or a CLI flag can override it. A refusal,
+    /// a config that loads later (App Support, an include) or a CLI flag can override it. A refusal,
     /// a failed write or an override shows its reason in a toast (and beeps);
     /// creating a config file says where. Call after the menu closes.
     @MainActor
@@ -329,8 +333,11 @@ enum VerticalTabsConfigWriter {
                 return
             }
             Ghostty.logger.warning(
-                "vertical tabs: \(key, privacy: .public) = \(value, privacy: .public) was overridden (a later config-file or a CLI flag)")
-            notify("Saved \(key) = \(value) to \(tilde(path)), but a later config-file or CLI flag overrides it",
+                "vertical tabs: \(key, privacy: .public) = \(value, privacy: .public) didn't take effect after the reload")
+            // Core doesn't say which source won: App Support loads after
+            // ghostty-phil/, includes after both, CLI flags last.
+            notify("Saved \(key) = \(value) to \(tilde(path)), but it didn't take effect: "
+                   + "a config that loads later (App Support, a config-file include) or a CLI flag sets it",
                    failed: true)
         }
     }
