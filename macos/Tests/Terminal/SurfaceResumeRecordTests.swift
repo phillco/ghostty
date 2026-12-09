@@ -18,7 +18,10 @@ struct SurfaceResumeRecordTests {
         #expect(new?.cwd == "/Users/x/src")
 
         // Line 2 decides alone: a v1 record is `ag`'s even if line 1 doesn't name it.
-        #expect(Record.parse("/x\tresume-it\n" + #"{"v":1}"#)?.isAg == true)
+        #expect(Record.parse("/x\tresume-it\n" + #"{"v":1,"sid":"s1"}"#)?.isAg == true)
+        // …but only when it names a session.
+        #expect(Record.parse("/x\tresume-it\n" + #"{"v":1}"#)?.isAg == false)
+        #expect(Record.parse("/x\tresume-it\n" + #"{"v":1,"sid":""}"#)?.isAg == false)
         #expect(Record.parse("/x\tresume-it\n" + #"{"v":2}"#)?.isAg == false)
         #expect(Record.parse("/x\tresume-it\nnot json\n")?.isAg == false)
         #expect(Record.parse("/x\tclaude --resume abc\r\n")?.command == "claude --resume abc")
@@ -195,6 +198,18 @@ struct SurfaceResumeRecordTests {
         }
         #expect(calls == ["0@nil", "1@w0", "2@w0"])
         #expect(none["2"] == nil)
+    }
+
+    @Test func idleGuardProbeHonorsDisable() throws {
+        let dir = try Self.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = UUID()
+        try Data("/\tag -r s\n".utf8).write(to: dir.appendingPathComponent(id.uuidString))
+        var probe = IdleRestartTabGuard.LiveAgProbe()
+        probe.resumeLaunch = SurfaceResumeLaunch(directory: dir, disabled: false)
+        #expect(probe.resumeRecord(surfaceID: id)?.isAg == true)
+        probe.resumeLaunch = SurfaceResumeLaunch(directory: dir, disabled: true)
+        #expect(probe.resumeRecord(surfaceID: id) == nil)
     }
 
     // MARK: WindowRestorePolicy

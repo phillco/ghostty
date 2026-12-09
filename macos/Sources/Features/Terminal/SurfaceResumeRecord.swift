@@ -12,7 +12,7 @@ import Foundation
 struct SurfaceResumeRecord: Equatable {
     var cwd: String
     var command: String
-    /// Line 2 is `ag`'s v1 JSON.
+    /// Line 2 is `ag`'s v1 JSON naming a session (`sid`).
     var hasAgMetadata: Bool
 
     /// `ag --resume-surface` owns this record: line 2 is `ag`'s JSON, or line 1 runs `ag`.
@@ -60,7 +60,9 @@ struct SurfaceResumeRecord: Equatable {
         guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
             return false
         }
-        return (json["v"] as? NSNumber)?.intValue == 1
+        // A version alone names no session for `ag --resume-surface` to resume.
+        guard (json["v"] as? NSNumber)?.intValue == 1, let sid = json["sid"] as? String else { return false }
+        return !sid.isEmpty
     }
 
     // MARK: ag detection

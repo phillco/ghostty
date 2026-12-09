@@ -186,11 +186,13 @@ enum IdleRestartTabGuard {
     }
 
     struct LiveAgProbe: AgProbe {
-        var resumeDirectory = SurfaceResumeRecord.directory()
+        var resumeLaunch = SurfaceResumeLaunch()
         var timeout: TimeInterval = 0.2
 
+        /// Nil while `GHOSTTY_RESUME_DISABLED` is set: nothing would resume it.
         func resumeRecord(surfaceID: UUID) -> SurfaceResumeRecord? {
-            SurfaceResumeRecord.load(surfaceID, in: resumeDirectory)
+            guard !resumeLaunch.disabled else { return nil }
+            return SurfaceResumeRecord.load(surfaceID, in: resumeLaunch.directory)
         }
 
         func sessionState(agPID: Int32, tty: String) -> AgSessionState? {
