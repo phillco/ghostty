@@ -16,9 +16,11 @@ struct IdleRestartTabGuardTests {
     static let fish = proc(101, 100, "fish")
 
     static func surface(prompt: Ghostty.Surface.PromptState = .atPrompt, restorable: Bool = true,
-                        exited: Bool = false, tty: String? = "/dev/ttys005", fg: Int32? = 100) -> TabGuard.SurfaceFacts {
+                        exited: Bool = false, tty: String? = "/dev/ttys005", fg: Int32? = 100,
+                        title: String? = nil) -> TabGuard.SurfaceFacts {
         TabGuard.SurfaceFacts(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, processExited: exited,
-                       ttyName: tty, foregroundPGID: fg, promptState: prompt, windowRestorable: restorable)
+                       ttyName: tty, foregroundPGID: fg, promptState: prompt, windowRestorable: restorable,
+                       title: title)
     }
 
     struct FakeAg: TabGuard.AgProbe {
@@ -126,24 +128,24 @@ struct IdleRestartTabGuardTests {
 
     @Test func agNeedsRestoration() {
         #expect(Self.classify([Self.login, Self.fish, Self.ag], restoration: false) ==
-                .blocking("ag (window restore off)"))
+                .blockingAg("ag (window restore off)"))
         // Restoration is on, but this window (Quick Terminal, isRestorable off) isn't saved.
         #expect(Self.classify([Self.login, Self.fish, Self.ag], surface: Self.surface(restorable: false)) ==
-                .blocking("ag (window not restored)"))
+                .blockingAg("ag (window not restored)"))
     }
 
     @Test func agNeedsMatchingResumeRecord() {
         #expect(Self.classify([Self.login, Self.fish, Self.ag], ag: FakeAg(command: nil)) ==
-                .blocking("ag (not resumable)"))
+                .blockingAg("ag (not resumable)"))
         #expect(Self.classify([Self.login, Self.fish, Self.ag], ag: FakeAg(command: "sid -q -k claude abc")) ==
-                .blocking("ag (not resumable)"))
+                .blockingAg("ag (not resumable)"))
     }
 
     @Test func agWithChildrenBlocks() {
         // An editor or pager `ag` spawned (Ctrl+G).
-        #expect(Self.classify([Self.login, Self.fish, Self.ag, Self.proc(103, 102, "nvim")]) == .blocking("ag"))
+        #expect(Self.classify([Self.login, Self.fish, Self.ag, Self.proc(103, 102, "nvim")]) == .blockingAg("ag (nvim)"))
         #expect(Self.classify([Self.login, Self.fish, Self.proc(102, 101, "ag", stopped: true)]) ==
-                .blocking("ag (stopped)"))
+                .blockingAg("ag (stopped)"))
     }
 
     @Test func agUnsentStateBlocks() {
@@ -154,17 +156,17 @@ struct IdleRestartTabGuardTests {
             probe.state = state
             return Self.classify([Self.login, Self.fish, Self.ag], ag: probe)
         }
-        #expect(with { $0.draftText = "half a thought" } == .blocking("ag (unsent draft)"))
-        #expect(with { $0.hasAttachments = true } == .blocking("ag (unsent draft)"))
-        #expect(with { $0.steerText = "also do x" } == .blocking("ag (queued)"))
-        #expect(with { $0.othersCount = 1 } == .blocking("ag (queued)"))
-        #expect(with { $0.dialog = "permission" } == .blocking("ag (dialog open)"))
-        #expect(with { $0.ready = false } == .blocking("ag (not ready)"))
-        #expect(with { $0.hostPid = 0 } == .blocking("ag (not ready)"))
-        #expect(with { $0.status = "thinking" } == .blocking("ag (running)"))
+        #expect(with { $0.draftText = "half a thought" } == .blockingAg("ag (unsent draft)"))
+        #expect(with { $0.hasAttachments = true } == .blockingAg("ag (unsent draft)"))
+        #expect(with { $0.steerText = "also do x" } == .blockingAg("ag (queued)"))
+        #expect(with { $0.othersCount = 1 } == .blockingAg("ag (queued)"))
+        #expect(with { $0.dialog = "permission" } == .blockingAg("ag (dialog open)"))
+        #expect(with { $0.ready = false } == .blockingAg("ag (not ready)"))
+        #expect(with { $0.hostPid = 0 } == .blockingAg("ag (not ready)"))
+        #expect(with { $0.status = "thinking" } == .blockingAg("ag (running)"))
         #expect(with { $0.status = "error" } == .safe)
         probe.state = nil
-        #expect(Self.classify([Self.login, Self.fish, Self.ag], ag: probe) == .blocking("ag (unreachable)"))
+        #expect(Self.classify([Self.login, Self.fish, Self.ag], ag: probe) == .blockingAg("ag (unreachable)"))
     }
 
     @Test func agPersistingDraftsAllowsUnsentState() {
@@ -178,9 +180,96 @@ struct IdleRestartTabGuardTests {
         }
         #expect(with { $0.draftText = "half a thought"; $0.hasAttachments = true } == .safe)
         #expect(with { $0.steerText = "also do x"; $0.othersCount = 2 } == .safe)
-        #expect(with { $0.draftText = "x"; $0.dialog = "permission" } == .blocking("ag (dialog open)"))
-        #expect(with { $0.draftText = "x"; $0.status = "thinking" } == .blocking("ag (running)"))
-        #expect(with { $0.ready = false } == .blocking("ag (not ready)"))
+        #expect(with { $0.draftText = "x"; $0.dialog = "permission" } == .blockingAg("ag (dialog open)"))
+        #expect(with { $0.draftText = "x"; $0.status = "thinking" } == .safe)
+        #expect(with { $0.ready = false } == .blockingAg("ag (not ready)"))
+    }
+
+    /// `ag`'s host survives the SIGHUP and `ag -r` reattaches, so a resumable turn
+    /// mid-flight passes; anything waiting on the user or unrecognised doesn't.
+    @Test func agPersistingDraftsAllowsRunningTurn() {
+        func verdict(_ change: (inout TabGuard.AgSessionState) -> Void) -> TabGuard.Verdict {
+            var state = FakeAg().state!
+            state.persistsDrafts = true
+            state.title = "SpeechLab Rework"
+            change(&state)
+            return Self.classify([Self.login, Self.fish, Self.ag], ag: FakeAg(state: state))
+        }
+        for status in ["thinking", "tool", "idle", "error", "interrupted"] {
+            #expect(verdict { $0.status = status } == .safe, "\(status)")
+        }
+        #expect(verdict { $0.status = nil } == .safe)
+        #expect(verdict { $0.status = "awaiting" } == .blockingAg("SpeechLab Rework (dialog open)"))
+        #expect(verdict { $0.status = "thinking"; $0.dialog = "permission" } ==
+                .blockingAg("SpeechLab Rework (dialog open)"))
+        #expect(verdict { $0.status = "compacting" } == .blockingAg("SpeechLab Rework (running)"))
+        #expect(verdict { $0.status = "" } == .blockingAg("SpeechLab Rework (running)"))
+        #expect(verdict { $0.status = "tool"; $0.hostPid = 0 } == .blockingAg("SpeechLab Rework (not ready)"))
+        #expect(verdict { $0.status = "thinking"; $0.ready = false } == .blockingAg("SpeechLab Rework (not ready)"))
+    }
+
+    @Test func agNotPersistingDraftsBlocksRunningTurn() {
+        for status in ["thinking", "tool", "awaiting", "compacting"] {
+            var state = FakeAg().state!
+            state.status = status
+            state.title = "Fix CI"
+            let expected = status == "awaiting" ? "Fix CI (dialog open)" : "Fix CI (running)"
+            #expect(Self.classify([Self.login, Self.fish, Self.ag], ag: FakeAg(state: state)) == .blockingAg(expected))
+        }
+    }
+
+    // MARK: ag names
+
+    @Test func agBlockersNamedBySessionThenTabTitle() {
+        var busy = FakeAg().state!
+        busy.dialog = "permission"
+        let procs = [Self.login, Self.fish, Self.ag]
+        let titled = Self.surface(title: "  tab title \n")
+
+        // The session's own title wins.
+        busy.title = " SpeechLab Rework "
+        #expect(Self.classify(procs, surface: titled, ag: FakeAg(state: busy)) ==
+                .blockingAg("SpeechLab Rework (dialog open)"))
+        // A blank or missing session title falls back to the tab's.
+        for blank in [nil, "", "   "] as [String?] {
+            busy.title = blank
+            #expect(Self.classify(procs, surface: titled, ag: FakeAg(state: busy)) ==
+                    .blockingAg("tab title (dialog open)"))
+            #expect(Self.classify(procs, ag: FakeAg(state: busy)) == .blockingAg("ag (dialog open)"))
+            #expect(Self.classify(procs, surface: Self.surface(title: " "), ag: FakeAg(state: busy)) ==
+                    .blockingAg("ag (dialog open)"))
+        }
+
+        // No state to read: the tab's title.
+        #expect(Self.classify(procs, surface: titled, ag: FakeAg(state: nil)) == .blockingAg("tab title (unreachable)"))
+        #expect(Self.classify(procs, surface: titled, ag: FakeAg(command: nil)) ==
+                .blockingAg("tab title (not resumable)"))
+        #expect(Self.classify([Self.login, Self.fish, Self.proc(102, 101, "ag", stopped: true)], surface: titled) ==
+                .blockingAg("tab title (stopped)"))
+        #expect(Self.classify(procs, surface: titled, restoration: false) ==
+                .blockingAg("tab title (window restore off)"))
+        #expect(Self.classify(procs + [Self.proc(103, 102, "nvim")], surface: titled) ==
+                .blockingAg("tab title (nvim)"))
+    }
+
+    @Test func longAgNamesAreTruncated() {
+        let long = "Refactor the idle restart tab guard for hosts"
+        #expect(TabGuard.agLabel("running", sessionTitle: long, surfaceTitle: nil) ==
+                "Refactor the idle restart ta… (running)")
+        // Exactly the limit isn't cut; trailing space before the cut is dropped.
+        let exact = String(repeating: "x", count: TabGuard.maxAgNameLength)
+        #expect(TabGuard.agLabel("queued", sessionTitle: exact, surfaceTitle: nil) == "\(exact) (queued)")
+        #expect(TabGuard.agLabel("queued", sessionTitle: "Refactor the idle restart   tab guard", surfaceTitle: nil) ==
+                "Refactor the idle restart… (queued)")
+        #expect(TabGuard.agLabel("stopped", sessionTitle: nil, surfaceTitle: long) ==
+                "Refactor the idle restart ta… (stopped)")
+    }
+
+    @Test func blockersCarryAgness() {
+        #expect(TabGuard.Verdict.safe.blocker == nil)
+        #expect(TabGuard.Verdict.blocking("ssh").blocker == TabGuard.Blocker("ssh"))
+        #expect(TabGuard.Verdict.blockingAg("SpeechLab (queued)").blocker ==
+                TabGuard.Blocker("SpeechLab (queued)", isAg: true))
     }
 
     @Test func parsesPersistsDrafts() throws {
@@ -194,20 +283,20 @@ struct IdleRestartTabGuardTests {
         let persisting = state(#""persistsDrafts":true,"#)
         let parsed = try #require(TabGuard.AgSessionState.parse(state: persisting))
         #expect(parsed.persistsDrafts)
-        #expect(parsed.blockingLabel == nil)
-        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: nil)?.blockingLabel == nil)
-        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: failed)?.blockingLabel == nil)
-        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: draft)?.blockingLabel == nil)
+        #expect(parsed.blockingReason == nil)
+        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: nil)?.blockingReason == nil)
+        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: failed)?.blockingReason == nil)
+        #expect(TabGuard.AgSessionState.parse(state: persisting, draft: draft)?.blockingReason == nil)
 
         // Older `ag` (absent) or explicit false keeps the old protection.
         for legacy in [state(""), state(#""persistsDrafts":false,"#)] {
             #expect(TabGuard.AgSessionState.parse(state: legacy)?.persistsDrafts == false)
             #expect(TabGuard.AgSessionState.parse(state: legacy, draft: nil) == nil)
             #expect(TabGuard.AgSessionState.parse(state: legacy, draft: failed) == nil)
-            #expect(TabGuard.AgSessionState.parse(state: legacy, draft: draft)?.blockingLabel == "ag (queued)")
+            #expect(TabGuard.AgSessionState.parse(state: legacy, draft: draft)?.blockingReason == "queued")
         }
         let noQueue = Data(#"{"id":"s","ok":true,"state":{"ready":true,"hostPid":7,"status":"idle"}}"#.utf8)
-        #expect(TabGuard.AgSessionState.parse(state: noQueue, draft: draft)?.blockingLabel == "ag (unsent draft)")
+        #expect(TabGuard.AgSessionState.parse(state: noQueue, draft: draft)?.blockingReason == "unsent draft")
     }
 
     @Test func parsesAgReplies() throws {
@@ -217,13 +306,18 @@ struct IdleRestartTabGuardTests {
         """#.utf8)
         let draft = Data(#"{"id":"d","ok":true,"text":"","cursor":0,"mode":"prompt","hasAttachments":false}"#.utf8)
         let parsed = try #require(TabGuard.AgSessionState.parse(state: state, draft: draft))
-        #expect(parsed.blockingLabel == nil)
+        #expect(parsed.blockingReason == nil)
         #expect(parsed.hostPid == 4242)
+        #expect(parsed.title == nil)
+        let titled = Data(#"{"id":"s","ok":true,"state":{"ready":true,"hostPid":1,"status":"tool","title":"Fix CI","persistsDrafts":true}}"#.utf8)
+        let resumable = try #require(TabGuard.AgSessionState.parse(state: titled))
+        #expect(resumable.title == "Fix CI")
+        #expect(resumable.blockingReason == nil)
         let failed = Data(#"{"id":"s","ok":false,"error":"rejected"}"#.utf8)
         #expect(TabGuard.AgSessionState.parse(state: failed, draft: draft) == nil)
         // Missing hasAttachments fails closed.
         let noAtt = Data(#"{"id":"d","ok":true,"text":""}"#.utf8)
-        #expect(TabGuard.AgSessionState.parse(state: state, draft: noAtt)?.blockingLabel == "ag (unsent draft)")
+        #expect(TabGuard.AgSessionState.parse(state: state, draft: noAtt)?.blockingReason == "unsent draft")
     }
 
     @Test func resumeRecords() {

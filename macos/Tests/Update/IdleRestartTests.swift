@@ -103,7 +103,7 @@ struct IdleRestartTests {
     // MARK: Conditions
 
     static func conditions(enabled: Bool = true, idle: TimeInterval = 700, ui: String? = nil,
-                           blockers: [String] = [], conflict: String? = nil) -> IdleRestart.Conditions {
+                           blockers: [IdleRestartTabGuard.Blocker] = [], conflict: String? = nil) -> IdleRestart.Conditions {
         .init(enabled: enabled, idleMinutes: 10, inputIdle: idle, uiBusy: ui, blockers: blockers,
               installerConflict: conflict)
     }
@@ -114,7 +114,7 @@ struct IdleRestartTests {
         #expect(Self.conditions(idle: 599).vetoReason == "active")
         #expect(Self.conditions(idle: 600).vetoReason == nil)
         #expect(Self.conditions(ui: "sheet").vetoReason == "sheet")
-        #expect(Self.conditions(blockers: ["ssh"]).vetoReason == "tabs")
+        #expect(Self.conditions(blockers: [.init("ssh")]).vetoReason == "tabs")
         #expect(Self.conditions(conflict: "OTA update armed").vetoReason == "OTA update armed")
     }
 
@@ -140,11 +140,11 @@ struct IdleRestartTests {
     @Test func gateVetoesWithoutResamplingOrCommitting() {
         var resampled = false
         var committed = false
-        let tabs = IdleRestart.gate(Self.conditions(blockers: ["fish (input)"]),
+        let tabs = IdleRestart.gate(Self.conditions(blockers: [.init("fish (input)")]),
                                     resample: { resampled = true; return (700, nil) },
                                     stillCurrent: { nil }, saveSnapshot: { true }, revertSnapshot: {},
                                     commit: { committed = true; return true })
-        #expect(tabs == .veto("tabs", Self.conditions(blockers: ["fish (input)"])))
+        #expect(tabs == .veto("tabs", Self.conditions(blockers: [.init("fish (input)")])))
         #expect(!resampled && !committed)
         let gone = IdleRestart.gate(Self.conditions(), resample: { (700, nil) }, stillCurrent: { "staged build changed" },
                                     saveSnapshot: { true }, revertSnapshot: {},
@@ -252,11 +252,23 @@ struct IdleRestartTests {
                 "Auto-restart off in config")
         #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil, blockers: []).text ==
                 "Auto-restart after 10m idle")
-        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil, blockers: ["ssh", "npm"]).text ==
+        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil, blockers: [.init("ssh"), .init("npm")]).text ==
                 "Auto-restart paused: 2 active non-ag tabs (ssh, npm)")
-        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil, blockers: ["ag (queued)"]).text ==
+        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil,
+                                   blockers: [.init("ag (queued)", isAg: true)]).text ==
                 "Auto-restart paused: 1 active tab (ag (queued))")
-        #expect(IdleRestart.status(enabled: true, idleMinutes: 5, ineligibility: "dirty build", blockers: ["ssh"]).text ==
+        // A named `ag` tab is still an `ag` tab, whatever its title says.
+        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil,
+                                   blockers: [.init("SpeechLab Rework (dialog open)", isAg: true)]).text ==
+                "Auto-restart paused: 1 active tab (SpeechLab Rework (dialog open))")
+        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil,
+                                   blockers: [.init("ssh"), .init("Fix CI (running)", isAg: true)]).text ==
+                "Auto-restart paused: 2 active tabs (ssh, Fix CI (running))")
+        // A non-`ag` process named like one doesn't count.
+        #expect(IdleRestart.status(enabled: true, idleMinutes: 10, ineligibility: nil,
+                                   blockers: [.init("agent-runner")]).text ==
+                "Auto-restart paused: 1 active non-ag tab (agent-runner)")
+        #expect(IdleRestart.status(enabled: true, idleMinutes: 5, ineligibility: "dirty build", blockers: [.init("ssh")]).text ==
                 "No auto-restart: dirty build")
     }
 

@@ -38,8 +38,8 @@ enum IdleRestart {
         var inputIdle: TimeInterval
         /// A modal, sheet, palette, field editor or the update popover is open.
         var uiBusy: String?
-        /// Blocking tab labels (empty when every tab is safe).
-        var blockers: [String]
+        /// Blocking tabs (empty when every tab is safe).
+        var blockers: [IdleRestartTabGuard.Blocker]
         /// Another installer holds or races this update.
         var installerConflict: String?
 
@@ -61,7 +61,7 @@ enum IdleRestart {
         case off
         case ineligible(String)
         case waiting(minutes: Int)
-        case paused(blockers: [String])
+        case paused(blockers: [IdleRestartTabGuard.Blocker])
 
         var text: String {
             switch self {
@@ -72,10 +72,10 @@ enum IdleRestart {
             case .waiting(let minutes):
                 return "Auto-restart after \(minutes)m idle"
             case .paused(let blockers):
-                let anyAg = blockers.contains { $0.hasPrefix("ag") }
                 let noun = blockers.count == 1 ? "tab" : "tabs"
-                let kind = anyAg ? "active" : "active non-ag"
-                return "Auto-restart paused: \(blockers.count) \(kind) \(noun) (\(IdleRestartTabGuard.summarize(blockers)))"
+                let kind = blockers.contains(where: \.isAg) ? "active" : "active non-ag"
+                let summary = IdleRestartTabGuard.summarize(blockers.map(\.label))
+                return "Auto-restart paused: \(blockers.count) \(kind) \(noun) (\(summary))"
             }
         }
 
@@ -119,7 +119,8 @@ enum IdleRestart {
         return .commit(conditions)
     }
 
-    static func status(enabled: Bool, idleMinutes: Int, ineligibility: String?, blockers: [String]) -> Status {
+    static func status(enabled: Bool, idleMinutes: Int, ineligibility: String?,
+                       blockers: [IdleRestartTabGuard.Blocker]) -> Status {
         guard enabled else { return .off }
         if let ineligibility { return .ineligible(ineligibility) }
         if !blockers.isEmpty { return .paused(blockers: blockers) }
@@ -233,7 +234,7 @@ final class IdleRestarter {
             inputIdle: Self.inputIdleSeconds(), uiBusy: uiBusyReason(), blockers: [],
             installerConflict: installerConflict(candidate))
         if scanTabs, let config = config() {
-            conditions.blockers = IdleRestartTabGuard.blockingLabels(config: config)
+            conditions.blockers = IdleRestartTabGuard.blockers(config: config)
         }
         return conditions
     }
@@ -248,7 +249,7 @@ final class IdleRestarter {
     /// Updates the popover's status line. A tab scan costs one process snapshot plus a
     /// clarc-ipc round trip per `ag` tab, so it only runs when asked (the popover opening)
     /// or when the idle restart would otherwise fire.
-    func refreshStatus(scanTabs: Bool, blockers known: [String]? = nil) {
+    func refreshStatus(scanTabs: Bool, blockers known: [IdleRestartTabGuard.Blocker]? = nil) {
         guard let model = viewModel else { return }
         if let simulated = model.simulatedIdleStatus {
             model.idleStatus = simulated
@@ -261,7 +262,7 @@ final class IdleRestarter {
         }
         var blockers = known ?? model.idleStatus?.pausedBlockers ?? []
         if scanTabs, settings.enabled, let config = config() {
-            blockers = IdleRestartTabGuard.blockingLabels(config: config)
+            blockers = IdleRestartTabGuard.blockers(config: config)
         }
         model.idleStatus = IdleRestart.status(enabled: settings.enabled, idleMinutes: settings.minutes,
                                               ineligibility: ineligibility, blockers: blockers)
@@ -289,7 +290,7 @@ final class IdleRestarter {
             return
         }
         guard let config = config() else { return }
-        conditions.blockers = IdleRestartTabGuard.blockingLabels(config: config)
+        conditions.blockers = IdleRestartTabGuard.blockers(config: config)
         refreshStatus(scanTabs: false, blockers: conditions.blockers)
         guard conditions.vetoReason == nil else { return }
         fire(candidate)
@@ -440,7 +441,7 @@ final class IdleRestarter {
 }
 
 extension IdleRestart.Status {
-    var pausedBlockers: [String]? {
+    var pausedBlockers: [IdleRestartTabGuard.Blocker]? {
         if case .paused(let blockers) = self { return blockers }
         return nil
     }

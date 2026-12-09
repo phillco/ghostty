@@ -10,9 +10,11 @@ import Darwin
 ///   so it blocks);
 /// - an idle `ag` session that resumes after the restart: login shell plus `ag` alone on
 ///   the tty, window restoration on and this surface's window in the snapshot, a resume
-///   record that runs `ag`, and `ag` itself reporting no open dialog and no turn running.
-///   Unless `ag` says it persists drafts across restarts (`persistsDrafts`), its draft,
-///   attachments and queued steers must be empty too.
+///   record that runs `ag`, and `ag` itself reporting no open dialog. Unless `ag` says
+///   `ag -r` will resume this session (`persistsDrafts`), its draft, attachments and
+///   queued steers must be empty and no turn may be running; when it does, a turn that's
+///   thinking or running a tool also passes, since its detached host survives the
+///   SIGHUP and `ag -r` reattaches to it.
 ///
 /// Anything else (ssh, tmux, editors, direct claude/codex, unreadable state) blocks, so a
 /// failed probe fails closed.
@@ -113,18 +115,30 @@ enum IdleRestartTabGuard {
         var draftText: String
         var hasAttachments: Bool
         /// `ag` saves its draft, attachments and queued steers and restores them on resume,
-        /// so a restart loses none of them. Absent (older `ag`): false.
+        /// and has confirmed `ag -r` will resume this session. Its backend runs in a
+        /// detached host that ignores SIGHUP, so a running turn survives too. Absent
+        /// (older `ag`): false.
         var persistsDrafts = false
+        /// The session's title, for naming it in the popover.
+        var title: String?
 
-        /// Nil when a SIGHUP loses nothing; otherwise the blocking label.
-        var blockingLabel: String? {
-            if !ready || hostPid <= 0 { return "ag (not ready)" }
-            if let dialog, !dialog.isEmpty { return "ag (dialog open)" }
+        /// Statuses a SIGHUP loses nothing in. With `persistsDrafts`, a turn mid-flight
+        /// (`thinking`, `tool`) carries on in the host; `awaiting` (a question for the user)
+        /// and anything unknown still block.
+        static let settledStatuses: Set<String> = ["idle", "error", "interrupted"]
+        static let resumableStatuses: Set<String> = settledStatuses.union(["thinking", "tool"])
+
+        /// Nil when a SIGHUP loses nothing; otherwise why it would (`"queued"`).
+        var blockingReason: String? {
+            if !ready || hostPid <= 0 { return "not ready" }
+            if let dialog, !dialog.isEmpty { return "dialog open" }
+            if status == "awaiting" { return "dialog open" }
             if !persistsDrafts {
-                if !steerText.isEmpty || othersCount > 0 { return "ag (queued)" }
-                if !draftText.isEmpty || hasAttachments { return "ag (unsent draft)" }
+                if !steerText.isEmpty || othersCount > 0 { return "queued" }
+                if !draftText.isEmpty || hasAttachments { return "unsent draft" }
             }
-            if let status, !["idle", "error", "interrupted"].contains(status) { return "ag (running)" }
+            let passing = persistsDrafts ? Self.resumableStatuses : Self.settledStatuses
+            if let status, !passing.contains(status) { return "running" }
             return nil
         }
 
@@ -144,7 +158,8 @@ enum IdleRestartTabGuard {
                 dialog: s["dialog"] as? String,
                 draftText: "",
                 hasAttachments: false,
-                persistsDrafts: s["persistsDrafts"] as? Bool ?? false)
+                persistsDrafts: s["persistsDrafts"] as? Bool ?? false,
+                title: s["title"] as? String)
         }
 
         /// Parses both replies. The `getDraft` reply is ignored when `ag` persists drafts;
@@ -227,16 +242,49 @@ enum IdleRestartTabGuard {
         var promptState: Ghostty.Surface.PromptState
         /// The surface's window is saved for restoration (`WindowSnapshot.includes`).
         var windowRestorable: Bool
+        /// The tab's title, naming an `ag` tab whose own title can't be read.
+        var title: String?
+    }
+
+    /// One blocking tab for the popover. `isAg` is structural: a named `ag` label
+    /// (`"SpeechLab Rework (dialog open)"`) needn't mention `ag`.
+    struct Blocker: Equatable {
+        var label: String
+        var isAg: Bool
+
+        init(_ label: String, isAg: Bool = false) {
+            self.label = label
+            self.isAg = isAg
+        }
     }
 
     enum Verdict: Equatable {
         case safe
         case blocking(String)
+        /// An `ag` tab, labelled `"<name> (<reason>)"`.
+        case blockingAg(String)
 
-        var blockingLabel: String? {
-            if case .blocking(let label) = self { return label }
-            return nil
+        var blocker: Blocker? {
+            switch self {
+            case .safe: return nil
+            case .blocking(let label): return Blocker(label)
+            case .blockingAg(let label): return Blocker(label, isAg: true)
+            }
         }
+    }
+
+    static let maxAgNameLength = 28
+
+    /// `"<name> (<reason>)"`: the session's title, else the tab's, else `ag`; long names
+    /// are cut to `maxAgNameLength` plus `…`.
+    static func agLabel(_ reason: String, sessionTitle: String?, surfaceTitle: String?) -> String {
+        let name = [sessionTitle, surfaceTitle]
+            .lazy
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? "ag"
+        guard name.count > maxAgNameLength else { return "\(name) (\(reason))" }
+        let cut = name.prefix(maxAgNameLength).trimmingCharacters(in: .whitespaces)
+        return "\(cut)… (\(reason))"
     }
 
     /// Classifies one surface given its tty's processes (nil: the probe failed).
@@ -269,17 +317,25 @@ enum IdleRestartTabGuard {
             }
         }
 
-        if let ag = work.first(where: { $0.comm == "ag" }), isLoneAg(ag, in: work) {
-            if ag.isStopped { return .blocking("ag (stopped)") }
-            guard restorationEnabled else { return .blocking("ag (window restore off)") }
-            guard surface.windowRestorable else { return .blocking("ag (window not restored)") }
+        if let ag = work.first(where: { $0.comm == "ag" }) {
+            func blocked(_ reason: String, _ state: AgSessionState? = nil) -> Verdict {
+                .blockingAg(agLabel(reason, sessionTitle: state?.title, surfaceTitle: surface.title))
+            }
+            // An editor or pager it spawned (Ctrl+G), or anything beside it.
+            guard isLoneAg(ag, in: work) else {
+                let others = work.filter { $0.pid != ag.pid && !knownShells.contains($0.comm) }
+                return blocked(others.isEmpty ? "busy" : blockingName(others))
+            }
+            if ag.isStopped { return blocked("stopped") }
+            guard restorationEnabled else { return blocked("window restore off") }
+            guard surface.windowRestorable else { return blocked("window not restored") }
             guard let command = agProbe.resumeCommand(surfaceID: surface.id), invokesAg(command) else {
-                return .blocking("ag (not resumable)")
+                return blocked("not resumable")
             }
             guard let state = agProbe.sessionState(agPID: ag.pid, tty: tty) else {
-                return .blocking("ag (unreachable)")
+                return blocked("unreachable")
             }
-            return state.blockingLabel.map(Verdict.blocking) ?? .safe
+            return state.blockingReason.map { blocked($0, state) } ?? .safe
         }
 
         return .blocking(blockingName(work))
@@ -372,7 +428,8 @@ extension IdleRestartTabGuard {
                     ttyName: model?.ttyName,
                     foregroundPGID: model?.foregroundPID.flatMap { Int32(exactly: $0) },
                     promptState: model?.promptState ?? .busy,
-                    windowRestorable: WindowSnapshot.includes(controller)))
+                    windowRestorable: WindowSnapshot.includes(controller),
+                    title: view.title))
             }
         }
         return facts
@@ -385,12 +442,12 @@ extension IdleRestartTabGuard {
         return UserDefaults.ghostty.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool != false
     }
 
-    /// The blocking labels across all live surfaces (empty: safe to quit).
+    /// The blocking tabs across all live surfaces (empty: safe to quit).
     @MainActor
-    static func blockingLabels(config: Ghostty.Config, probe: ProcessProbe = DarwinProcessProbe(),
-                               agProbe: AgProbe = LiveAgProbe()) -> [String] {
+    static func blockers(config: Ghostty.Config, probe: ProcessProbe = DarwinProcessProbe(),
+                         agProbe: AgProbe = LiveAgProbe()) -> [Blocker] {
         let verdicts = scan(liveSurfaceFacts(), probe: probe,
                             restorationEnabled: restorationEnabled(config: config), agProbe: agProbe)
-        return verdicts.compactMap(\.blockingLabel)
+        return verdicts.compactMap(\.blocker)
     }
 }

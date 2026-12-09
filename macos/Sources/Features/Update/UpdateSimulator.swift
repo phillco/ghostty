@@ -80,14 +80,14 @@ enum UpdateSimulator {
         case .autoUpdate:
             simulateAutoUpdate(viewModel)
         case .autoUpdatePaused:
-            viewModel.simulatedIdleStatus = .paused(blockers: ["ssh", "npm"])
+            viewModel.simulatedIdleStatus = .paused(blockers: [.init("ssh"), .init("SpeechLab Rework (dialog open)", isAg: true)])
             viewModel.idleStatus = viewModel.simulatedIdleStatus
             simulateAutoUpdate(viewModel)
         case .staged:
             simulateStaged(viewModel, offer: Self.stagedOffer(dirty: false), status: .waiting(minutes: 10))
         case .stagedPaused:
             simulateStaged(viewModel, offer: Self.stagedOffer(dirty: false),
-                           status: .paused(blockers: ["ssh", "npm"]))
+                           status: .paused(blockers: [.init("ssh"), .init("npm")]))
         case .stagedDirty:
             simulateStaged(viewModel, offer: Self.stagedOffer(dirty: true), status: .ineligible("dirty build"))
         case .stagedFailed:
