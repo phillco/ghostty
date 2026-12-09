@@ -15,14 +15,10 @@ extension VerticalTabs.ProjectIcons {
         /// A search reads at most this many folders, so a huge tree stays cheap.
         static let maxFolders = 4_000
 
-        /// Whether `dir` is a project's own root (a checkout, or an Xcode or
-        /// SwiftPM project), so a plain folder of projects doesn't take one
-        /// of its children's icons.
+        /// Whether `dir` is a project's own root (`ProjectRoots.isRoot`), so a
+        /// plain folder of projects doesn't take one of its children's icons.
         static func isProjectRoot(_ dir: String, fileManager: FileManager = .default) -> Bool {
-            guard let names = try? fileManager.contentsOfDirectory(atPath: dir) else { return false }
-            return names.contains { name in
-                name == ".git" || name == "Package.swift" || name.hasSuffix(".xcodeproj") || name.hasSuffix(".xcworkspace")
-            }
+            ProjectRoots.isRoot(dir, fileManager: fileManager)
         }
 
         /// The best icon image under project folder `root`, or nil; only for

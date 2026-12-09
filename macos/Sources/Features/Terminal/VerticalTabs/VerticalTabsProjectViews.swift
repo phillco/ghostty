@@ -106,6 +106,10 @@ struct VerticalTabsProjectHeader: View {
             Button(info.isCollapsed ? "Expand Project" : "Collapse Project") {
                 store.host?.setProjectCollapsed(info.id, !info.isCollapsed)
             }
+            if info.canRegenerateIcon {
+                Divider()
+                Button("Regenerate Icon") { VerticalTabsProjectIconStore.shared.regenerateIcon(forProject: info.id) }
+            }
         }
         // Its top gap drops a tab before the project; the rest, into it.
         .modifier(VerticalTabsDropTarget(target: .project(info.id), store: store, edgeGap: topGap))
