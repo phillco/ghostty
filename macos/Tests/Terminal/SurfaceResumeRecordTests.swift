@@ -61,6 +61,8 @@ struct SurfaceResumeRecordTests {
                 home.appendingPathComponent(".local/state/ghostty-resume").path)
         #expect(Record.directory(environment: ["GHOSTTY_RESUME_DIR": "/tmp/r"]).path == "/tmp/r")
         #expect(Record.directory(environment: ["GHOSTTY_RESUME_DIR": "~/r"]).path == home.appendingPathComponent("r").path)
+        #expect(Record.directory(environment: ["GHOSTTY_RESUME_DIR": "rel/dir"]).path ==
+                home.appendingPathComponent(".local/state/ghostty-resume").path)
     }
 
     @Test func loadReadsOnlyRegularFiles() throws {

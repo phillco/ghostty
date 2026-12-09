@@ -23,10 +23,13 @@ struct SurfaceResumeRecord: Equatable {
     static let directoryEnvironmentKey = "GHOSTTY_RESUME_DIR"
     static let disabledEnvironmentKey = "GHOSTTY_RESUME_DISABLED"
 
-    /// `$GHOSTTY_RESUME_DIR`, else `~/.local/state/ghostty-resume`.
+    /// `$GHOSTTY_RESUME_DIR` (a leading `~` expanded), else `~/.local/state/ghostty-resume`.
+    /// A relative override is ignored, as in ghostty-resume-mark, the Fish hook and
+    /// fish_resume.zig, so writer, loader and cleanup always agree.
     static func directory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
-        if let dir = environment[directoryEnvironmentKey], !dir.isEmpty {
-            return URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        if let dir = environment[directoryEnvironmentKey].map({ ($0 as NSString).expandingTildeInPath }),
+           dir.hasPrefix("/") {
+            return URL(fileURLWithPath: dir, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/state/ghostty-resume", isDirectory: true)
