@@ -61,6 +61,9 @@
    Do instead: `~/.local/share/ghostty-e2e/vtabs-sent/harness/scen.sh STEPS` (move/sleep/cap/click/scroll/key in-process; `DEBUGN=150` forces the Inbox badge in Debug, `LIMIT=3` makes the drawer scroll). Talon captures take ~150ms, so compare warm against a cold control; never report a capture time as latency.
    [2026-12-08] Fork per job: `~/.local/share/ghostty-e2e/vtabs-drawer-polish/` (rt.sh/deploy.sh to nas `~/tmp/vdp`, start.sh `FONT=15 FOLDERS=1`, fake agentd sends `lastReply`, scen step `capscreen NAME` for menus past the window). nas sits the window at the screen's foot: drawer menus must open upward.
 
+18. **[2026-12-08] Never move tab-group windows from a selection/main/key/new-tab callback (GH #8).**
+   Do instead: request native reorders via `VerticalTabsGroupHost`'s `DeferredReorder` (next main-queue turn, recomputed from the live group); `removeWindow` of the selected window inside `selectedWindow`'s setter throws 'expected no items'. Pins never repro it (the selected tab stays put); a 3-member manual group with ⌘1 selected does. Harness: `~/.local/share/ghostty-e2e/ghostty-issue-8/harness/` (setup_group.sh, burst.sh, nativetabs.py reads native order with vertical tabs off). Uncaught exceptions leave no .ips: `log show --predicate "processID == PID"`.
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
