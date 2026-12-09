@@ -61,6 +61,9 @@
    Do instead: `~/.local/share/ghostty-e2e/vtabs-sent/harness/scen.sh STEPS` (move/sleep/cap/click/scroll/key in-process; `DEBUGN=150` forces the Inbox badge in Debug, `LIMIT=3` makes the drawer scroll). Talon captures take ~150ms, so compare warm against a cold control; never report a capture time as latency.
    [2026-12-08] Fork per job: `~/.local/share/ghostty-e2e/vtabs-drawer-polish/` (rt.sh/deploy.sh to nas `~/tmp/vdp`, start.sh `FONT=15 FOLDERS=1`, fake agentd sends `lastReply`, scen step `capscreen NAME` for menus past the window). nas sits the window at the screen's foot: drawer menus must open upward.
 
+19. **[2026-12-08] `NSString.resolvingSymlinksInPath` strips `/private`; FSEvents reports `/private/var/…`.**
+   Do instead: match FSEvents paths against `realpath(3)` spellings (`VerticalTabsProjectIconStore.realPath`). Project-icon store tests run on studio via `~/.local/share/ghostty-e2e/ghostty-icons/rt.sh N test <Class…>` (GhosttyKit reused from issue6); the store takes `home:`/`environment:` so tests use temp XDG dirs.
+
 ## Rebase & Repository Workflow
 1. **[2026-10-31] Replay fork behavior onto current upstream.**
    Do instead: preserve dirty work and a backup branch, replay ordinary local commits individually, drop merge-only commits, and retain upstream safe AppKit presentation and selection-notification paths.
