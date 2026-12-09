@@ -22,6 +22,10 @@ import SwiftUI
 ///     emoji = "🏠"
 ///     exact = true                               # only this folder, not everything under it
 ///
+/// A project left without an icon then tries its repo's own logo
+/// (`LocalAssets`), then a generated one from `~/.cache/project-icons/auto.toml`
+/// (see `VerticalTabsProjectIconRequests.swift`).
+///
 /// The parsing and matching here are pure; `VerticalTabsProjectIconStore`
 /// reads the file, watches it and caches app icons.
 extension VerticalTabs {
@@ -72,6 +76,8 @@ extension VerticalTabs {
             var icon: ProjectIcon
             /// Matches only `path` itself, not its subfolders.
             var exact = false
+            /// `auto.toml`'s `request_id`: the request this entry answers.
+            var requestID: String?
         }
 
         struct Config: Equatable {
@@ -333,7 +339,8 @@ extension VerticalTabs {
             return .success(Entry(
                 path: path,
                 icon: ProjectIcon(source: source, tint: tint, project: name.isEmpty ? "/" : name),
-                exact: bool("exact")))
+                exact: bool("exact"),
+                requestID: string("request_id")))
         }
 
         /// `#RRGGBB` or `#RGB` (the `#` optional).
@@ -474,29 +481,59 @@ extension VerticalTabs {
 
 // MARK: - Store
 
-/// Reads, watches and caches `project-icons.toml` for every sidebar.
+/// Reads, watches and caches `project-icons.toml` and the generated
+/// `auto.toml` for every sidebar, and asks for icons the projects lack
+/// (`requests.json`; see `ProjectIcons.IconRequest`).
 /// Rows resolve their icon during a refresh (memoized per directory); views
 /// only read `image(forApp:)`'s in-memory cache, so drawing never touches the
 /// disk or `NSWorkspace`.
 final class VerticalTabsProjectIconStore {
+    typealias Icons = VerticalTabs.ProjectIcons
+
     static let shared = VerticalTabsProjectIconStore()
 
-    /// Called on the main queue after the file changed and was re-read.
+    /// Called on the main queue after a file changed and was re-read.
     var onChange: (() -> Void)?
 
-    private(set) var config = VerticalTabs.ProjectIcons.Config()
+    private(set) var config = Icons.Config()
+    /// `auto.toml`'s entries by exact project ID.
+    private(set) var autoEntries: [String: Icons.Entry] = [:]
+    /// What `requests.json` holds (or will, once the debounce fires).
+    private(set) var requestFile = Icons.RequestFile()
     private var generation = 0
-    private let home = NSHomeDirectory()
+    private let home: String
+    private let environment: [String: String]
     private let fileManager = FileManager.default
+    /// How long a passive request waits for others before the file is written.
+    private let requestDelay: TimeInterval
+    private let symbolExists: (String) -> Bool
+
+    /// Where a project's icon came from.
+    enum IconOrigin {
+        /// `project-icons.toml` or a same-named app.
+        case configured
+        case appIconSet
+        case localAsset
+        case auto
+        case none
+    }
 
     /// Working directory → icon, including misses.
     private var resolved: [String: VerticalTabs.ProjectIcon?] = [:]
     /// Working directory → project.
     private var identities: [String: VerticalTabs.ProjectIdentity] = [:]
+    /// Project ID → where its icon came from.
+    private var origins: [String: IconOrigin] = [:]
     /// Folder → its git checkout, including misses.
     private var gitRoots: [String: String?] = [:]
     /// Project folder → its `AppIcon.appiconset` image, including misses.
     private var appIconSets: [String: String?] = [:]
+    /// Project folder → its own logo (`LocalAssets`), including misses.
+    private var localAssets: [String: String?] = [:]
+    /// Project folder → whether it may ask for a generated icon.
+    private var requestable: [String: Bool] = [:]
+    /// SF Symbol name → whether this macOS has it. Never cleared.
+    private var validatedSymbols: [String: Bool] = [:]
     /// Image paths drawn as full-bleed squares (iOS app icons): views clip
     /// them to the app icon squircle.
     private var opaqueSquares: Set<String> = []
@@ -505,38 +542,76 @@ final class VerticalTabsProjectIconStore {
     /// App path → its icon, drawn once at the size rows use.
     private var images: [String: NSImage] = [:]
 
+    private var pendingWrite: DispatchWorkItem?
+    private var lastWritten: Data?
+
     private var stream: FSEventStreamRef?
-    /// The paths whose changes count: the config path and its symlink target.
-    private var watchedFiles: Set<String> = []
+    /// The paths whose changes reload everything: the config path and its symlink targets.
+    private var configFiles: Set<String> = []
+    /// The paths whose changes reload `auto.toml` only.
+    private var autoFiles: Set<String> = []
     private var watchedDirs: [String] = []
     private var started = false
 
+    init(
+        home: String = NSHomeDirectory(),
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        requestDelay: TimeInterval = 1,
+        symbolExists: @escaping (String) -> Bool = { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }
+    ) {
+        self.home = home
+        self.environment = environment
+        self.requestDelay = requestDelay
+        self.symbolExists = symbolExists
+    }
+
+    private func env(_ key: String) -> String? {
+        environment[key].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// `$XDG_CONFIG_HOME/project-icons.toml`, else `~/.config/project-icons.toml`.
     var configPath: String {
-        let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 }
-            ?? (home as NSString).appendingPathComponent(".config")
+        let xdg = env("XDG_CONFIG_HOME") ?? (home as NSString).appendingPathComponent(".config")
         return (xdg as NSString).appendingPathComponent("project-icons.toml")
     }
 
+    /// `$XDG_CACHE_HOME/project-icons`, else `~/.cache/project-icons`.
+    var cacheDir: String {
+        let xdg = env("XDG_CACHE_HOME") ?? (home as NSString).appendingPathComponent(".cache")
+        return (xdg as NSString).appendingPathComponent("project-icons")
+    }
+
+    var autoCachePath: String { (cacheDir as NSString).appendingPathComponent("auto.toml") }
+    var requestsPath: String { (cacheDir as NSString).appendingPathComponent("requests.json") }
+
+    private lazy var homeID = Icons.normalize(home, home: home) ?? home
+    private lazy var realHomeID = URL(fileURLWithPath: home).resolvingSymlinksInPath().path
+
     deinit { stopWatching() }
 
-    /// Loads the file and starts watching it. Idempotent.
+    /// Loads the files and starts watching them. Idempotent.
     func start() {
         guard !started else { return }
         started = true
+        // Before watching, so the watch lands on this folder, not `~/.cache`.
+        try? fileManager.createDirectory(
+            atPath: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        if let data = fileManager.contents(atPath: requestsPath), let file = Icons.RequestFile.decode(data) {
+            requestFile = file
+            lastWritten = data
+        }
         load()
         watch()
     }
 
-    /// The icon for a tab's working directory.
+    /// The icon for a tab's working directory: its project's (see
+    /// `identity(forPath:)`), else a home or `/` entry's.
     func icon(forPath path: String?) -> VerticalTabs.ProjectIcon? {
         start()
         guard let path, !path.isEmpty else { return nil }
         if let cached = resolved[path] { return cached }
-        var icon = VerticalTabs.ProjectIcons.icon(
-            forPath: path, config: config, home: home, appNamed: app(named:))
-        // Else the project's own app icon (an Xcode project).
-            ?? identity(forPath: path).icon
+        var icon = identity(forPath: path).icon
+            ?? Icons.icon(forPath: path, config: config, home: home, appNamed: app(named:))
         icon?.generation = generation
         if let icon { cacheImage(for: icon) }
         resolved[path] = icon
@@ -573,43 +648,85 @@ final class VerticalTabsProjectIconStore {
     /// An Xcode project's app icon under `root`, searched once per folder.
     private func appIconSetImage(inProject root: String) -> String? {
         if let known = appIconSets[root] { return known }
-        let found = VerticalTabs.ProjectIcons.AppIconSets.icon(inProject: root, fileManager: fileManager)
+        let found = Icons.AppIconSets.icon(inProject: root, fileManager: fileManager)
         appIconSets[root] = found
         return found
     }
 
+    /// A project root's own logo (`icon.png`, …), probed once per folder.
+    private func localAsset(inProject root: String) -> String? {
+        if let known = localAssets[root] { return known }
+        let found = Icons.ProjectRoots.isRequestable(root, fileManager: fileManager)
+            ? Icons.LocalAssets.icon(inProject: root, fileManager: fileManager) : nil
+        localAssets[root] = found
+        return found
+    }
+
+    /// Whether this macOS has an SF Symbol, looked up once per name.
+    func hasSymbol(_ name: String) -> Bool {
+        if let known = validatedSymbols[name] { return known }
+        let found = symbolExists(name)
+        validatedSymbols[name] = found
+        return found
+    }
+
+    /// An `auto.toml` icon this Mac can draw.
+    private func isDrawable(_ icon: VerticalTabs.ProjectIcon) -> Bool {
+        if case .sfSymbol(let name) = icon.source { return hasSymbol(name) }
+        return true
+    }
+
     /// The project a tab's working directory belongs to; see
-    /// `ProjectIcons.identity`. Memoized per directory until the file reloads.
+    /// `ProjectIcons.identity`. With no configured or same-named app icon,
+    /// the project's own: an Xcode app icon, then a repo logo, then a
+    /// generated one from `auto.toml` (else it's requested). Memoized per
+    /// directory until a file reloads.
     func identity(forPath path: String?) -> VerticalTabs.ProjectIdentity {
         start()
         guard let path, !path.isEmpty else { return .other }
         if let cached = identities[path] { return cached }
-        var identity = VerticalTabs.ProjectIcons.identity(
+        var identity = Icons.identity(
             forPath: path, config: config, home: home, appNamed: app(named:),
             gitRoot: gitRoot(of:),
             resolve: { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
-        // No configured or same-named app icon: an Xcode project's own.
-        if identity.icon == nil, !identity.id.isEmpty, identity.id != home, identity.id != "/",
-           let image = appIconSetImage(inProject: identity.id) {
-            identity.icon = .init(source: .image(path: image), project: identity.label)
+        var origin: IconOrigin = identity.icon == nil ? .none : .configured
+        let id = identity.id
+        if identity.icon == nil, !id.isEmpty, id != homeID, id != realHomeID, id != "/" {
+            if let image = appIconSetImage(inProject: id) {
+                identity.icon = .init(source: .image(path: image), project: identity.label)
+                origin = .appIconSet
+            } else if let image = localAsset(inProject: id) {
+                identity.icon = .init(source: .image(path: image), project: identity.label)
+                origin = .localAsset
+            } else if var icon = autoEntries[id]?.icon {
+                // An undrawable symbol shows the plain fallback; Regenerate replaces it.
+                origin = .auto
+                icon.project = identity.label
+                if isDrawable(icon) { identity.icon = icon }
+            } else {
+                requestIcon(for: identity)
+            }
         }
         if var icon = identity.icon {
             icon.generation = generation
             cacheImage(for: icon)
             identity.icon = icon
         }
+        if !id.isEmpty { origins[id] = origin }
         identities[path] = identity
         return identity
     }
 
-    private func gitRoot(of path: String) -> String? {
+    /// The nearest checkout (`.git` or `.jj`), else the nearest Xcode,
+    /// SwiftPM, Go, Node, Rust or Python project.
+    func gitRoot(of path: String) -> String? {
         if let known = gitRoots[path] { return known }
-        let home = URL(fileURLWithPath: self.home).resolvingSymlinksInPath().path
-        // A checkout, else the nearest Xcode or SwiftPM project (no git).
-        let root = VerticalTabs.gitRoot(of: path, home: home, hasGitEntry: VerticalTabs.containsGitEntry)
-            ?? VerticalTabs.gitRoot(of: path, home: home) {
-                VerticalTabs.ProjectIcons.AppIconSets.isProjectRoot($0, fileManager: self.fileManager)
-            }
+        let fileManager = fileManager
+        let root = VerticalTabs.gitRoot(of: path, home: realHomeID) {
+            Icons.ProjectRoots.hasVCS($0, fileManager: fileManager)
+        } ?? VerticalTabs.gitRoot(of: path, home: realHomeID) {
+            Icons.ProjectRoots.isRoot($0, fileManager: fileManager)
+        }
         gitRoots[path] = root
         return root
     }
@@ -617,26 +734,135 @@ final class VerticalTabsProjectIconStore {
     /// An app's (or image file's) icon, if a resolved row uses it. Memory only.
     func image(forApp path: String) -> NSImage? { images[path] }
 
+    // MARK: Requests
+
+    /// Whether a project may ask for a generated icon: a real project root,
+    /// not a catch-all folder.
+    private func isRequestable(_ id: String) -> Bool {
+        if let known = requestable[id] { return known }
+        let found = !Icons.isBroadRoot(id, home: homeID) && !Icons.isBroadRoot(id, home: realHomeID)
+            && Icons.ProjectRoots.isRequestable(id, fileManager: fileManager)
+        requestable[id] = found
+        return found
+    }
+
+    /// Queues a passive request for a project with no icon at all, once.
+    private func requestIcon(for identity: VerticalTabs.ProjectIdentity) {
+        let id = identity.id
+        guard !requestFile.requests.contains(where: { $0.path == id }), isRequestable(id) else { return }
+        requestFile.add(.init(
+            path: id, name: identity.label, siblings: siblings(of: identity),
+            requestID: Icons.IconRequest.passiveID(id), force: false, rejectSymbol: ""))
+        scheduleWrite()
+    }
+
+    /// Whether the header's Regenerate Icon applies: an eligible project
+    /// whose icon is generated, or missing.
+    func canRegenerateIcon(forProject id: String) -> Bool {
+        guard !id.isEmpty, let origin = origins[id], origin == .auto || origin == .none else { return false }
+        return isRequestable(id)
+    }
+
+    /// Asks for a new icon now, replacing the generated one.
+    func regenerateIcon(forProject id: String) {
+        guard canRegenerateIcon(forProject: id) else { return }
+        let identity = identities.values.first { $0.id == id }
+            ?? VerticalTabs.savedProjectIdentity(id, home: homeID)
+        var reject = ""
+        if case .sfSymbol(let name)? = autoEntries[id]?.icon.source, hasSymbol(name) { reject = name }
+        requestFile.add(.init(
+            path: id, name: identity.label, siblings: siblings(of: identity),
+            requestID: UUID().uuidString, force: true, rejectSymbol: reject))
+        writeRequests()
+    }
+
+    /// Other open projects' names, then folders beside it; at most 20.
+    private func siblings(of identity: VerticalTabs.ProjectIdentity) -> [String] {
+        let limit = 20
+        var names: [String] = []
+        var seen: Set<String> = [identity.label]
+        func add(_ name: String) {
+            guard names.count < limit, !name.isEmpty, seen.insert(name).inserted else { return }
+            names.append(name)
+        }
+        for other in identities.values.sorted(by: { $0.id < $1.id }) where !other.id.isEmpty { add(other.label) }
+        let parent = (identity.id as NSString).deletingLastPathComponent
+        if names.count < limit, let entries = try? fileManager.contentsOfDirectory(atPath: parent) {
+            for name in entries.sorted() where !name.hasPrefix(".") {
+                var isDir: ObjCBool = false
+                let path = (parent as NSString).appendingPathComponent(name)
+                if fileManager.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue { add(name) }
+            }
+        }
+        return names
+    }
+
+    /// Writes after `requestDelay`, so a burst of `cd`s writes once.
+    private func scheduleWrite() {
+        pendingWrite?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.writeRequests() }
+        pendingWrite = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + requestDelay, execute: work)
+    }
+
+    /// Writes `requests.json` now (skipped when unchanged).
+    func writeRequests() {
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        guard let data = requestFile.encoded(), data != lastWritten else { return }
+        try? fileManager.createDirectory(
+            atPath: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        if Icons.writeAtomically(data, to: requestsPath) {
+            lastWritten = data
+        } else {
+            Ghostty.logger.warning("project-icons: couldn't write \(self.requestsPath, privacy: .public)")
+        }
+    }
+
     // MARK: Loading
 
+    /// Re-reads both files and forgets everything derived from the disk.
     private func load() {
         resolved = [:]
         identities = [:]
+        origins = [:]
         gitRoots = [:]
         appIconSets = [:]
+        localAssets = [:]
+        requestable = [:]
         opaqueSquares = []
         appsByName = [:]
         images = [:]
         generation += 1
-        guard let data = fileManager.contents(atPath: configPath),
-              let text = String(bytes: data, encoding: .utf8) else {
+        if let data = fileManager.contents(atPath: configPath), let text = String(bytes: data, encoding: .utf8) {
+            config = Icons.parse(text, home: home)
+            for warning in config.warnings {
+                Ghostty.logger.warning("project-icons.toml \(warning, privacy: .public)")
+            }
+        } else {
             config = .init()
-            return
         }
-        config = VerticalTabs.ProjectIcons.parse(text, home: home)
-        for warning in config.warnings {
-            Ghostty.logger.warning("project-icons.toml \(warning, privacy: .public)")
+        readAuto()
+    }
+
+    /// Re-reads `auto.toml` only: it decorates identities, so only they
+    /// (and the icons rows took from them) are forgotten.
+    private func loadAuto() {
+        resolved = [:]
+        identities = [:]
+        origins = [:]
+        generation += 1
+        readAuto()
+    }
+
+    private func readAuto() {
+        let auto = fileManager.contents(atPath: autoCachePath).flatMap { String(bytes: $0, encoding: .utf8) }
+            .map { Icons.parse($0, home: home) } ?? .init()
+        for warning in auto.warnings {
+            Ghostty.logger.warning("project-icons auto.toml \(warning, privacy: .public)")
         }
+        autoEntries = Dictionary(auto.entries.map { ($0.path, $0) }, uniquingKeysWith: { _, b in b })
+        if requestFile.prune(answeredBy: autoEntries) { scheduleWrite() }
     }
 
     /// `/Applications/<name>.app` or `~/Applications/<name>.app`, remembered either way.
@@ -670,32 +896,51 @@ final class VerticalTabsProjectIconStore {
 
     // MARK: Watching
 
-    /// Watches the config path's folder and, when it's a symlink (into
-    /// `~/bin/dotfiles`), the target's folder, so editors' atomic saves and
-    /// checkouts on either side reload.
-    private func watch() {
-        stopWatching()
+    /// The config path, its symlink target (into `~/bin/dotfiles`) and its
+    /// fully resolved file (a chain of symlinks, sc#833a); `auto.toml`
+    /// through its resolved folder (`/var` is `/private/var`).
+    private func watchTargets() -> (config: Set<String>, auto: Set<String>, dirs: [String]) {
         let path = configPath
-        let target = symlinkTarget(path)
         let dir = ((path as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
         let linkPath = (dir as NSString).appendingPathComponent((path as NSString).lastPathComponent)
-        // Also the fully resolved file, for a chain of symlinks (sc#833a).
-        let resolved = (path as NSString).resolvingSymlinksInPath
-        watchedFiles = [linkPath, target, resolved]
+        var config: Set<String> = [linkPath, symlinkTarget(path), (path as NSString).resolvingSymlinksInPath]
+        // `resolvingSymlinksInPath` drops `/private`; FSEvents reports it.
+        config.formUnion(config.map(Self.realPath))
+        let autoPath = autoCachePath
+        let autoDir = ((autoPath as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
+        var auto: Set<String> = [
+            (autoDir as NSString).appendingPathComponent((autoPath as NSString).lastPathComponent),
+            (autoPath as NSString).resolvingSymlinksInPath,
+        ]
+        auto.formUnion(auto.map(Self.realPath))
         // A folder that doesn't exist yet is watched through its nearest
         // existing ancestor, so creating it (and the file) still reloads.
-        watchedDirs = Array(Set(watchedFiles.map { ($0 as NSString).deletingLastPathComponent }
-            .compactMap(existingAncestor)))
+        let dirs = Set(config.union(auto).map { ($0 as NSString).deletingLastPathComponent }
+            .compactMap(existingAncestor)).sorted()
+        return (config, auto, dirs)
+    }
+
+    /// Watches the files' folders, so editors' atomic saves and checkouts
+    /// reload. The stream is only rebuilt when those folders change: a new
+    /// stream starts from now, so rebuilding on every event would drop the
+    /// next rename.
+    private func watch() {
+        let targets = watchTargets()
+        configFiles = targets.config
+        autoFiles = targets.auto
+        guard stream == nil || targets.dirs != watchedDirs else { return }
+        stopWatching()
+        watchedDirs = targets.dirs
         guard !watchedDirs.isEmpty else { return }
 
         var context = FSEventStreamContext(
             version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
             retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let store = Unmanaged<VerticalTabsProjectIconStore>.fromOpaque(info).takeUnretainedValue()
             let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-            store.handle(Array(list.prefix(count)))
+            store.handle(Array(list.prefix(count)), flags: (0..<count).map { flags[$0] })
         }
         guard let stream = FSEventStreamCreate(
             nil, callback, &context, watchedDirs as CFArray,
@@ -703,7 +948,7 @@ final class VerticalTabsProjectIconStore {
             0.3, // coalesces an editor's write-and-rename into one reload
             FSEventStreamCreateFlags(
                 kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes
-                    | kFSEventStreamCreateFlagNoDefer)
+                    | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot)
         ) else { return }
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
@@ -721,6 +966,23 @@ final class VerticalTabsProjectIconStore {
             : ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(destination)
         let parent = ((absolute as NSString).deletingLastPathComponent as NSString).resolvingSymlinksInPath
         return (parent as NSString).appendingPathComponent((absolute as NSString).lastPathComponent)
+    }
+
+    /// `path` as the kernel spells it (`/private/var/…`), through its
+    /// deepest existing folder; the rest is appended as is.
+    static func realPath(_ path: String) -> String {
+        var head = path
+        var tail: [String] = []
+        while !head.isEmpty, head != "/" {
+            if let resolved = realpath(head, nil) {
+                defer { free(resolved) }
+                return ([String(cString: resolved)] + tail.reversed())
+                    .reduce("") { $0.isEmpty ? $1 : ($0 as NSString).appendingPathComponent($1) }
+            }
+            tail.append((head as NSString).lastPathComponent)
+            head = (head as NSString).deletingLastPathComponent
+        }
+        return path
     }
 
     private func existingAncestor(_ path: String) -> String? {
@@ -741,13 +1003,32 @@ final class VerticalTabsProjectIconStore {
         self.stream = nil
     }
 
-    private func handle(_ paths: [String]) {
-        guard paths.contains(where: watchedFiles.contains) else { return }
-        // Restart outside the stream's own callback: a re-pointed symlink may
-        // need another folder watched.
+    /// What changed: the config (or events were dropped, or a watched folder
+    /// moved) reloads everything; `auto.toml` alone, just it.
+    enum Change: Equatable {
+        case none, auto, all
+    }
+
+    static func change(
+        paths: [String], flags: [FSEventStreamEventFlags], config: Set<String>, auto: Set<String>
+    ) -> Change {
+        let rescan = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
+        var change = Change.none
+        for (index, path) in paths.enumerated() {
+            let flag = index < flags.count ? flags[index] : 0
+            if flag & rescan != 0 || config.contains(path) { return .all }
+            if auto.contains(path) { change = .auto }
+        }
+        return change
+    }
+
+    private func handle(_ paths: [String], flags: [FSEventStreamEventFlags]) {
+        let change = Self.change(paths: paths, flags: flags, config: configFiles, auto: autoFiles)
+        guard change != .none else { return }
+        // Outside the stream's own callback: re-aiming may rebuild the stream.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            load()
+            if change == .all { load() } else { loadAuto() }
             // Re-aim: a symlink may have been re-pointed, or a missing folder created.
             watch()
             onChange?()

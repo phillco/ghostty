@@ -67,6 +67,8 @@ struct VerticalTabProjectInfo: Identifiable, Equatable {
     var rows: [VerticalTabRow]
     /// Tabs with a row here (a split tab counts once).
     var tabCount = 0
+    /// Its icon is generated or missing, so the header offers Regenerate Icon.
+    var canRegenerateIcon = false
 }
 
 /// A tab group as the sidebar draws it.
@@ -885,7 +887,8 @@ final class VerticalTabsGroupHost {
                         id: section.id, label: section.label, icon: section.icon,
                         path: VerticalTabs.abbreviatedPath(section.id.isEmpty ? nil : section.id),
                         isCollapsed: section.isCollapsed, rows: rows,
-                        tabCount: section.tabIDs.count)))
+                        tabCount: section.tabIDs.count,
+                        canRegenerateIcon: icons.canRegenerateIcon(forProject: section.id))))
                 case let .group(group, tabIDs):
                     let rows = tabIDs.compactMap { byID[$0] }.flatMap(\.shownPanes).compactMap { built[$0.id] }
                     openItems.append(.group(group, rows: rows))
