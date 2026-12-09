@@ -128,8 +128,10 @@ extension VerticalTabs.ProjectIcons {
             return try? encoder.encode(self)
         }
 
-        /// Adds a request, replacing the project's earlier one.
+        /// Adds a request, replacing the project's earlier one; a passive
+        /// request never replaces a waiting one (a forced one, say).
         mutating func add(_ request: IconRequest) {
+            if !request.force, requests.contains(where: { $0.path == request.path }) { return }
             requests.removeAll { $0.path == request.path }
             requests.append(request)
         }

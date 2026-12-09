@@ -508,22 +508,10 @@ final class VerticalTabsProjectIconStore {
     private let requestDelay: TimeInterval
     private let symbolExists: (String) -> Bool
 
-    /// Where a project's icon came from.
-    enum IconOrigin {
-        /// `project-icons.toml` or a same-named app.
-        case configured
-        case appIconSet
-        case localAsset
-        case auto
-        case none
-    }
-
     /// Working directory → icon, including misses.
     private var resolved: [String: VerticalTabs.ProjectIcon?] = [:]
     /// Working directory → project.
     private var identities: [String: VerticalTabs.ProjectIdentity] = [:]
-    /// Project ID → where its icon came from.
-    private var origins: [String: IconOrigin] = [:]
     /// Folder → its git checkout, including misses.
     private var gitRoots: [String: String?] = [:]
     /// Project folder → its `AppIcon.appiconset` image, including misses.
@@ -543,7 +531,8 @@ final class VerticalTabsProjectIconStore {
     private var images: [String: NSImage] = [:]
 
     private var pendingWrite: DispatchWorkItem?
-    private var lastWritten: Data?
+    /// Requests queued since the last write, merged into the file then.
+    private var unwritten: [Icons.IconRequest] = []
 
     private var stream: FSEventStreamRef?
     /// The paths whose changes reload everything: the config path and its symlink targets.
@@ -598,7 +587,6 @@ final class VerticalTabsProjectIconStore {
             atPath: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
         if let data = fileManager.contents(atPath: requestsPath), let file = Icons.RequestFile.decode(data) {
             requestFile = file
-            lastWritten = data
         }
         load()
         watch()
@@ -689,18 +677,14 @@ final class VerticalTabsProjectIconStore {
             forPath: path, config: config, home: home, appNamed: app(named:),
             gitRoot: gitRoot(of:),
             resolve: { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
-        var origin: IconOrigin = identity.icon == nil ? .none : .configured
         let id = identity.id
         if identity.icon == nil, !id.isEmpty, id != homeID, id != realHomeID, id != "/" {
             if let image = appIconSetImage(inProject: id) {
                 identity.icon = .init(source: .image(path: image), project: identity.label)
-                origin = .appIconSet
             } else if let image = localAsset(inProject: id) {
                 identity.icon = .init(source: .image(path: image), project: identity.label)
-                origin = .localAsset
             } else if var icon = autoEntries[id]?.icon {
                 // An undrawable symbol shows the plain fallback; Regenerate replaces it.
-                origin = .auto
                 icon.project = identity.label
                 if isDrawable(icon) { identity.icon = icon }
             } else {
@@ -712,7 +696,6 @@ final class VerticalTabsProjectIconStore {
             cacheImage(for: icon)
             identity.icon = icon
         }
-        if !id.isEmpty { origins[id] = origin }
         identities[path] = identity
         return identity
     }
@@ -750,27 +733,28 @@ final class VerticalTabsProjectIconStore {
     private func requestIcon(for identity: VerticalTabs.ProjectIdentity) {
         let id = identity.id
         guard !requestFile.requests.contains(where: { $0.path == id }), isRequestable(id) else { return }
-        requestFile.add(.init(
+        queue(.init(
             path: id, name: identity.label, siblings: siblings(of: identity),
             requestID: Icons.IconRequest.passiveID(id), force: false, rejectSymbol: ""))
         scheduleWrite()
     }
 
-    /// Whether the header's Regenerate Icon applies: an eligible project
-    /// whose icon is generated, or missing.
-    func canRegenerateIcon(forProject id: String) -> Bool {
-        guard !id.isEmpty, let origin = origins[id], origin == .auto || origin == .none else { return false }
-        return isRequestable(id)
+    /// Whether a header showing `icon` offers Regenerate Icon: an eligible
+    /// project showing its generated icon, or none.
+    func canRegenerateIcon(forProject id: String, showing icon: VerticalTabs.ProjectIcon?) -> Bool {
+        guard !id.isEmpty, isRequestable(id) else { return false }
+        guard let icon else { return true }
+        return icon.source == autoEntries[id]?.icon.source
     }
 
     /// Asks for a new icon now, replacing the generated one.
-    func regenerateIcon(forProject id: String) {
-        guard canRegenerateIcon(forProject: id) else { return }
+    func regenerateIcon(forProject id: String, showing icon: VerticalTabs.ProjectIcon?) {
+        guard canRegenerateIcon(forProject: id, showing: icon) else { return }
         let identity = identities.values.first { $0.id == id }
             ?? VerticalTabs.savedProjectIdentity(id, home: homeID)
         var reject = ""
         if case .sfSymbol(let name)? = autoEntries[id]?.icon.source, hasSymbol(name) { reject = name }
-        requestFile.add(.init(
+        queue(.init(
             path: id, name: identity.label, siblings: siblings(of: identity),
             requestID: UUID().uuidString, force: true, rejectSymbol: reject))
         writeRequests()
@@ -805,16 +789,34 @@ final class VerticalTabsProjectIconStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + requestDelay, execute: work)
     }
 
-    /// Writes `requests.json` now (skipped when unchanged).
+    private func queue(_ request: Icons.IconRequest) {
+        requestFile.add(request)
+        unwritten.append(request)
+    }
+
+    /// Merges this store's new requests into `requests.json` as it is now,
+    /// under a lock, so another Ghostty (a test build) never loses its own.
     func writeRequests() {
         pendingWrite?.cancel()
         pendingWrite = nil
-        guard let data = requestFile.encoded(), data != lastWritten else { return }
         try? fileManager.createDirectory(
             atPath: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        if Icons.writeAtomically(data, to: requestsPath) {
-            lastWritten = data
-        } else {
+        let lock = open((cacheDir as NSString).appendingPathComponent(".requests.lock"), O_CREAT | O_RDWR, 0o644)
+        if lock >= 0 { flock(lock, LOCK_EX) }
+        defer {
+            if lock >= 0 {
+                flock(lock, LOCK_UN)
+                close(lock)
+            }
+        }
+        let onDisk = fileManager.contents(atPath: requestsPath)
+        var merged = onDisk.flatMap(Icons.RequestFile.decode) ?? .init()
+        for request in unwritten { merged.add(request) }
+        _ = merged.prune(answeredBy: autoEntries)
+        unwritten = []
+        requestFile = merged
+        guard let data = merged.encoded(), data != onDisk else { return }
+        if !Icons.writeAtomically(data, to: requestsPath) {
             Ghostty.logger.warning("project-icons: couldn't write \(self.requestsPath, privacy: .public)")
         }
     }
@@ -825,7 +827,6 @@ final class VerticalTabsProjectIconStore {
     private func load() {
         resolved = [:]
         identities = [:]
-        origins = [:]
         gitRoots = [:]
         appIconSets = [:]
         localAssets = [:]
@@ -850,7 +851,6 @@ final class VerticalTabsProjectIconStore {
     private func loadAuto() {
         resolved = [:]
         identities = [:]
-        origins = [:]
         generation += 1
         readAuto()
     }

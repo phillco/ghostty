@@ -108,7 +108,9 @@ struct VerticalTabsProjectHeader: View {
             }
             if info.canRegenerateIcon {
                 Divider()
-                Button("Regenerate Icon") { VerticalTabsProjectIconStore.shared.regenerateIcon(forProject: info.id) }
+                Button("Regenerate Icon") {
+                    VerticalTabsProjectIconStore.shared.regenerateIcon(forProject: info.id, showing: info.icon)
+                }
             }
         }
         // Its top gap drops a tab before the project; the rest, into it.

@@ -888,7 +888,7 @@ final class VerticalTabsGroupHost {
                         path: VerticalTabs.abbreviatedPath(section.id.isEmpty ? nil : section.id),
                         isCollapsed: section.isCollapsed, rows: rows,
                         tabCount: section.tabIDs.count,
-                        canRegenerateIcon: icons.canRegenerateIcon(forProject: section.id))))
+                        canRegenerateIcon: icons.canRegenerateIcon(forProject: section.id, showing: section.icon))))
                 case let .group(group, tabIDs):
                     let rows = tabIDs.compactMap { byID[$0] }.flatMap(\.shownPanes).compactMap { built[$0.id] }
                     openItems.append(.group(group, rows: rows))

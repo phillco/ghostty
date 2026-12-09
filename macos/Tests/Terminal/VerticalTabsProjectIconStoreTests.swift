@@ -159,9 +159,9 @@ struct VerticalTabsProjectIconStoreTests {
         #expect(store.identity(forPath: proj).icon == nil)
         #expect(store.icon(forPath: proj) == nil)
         #expect(store.requestFile.requests.isEmpty)
-        #expect(store.canRegenerateIcon(forProject: proj))
+        #expect(store.canRegenerateIcon(forProject: proj, showing: nil))
 
-        store.regenerateIcon(forProject: proj)
+        store.regenerateIcon(forProject: proj, showing: nil)
         let request = try #require(store.requestFile.requests.first)
         #expect(request.force)
         #expect(request.rejectSymbol == "") // nothing was shown
@@ -197,7 +197,7 @@ struct VerticalTabsProjectIconStoreTests {
         // Nothing derived is regenerable.
         let configured = store(box)
         _ = configured.identity(forPath: proj)
-        #expect(!configured.canRegenerateIcon(forProject: proj))
+        #expect(!configured.canRegenerateIcon(forProject: proj, showing: configured.identity(forPath: proj).icon))
     }
 
     // MARK: Local logos
@@ -266,7 +266,7 @@ struct VerticalTabsProjectIconStoreTests {
         let raw = try #require((json["requests"] as? [[String: Any]])?.first)
         #expect(Set(raw.keys) == ["path", "name", "siblings", "request_id", "force", "reject_symbol"])
         // No stray temp files.
-        #expect(try fm.contentsOfDirectory(atPath: box.cache).sorted() == ["requests.json"])
+        #expect(try fm.contentsOfDirectory(atPath: box.cache).sorted() == [".requests.lock", "requests.json"])
     }
 
     @Test func broadAndUnmarkedFoldersAreNeverRequested() throws {
@@ -276,7 +276,7 @@ struct VerticalTabsProjectIconStoreTests {
         for path in ["Desktop", "Downloads", "Documents"].map({ box.home + "/" + $0 }) {
             try dir(path, markers: ["Makefile"])
             _ = store.identity(forPath: path)
-            #expect(!store.canRegenerateIcon(forProject: path))
+            #expect(!store.canRegenerateIcon(forProject: path, showing: nil))
         }
         _ = store.identity(forPath: box.home)
         _ = store.identity(forPath: try dir(box.home + "/src/vtpi-nothing"))
@@ -308,9 +308,11 @@ struct VerticalTabsProjectIconStoreTests {
 
         let store = store(box, delay: 60)
         #expect(symbol(store.identity(forPath: proj).icon) == "cylinder")
-        #expect(store.canRegenerateIcon(forProject: proj))
-        #expect(!store.canRegenerateIcon(forProject: ""))
-        store.regenerateIcon(forProject: proj)
+        let shown = store.identity(forPath: proj).icon
+        #expect(store.canRegenerateIcon(forProject: proj, showing: shown))
+        #expect(!store.canRegenerateIcon(forProject: proj, showing: .init(source: .emoji("🧪"), project: "x")))
+        #expect(!store.canRegenerateIcon(forProject: "", showing: nil))
+        store.regenerateIcon(forProject: proj, showing: shown)
 
         // Written at once, not after the 60 s debounce.
         let data = try #require(fm.contents(atPath: box.cache + "/requests.json"))
@@ -321,10 +323,44 @@ struct VerticalTabsProjectIconStoreTests {
         #expect(UUID(uuidString: request.requestID) != nil)
 
         // A second regenerate replaces it.
-        store.regenerateIcon(forProject: proj)
+        store.regenerateIcon(forProject: proj, showing: shown)
         let again = try #require(Icons.RequestFile.decode(fm.contents(atPath: box.cache + "/requests.json")!))
         #expect(again.requests.count == 1)
         #expect(again.requests[0].requestID != request.requestID)
+    }
+
+    @MainActor @Test func twoStoresMergeTheirRequests() async throws {
+        let box = try sandbox()
+        defer { try? fm.removeItem(atPath: box.root) }
+        let shared = try dir(box.home + "/src/vtpi-shared", markers: [".git"])
+        let other = try dir(box.home + "/src/vtpi-other", markers: [".git"])
+        let first = store(box, delay: 60)
+        let second = store(box, delay: 60)
+        _ = first.identity(forPath: shared)
+        first.regenerateIcon(forProject: shared, showing: nil)
+        // The second store asks passively for the same project and another.
+        _ = second.identity(forPath: shared)
+        _ = second.identity(forPath: other)
+        second.writeRequests()
+        let file = try #require(Icons.RequestFile.decode(fm.contents(atPath: box.cache + "/requests.json")!))
+        #expect(file.requests.map(\.path).sorted() == [other, shared])
+        #expect(file.requests.first { $0.path == shared }?.force == true)
+    }
+
+    @Test func regenerateFollowsTheHeadersIcon() throws {
+        let box = try sandbox()
+        defer { try? fm.removeItem(atPath: box.root) }
+        let proj = try dir(box.home + "/src/vtpi-exact", markers: [".git"])
+        try dir(proj + "/sub")
+        try write("[projects.\"\(proj)\"]\nemoji = \"🧪\"\nexact = true\n", to: box.configFile)
+        let store = store(box)
+        let root = store.identity(forPath: proj)
+        let sub = store.identity(forPath: proj + "/sub")
+        #expect(sub.id == proj)
+        #expect(sub.icon == nil)
+        // The header shows the configured icon, whichever lookup came last.
+        #expect(!store.canRegenerateIcon(forProject: proj, showing: root.icon))
+        #expect(store.canRegenerateIcon(forProject: proj, showing: nil))
     }
 
     @Test func answeredRequestsArePruned() {
