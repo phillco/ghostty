@@ -14,6 +14,7 @@ const terminal = @import("../terminal/main.zig");
 const terminfo = @import("../terminfo/main.zig");
 const patch_link = @import("../patch_link.zig");
 const prompt_sel = @import("../prompt_sel.zig");
+const scroll_to = @import("../scroll_to.zig");
 const posix = std.posix;
 
 const log = std.log.scoped(.io_handler);
@@ -396,7 +397,7 @@ pub const StreamHandler = struct {
         }
     }
 
-    /// Ghostty Phil private OSCs: patch-link and prompt-sel (7337).
+    /// Ghostty Phil private OSCs: patch-link, prompt-sel and scroll-to (7337).
     fn oscUnknown(self: *StreamHandler, v: terminal.osc.Command.Unknown) void {
         if (v.truncated) return;
         if (prompt_sel.parse(v.content)) |cmd| {
@@ -406,6 +407,15 @@ pub const StreamHandler = struct {
                 cmd,
                 self.terminal.modes.get(.synchronized_output),
             )) self.promptSelChanged();
+            return;
+        }
+        if (scroll_to.parse(v.content)) |cmd| {
+            // No extra wakeup: processOutputLocked queues a render for
+            // every read, so the read that ends a DEC 2026 frame draws the
+            // new viewport and reports the scrollbar.
+            _ = scroll_to.handle(self.alloc, self.terminal.screens.active, cmd) catch |err| {
+                log.warn("scroll-to failed: {}", .{err});
+            };
             return;
         }
         const cmd = patch_link.parse(v.content) orelse return;

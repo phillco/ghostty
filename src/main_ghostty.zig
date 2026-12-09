@@ -244,6 +244,7 @@ test {
     _ = @import("copy_nav.zig");
     _ = @import("patch_link.zig");
     _ = @import("prompt_sel.zig");
+    _ = @import("scroll_to.zig");
 
     // Libraries
     _ = @import("tripwire.zig");
