@@ -435,6 +435,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         registerUndo: Bool = true,
         ordered: NSWindow.OrderingMode? = nil,
         requireTab: Bool = false,
+        inheritGroup: Bool = false,
         onTabCreated: ((TerminalController) -> Void)? = nil
     ) -> TerminalController? {
         // Making sure that we're dealing with a TerminalController. If not,
@@ -491,12 +492,21 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // If we don't allow tabs then we create a new window instead.
         var tabCreated = false
+        let position = Self.newTabPosition(ghostty.config, verticalTabs: VerticalTabsManager.shared.isEnabled)
+        var inherited: (host: VerticalTabsGroupHost, placement: VerticalTabs.InheritedGroup)?
         if window.tabbingMode != .disallowed, let ordered {
             // An explicit position relative to the parent, ignoring window-new-tab-position.
             tabCreated = parent.addTabbedWindowSafely(window, ordered: ordered)
+        } else if window.tabbingMode != .disallowed, inheritGroup,
+                  let host = VerticalTabsManager.shared.existingHost(of: parent),
+                  let found = host.inheritedGroup(forNewTabFrom: parent, atEnd: position == "end") {
+            // A tab opened from a tab in a vertical tabs group joins that
+            // group, next to the parent or at the group's end.
+            inherited = (host, found.placement)
+            tabCreated = found.anchor.addTabbedWindowSafely(window, ordered: .above)
         } else if window.tabbingMode != .disallowed {
             // Add the window to the tab group and show it.
-            switch Self.newTabPosition(ghostty.config, verticalTabs: VerticalTabsManager.shared.isEnabled) {
+            switch position {
             case "end":
                 // If we already have a tab group and we want the new tab to open at the end,
                 // then we use the last window in the tab group as the parent.
@@ -529,6 +539,12 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             controller.focusedSurfaceDidChange(to: tree.root?.leftmostLeaf())
         }
         controller.isPreparingPromotion = false
+        // With its splits in place (a promoted split's key may become its
+        // pin), before its selection refreshes the sidebar.
+        if tabCreated, let inherited, let window = window as? TerminalWindow,
+           let parent = parent as? TerminalWindow {
+            inherited.host.claimInheritedGroup(inherited.placement, for: window, parent: parent)
+        }
 
         if background {
             parent.tabGroup?.selectedWindow = selectedWindow
@@ -589,7 +605,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                         from: parent,
                         withBaseConfig: baseConfig,
                         withSurfaceTree: tree,
-                        background: background)
+                        background: background,
+                        inheritGroup: inheritGroup)
                 }
             }
         }
@@ -619,6 +636,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             withSurfaceTree: detached.detached,
             background: background,
             registerUndo: false,
+            inheritGroup: true,
             onTabCreated: { _ in
                 let detach = { _ = self.detachSurfaceToOwnTree(target, background: background) }
                 if let manager = self.undoManager {

@@ -507,6 +507,21 @@ enum VerticalTabs {
             keys = rest
         }
 
+        /// Pins a new tab's `key` just after `anchor`'s pin (the end without
+        /// one). `rekeying`: a pin to move off `key` first, when the new tab
+        /// is a split promoted out of the pinned tab whose key it was; the
+        /// anchor follows its pin to the new key.
+        mutating func insert(_ key: String, after anchor: String?, rekeying stale: (old: String, new: String)? = nil) {
+            var anchor = anchor
+            if let stale, stale.old == key, keys.contains(stale.old) {
+                rekey(old: stale.old, new: stale.new)
+                if anchor == stale.old { anchor = stale.new }
+            }
+            keys.removeAll { $0 == key }
+            let index = anchor.flatMap { keys.firstIndex(of: $0) }.map { $0 + 1 } ?? keys.count
+            keys.insert(key, at: index)
+        }
+
         /// If a pinned tab's key surface closed but the tab lives on (splits),
         /// re-key the pin to a surface that still exists.
         mutating func rekey(old: String, new: String) {

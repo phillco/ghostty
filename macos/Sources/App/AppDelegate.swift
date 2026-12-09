@@ -1030,7 +1030,7 @@ class AppDelegate: NSObject,
         let configAny = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey]
         let config = configAny as? Ghostty.SurfaceConfiguration
 
-        _ = TerminalController.newTab(ghostty, from: window, withBaseConfig: config)
+        _ = TerminalController.newTab(ghostty, from: window, withBaseConfig: config, inheritGroup: true)
     }
 
     private func setDockBadge() {
@@ -1253,7 +1253,8 @@ class AppDelegate: NSObject,
     @IBAction func newTab(_ sender: Any?) {
         _ = TerminalController.newTab(
             ghostty,
-            from: TerminalController.preferredParent?.window
+            from: TerminalController.preferredParent?.window,
+            inheritGroup: true
         )
     }
 

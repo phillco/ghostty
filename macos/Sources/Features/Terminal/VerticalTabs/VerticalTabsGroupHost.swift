@@ -2194,6 +2194,47 @@ final class VerticalTabsGroupHost {
         }
     }
 
+    /// Where a new tab from grouped tab `parent` (Cmd+T, a split moved to a
+    /// new tab) attaches: see `Arrangement.inheritedGroup`. Nil for a loose
+    /// parent.
+    func inheritedGroup(
+        forNewTabFrom parent: NSWindow, atEnd: Bool
+    ) -> (placement: VerticalTabs.InheritedGroup, anchor: TerminalWindow)? {
+        guard let placement = arrangement.inheritedGroup(forNewTabFrom: ObjectIdentifier(parent), atEnd: atEnd),
+              let anchor = windowsByID[placement.anchor] else { return nil }
+        return (placement, anchor)
+    }
+
+    /// Files new tab `window`, attached after `placement.anchor`, in its
+    /// group (pinned just after the anchor's pin, in a pinned group) and
+    /// opens the group. Before its first selection: the refresh that brings
+    /// must see it in place, or it would show loose and reorder.
+    func claimInheritedGroup(
+        _ placement: VerticalTabs.InheritedGroup, for window: TerminalWindow, parent: TerminalWindow
+    ) {
+        manager.tracker(for: window).claimedGroupID = placement.group
+        if placement.isPinned, let key = Self.pinKey(of: window) {
+            let parentTracker = manager.tracker(for: parent)
+            // A split promoted out of the parent may have been its pin key:
+            // the parent's pin moves to a split it keeps first.
+            let stale = parentTracker.claimedPinKey.flatMap { old in
+                Self.pinKey(of: parent).map { (old: old, new: $0) }
+            }
+            let anchorKey = windowsByID[placement.anchor].flatMap { manager.tracker(for: $0).claimedPinKey }
+            var pins = manager.settings.pins
+            pins.insert(key, after: anchorKey, rekeying: stale)
+            if let stale, stale.old == key { parentTracker.claimedPinKey = stale.new }
+            manager.tracker(for: window).claimedPinKey = key
+            if pins != manager.settings.pins { manager.settings.pins = pins }
+        }
+        updateGroup(placement.group, refresh: false) { $0.isCollapsed = false }
+    }
+
+    /// A window's pin key, as `VerticalTabs.Tab.pinKey`: its first split's.
+    private static func pinKey(of window: TerminalWindow) -> String? {
+        window.terminalController.flatMap { Array($0.surfaceTree).first }?.id.uuidString
+    }
+
     /// Undo closes the tab, as Cmd+T's does; redo makes a new one where it
     /// was (`remake`: in the group or project).
     private func registerNewTabUndo(

@@ -479,6 +479,16 @@ extension VerticalTabs {
             return result
         }
 
+        /// Where a new tab opened from tab `parent` (Cmd+T, a split moved to
+        /// its own tab) joins `parent`'s group: just after `parent`, or after
+        /// the group's last tab with `atEnd` (`window-new-tab-position =
+        /// end`). Nil for a loose parent.
+        func inheritedGroup(forNewTabFrom parent: ID, atEnd: Bool) -> InheritedGroup? {
+            guard let group = groupOf[parent], contains(parent) else { return nil }
+            let anchor = atEnd ? members(of: group).last ?? parent : parent
+            return InheritedGroup(group: group, anchor: anchor, isPinned: isPinned(parent))
+        }
+
         /// Toggles one tab's pin. A tab in a larger group leaves it first (a
         /// group can't straddle the sections); a group's only tab takes its
         /// group along. Pinning appends to Pinned; unpinning leads Open.
@@ -498,6 +508,14 @@ extension VerticalTabs {
             if pin { result.pinned.append(id) } else { result.unpinned.insert(id, at: 0) }
             return result
         }
+    }
+
+    /// A new tab's place in its parent's group: attached natively just after
+    /// `anchor` and, in a pinned group, pinned right after `anchor`'s pin.
+    struct InheritedGroup: Equatable {
+        var group: UUID
+        var anchor: Arrangement.ID
+        var isPinned: Bool
     }
 
     // MARK: Membership

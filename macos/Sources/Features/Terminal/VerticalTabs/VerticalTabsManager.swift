@@ -701,6 +701,13 @@ final class VerticalTabsManager: NSObject {
         return host
     }
 
+    /// The sidebar already showing `window`'s tab group, if vertical tabs are on.
+    func existingHost(of window: NSWindow) -> VerticalTabsGroupHost? {
+        guard isEnabled, let tabGroup = window.tabGroup,
+              let host = hosts[ObjectIdentifier(tabGroup)], host.tabGroup === tabGroup else { return nil }
+        return host
+    }
+
     /// Gives `window`'s group a sidebar if it has none yet (a restored or
     /// background window that never became main).
     private func refreshIfUntracked(_ window: TerminalWindow) {

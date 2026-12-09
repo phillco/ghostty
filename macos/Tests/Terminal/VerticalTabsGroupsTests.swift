@@ -775,6 +775,210 @@ struct VerticalTabsGroupsTests {
         #expect(holdsInvariants(result))
     }
 
+    // MARK: Inherited group (Cmd+T from a grouped tab)
+
+    @Test func inheritedGroupAnchorsOnTheParentOrTheGroupsEnd() {
+        let a = VerticalTabs.Arrangement(
+            pinned: ids([0, 1]), unpinned: ids([2, 3, 4, 5, 6]),
+            groupOf: [id(0): g2, id(1): g2, id(3): g1, id(4): g1, id(5): g1])
+        #expect(a.inheritedGroup(forNewTabFrom: id(3), atEnd: false)
+            == .init(group: g1, anchor: id(3), isPinned: false))
+        #expect(a.inheritedGroup(forNewTabFrom: id(3), atEnd: true)
+            == .init(group: g1, anchor: id(5), isPinned: false))
+        #expect(a.inheritedGroup(forNewTabFrom: id(0), atEnd: false)
+            == .init(group: g2, anchor: id(0), isPinned: true))
+        #expect(a.inheritedGroup(forNewTabFrom: id(0), atEnd: true)
+            == .init(group: g2, anchor: id(1), isPinned: true))
+        // Loose parents (and unknown ones) keep the stock placement.
+        #expect(a.inheritedGroup(forNewTabFrom: id(2), atEnd: false) == nil)
+        #expect(a.inheritedGroup(forNewTabFrom: id(6), atEnd: true) == nil)
+        #expect(a.inheritedGroup(forNewTabFrom: id(9), atEnd: true) == nil)
+        // A one-tab group: both positions follow its only tab.
+        let one = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4]), groupOf: [id(3): g1])
+        #expect(one.inheritedGroup(forNewTabFrom: id(3), atEnd: false)?.anchor == id(3))
+        #expect(one.inheritedGroup(forNewTabFrom: id(3), atEnd: true)?.anchor == id(3))
+    }
+
+    @Test func pinInsertGoesRightAfterItsAnchor() {
+        var pins = VerticalTabs.Pins(keys: ["a", "b", "c"])
+        pins.insert("n", after: "a")
+        #expect(pins.keys == ["a", "n", "b", "c"])
+        pins.insert("m", after: "c")
+        #expect(pins.keys == ["a", "n", "b", "c", "m"])
+        // No anchor pin (or one no longer listed): the end.
+        pins.insert("x", after: nil)
+        pins.insert("y", after: "gone")
+        #expect(pins.keys == ["a", "n", "b", "c", "m", "x", "y"])
+        // Already listed: moves rather than duplicating.
+        pins.insert("a", after: "c")
+        #expect(pins.keys == ["n", "b", "c", "a", "m", "x", "y"])
+    }
+
+    @Test func pinInsertRekeysAPromotedSplitsParentFirst() {
+        // The parent was pinned under split P, which became the new tab.
+        var next = VerticalTabs.Pins(keys: ["a", "P", "b"])
+        next.insert("P", after: "P", rekeying: (old: "P", new: "Q"))
+        #expect(next.keys == ["a", "Q", "P", "b"])
+        // At the group's end, the anchor is another tab's pin.
+        var end = VerticalTabs.Pins(keys: ["P", "x", "b"])
+        end.insert("P", after: "x", rekeying: (old: "P", new: "Q"))
+        #expect(end.keys == ["Q", "x", "P", "b"])
+        // A parent pinned under another split keeps its key.
+        var kept = VerticalTabs.Pins(keys: ["a", "R", "b"])
+        kept.insert("P", after: "R", rekeying: (old: "R", new: "Q"))
+        #expect(kept.keys == ["a", "R", "P", "b"])
+    }
+
+    /// Builds the tabs as a refresh would: surfaces, claimed pin keys and groups.
+    private func liveTabs(
+        _ order: [ObjectIdentifier], surfaces: [Int: [String]], pins: [String: Int],
+        groups: [ObjectIdentifier: UUID]
+    ) -> [VerticalTabs.Tab] {
+        order.compactMap { tabID in
+            guard let i = index(of: tabID) else { return nil }
+            return VerticalTabs.Tab(
+                id: tabID, surfaceIDs: surfaces[i] ?? ["s\(i)"], title: "tab \(i)",
+                claimedPinKey: pins.first { $0.value == i }?.key, groupID: groups[tabID])
+        }
+    }
+
+    /// Cmd+T (or a promoted split) from `parent`, following
+    /// `TerminalController.newTab` and `claimInheritedGroup`: attach the new
+    /// tab after the placement's anchor, claim the group and (pinned) the
+    /// pin, then refresh as the sidebar would. `promoted`: the new tab is the
+    /// parent's first split, moved out.
+    private func inherit(
+        _ new: Int, from parent: Int, in old: VerticalTabs.Arrangement, atEnd: Bool, pins: [String],
+        surfaces: [Int: [String]] = [:], promoted: Bool = false
+    ) -> (arrangement: VerticalTabs.Arrangement, live: [ObjectIdentifier], pins: [String])? {
+        let before = liveTabs(old.native, surfaces: surfaces, pins: [:], groups: old.groupOf)
+        var claims: [String: Int] = [:]
+        for match in VerticalTabs.pinMatches(tabs: before, pins: pins) {
+            if let i = index(of: match.tab) { claims[match.key] = i }
+        }
+        guard let placement = old.inheritedGroup(forNewTabFrom: id(parent), atEnd: atEnd) else { return nil }
+        var surfaces = surfaces
+        let parentSurfaces = surfaces[parent] ?? ["s\(parent)"]
+        if promoted {
+            surfaces[new] = [parentSurfaces[0]]
+            surfaces[parent] = Array(parentSurfaces.dropFirst())
+        }
+        let key = surfaces[new]?.first ?? "s\(new)"
+        var live = old.native
+        live.insert(id(new), at: live.firstIndex(of: placement.anchor)! + 1)
+        var newPins = VerticalTabs.Pins(keys: pins)
+        if placement.isPinned {
+            let parentKey = claims.first { $0.value == parent }?.key
+            let stale = parentKey.flatMap { old in surfaces[parent]?.first.map { (old: old, new: $0) } }
+            let anchorKey = index(of: placement.anchor).flatMap { i in claims.first { $0.value == i }?.key }
+            newPins.insert(key, after: anchorKey, rekeying: stale)
+            if let stale, stale.old == key {
+                claims[stale.old] = nil
+                claims[stale.new] = parent
+            }
+            claims[key] = new
+        }
+        var groups = old.groupOf
+        groups[id(new)] = placement.group
+        let tabs = liveTabs(live, surfaces: surfaces, pins: claims, groups: groups)
+        let pinned = VerticalTabs.sections(tabs: tabs, pins: newPins.keys).pinned.map(\.id)
+        let records = old.groupIDs.map { VerticalTabs.Group(id: $0) }
+        let arrangement = VerticalTabs.Arrangement(
+            pinned: pinned, unpinned: live.filter { !pinned.contains($0) },
+            groupOf: VerticalTabs.groupMembership(tabs: tabs, groups: records)
+        ).normalized(previous: old)
+        return (arrangement, live, newPins.keys)
+    }
+
+    @Test func cmdTInAGroupOpensNextToTheParent() throws {
+        // Open: 2, [3 4 5], 6.
+        let old = VerticalTabs.Arrangement(
+            pinned: ids([0, 1]), unpinned: ids([2, 3, 4, 5, 6]), groupOf: [id(3): g1, id(4): g1, id(5): g1])
+        let result = try #require(inherit(7, from: 4, in: old, atEnd: false, pins: ["s0", "s1"]))
+        #expect(result.arrangement.members(of: g1) == ids([3, 4, 7, 5]))
+        // Already where the windows stand: no deferred reorder.
+        #expect(result.arrangement.native == result.live)
+        #expect(result.arrangement.pinned == ids([0, 1]))
+        #expect(result.pins == ["s0", "s1"])
+        #expect(holdsInvariants(result.arrangement))
+    }
+
+    @Test func cmdTInAGroupAtEndOpensAfterTheGroupsLastTab() throws {
+        let old = VerticalTabs.Arrangement(
+            pinned: [], unpinned: ids([2, 3, 4, 5, 6]), groupOf: [id(3): g1, id(4): g1, id(5): g1])
+        let result = try #require(inherit(7, from: 3, in: old, atEnd: true, pins: []))
+        #expect(result.arrangement.members(of: g1) == ids([3, 4, 5, 7]))
+        #expect(result.arrangement.unpinned == ids([2, 3, 4, 5, 7, 6]))
+        #expect(result.arrangement.native == result.live)
+    }
+
+    @Test func cmdTInAOneTabGroup() throws {
+        let old = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3, 4]), groupOf: [id(3): g1])
+        for atEnd in [false, true] {
+            let result = try #require(inherit(7, from: 3, in: old, atEnd: atEnd, pins: []))
+            #expect(result.arrangement.members(of: g1) == ids([3, 7]))
+            #expect(result.arrangement.native == result.live)
+        }
+    }
+
+    @Test func cmdTFromALooseTabInheritsNothing() {
+        let old = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3]), groupOf: [id(3): g1])
+        #expect(inherit(7, from: 2, in: old, atEnd: false, pins: []) == nil)
+    }
+
+    @Test func cmdTInAPinnedGroupPinsTheTabInPlace() throws {
+        // Pinned: 0, [1 2 3], then Open 4, 5.
+        let old = VerticalTabs.Arrangement(
+            pinned: ids([0, 1, 2, 3]), unpinned: ids([4, 5]), groupOf: [id(1): g1, id(2): g1, id(3): g1])
+        let pins = ["s0", "s1", "s2", "s3"]
+        let current = try #require(inherit(7, from: 2, in: old, atEnd: false, pins: pins))
+        #expect(current.pins == ["s0", "s1", "s2", "s7", "s3"])
+        #expect(current.arrangement.pinned == ids([0, 1, 2, 7, 3]))
+        #expect(current.arrangement.members(of: g1) == ids([1, 2, 7, 3]))
+        #expect(current.arrangement.native == current.live)
+
+        let end = try #require(inherit(7, from: 1, in: old, atEnd: true, pins: pins))
+        #expect(end.pins == ["s0", "s1", "s2", "s3", "s7"])
+        #expect(end.arrangement.pinned == ids([0, 1, 2, 3, 7]))
+        #expect(end.arrangement.members(of: g1) == ids([1, 2, 3, 7]))
+        #expect(end.arrangement.native == end.live)
+        #expect(holdsInvariants(end.arrangement))
+    }
+
+    @Test func promotingAPinnedTabsKeySplitKeepsBothPinned() throws {
+        // Tab 2 is pinned under its first split "p", which moves to a new tab.
+        let old = VerticalTabs.Arrangement(
+            pinned: ids([1, 2, 3]), unpinned: ids([4]), groupOf: [id(1): g1, id(2): g1, id(3): g1])
+        let surfaces = [2: ["p", "q"]]
+        let pins = ["s1", "p", "s3"]
+        let current = try #require(inherit(
+            7, from: 2, in: old, atEnd: false, pins: pins, surfaces: surfaces, promoted: true))
+        #expect(current.pins == ["s1", "q", "p", "s3"])
+        #expect(current.arrangement.pinned == ids([1, 2, 7, 3]))
+        #expect(current.arrangement.members(of: g1) == ids([1, 2, 7, 3]))
+        #expect(current.arrangement.native == current.live)
+
+        let end = try #require(inherit(
+            7, from: 2, in: old, atEnd: true, pins: pins, surfaces: surfaces, promoted: true))
+        #expect(end.pins == ["s1", "q", "s3", "p"])
+        #expect(end.arrangement.pinned == ids([1, 2, 3, 7]))
+        #expect(end.arrangement.native == end.live)
+    }
+
+    @Test func anInheritedTabKeepsAnAutoNamedGroupsName() throws {
+        let old = VerticalTabs.Arrangement(pinned: [], unpinned: ids([2, 3]), groupOf: [id(2): g1, id(3): g1])
+        let result = try #require(inherit(7, from: 3, in: old, atEnd: false, pins: []))
+        let tabs = result.live.compactMap { tabID in
+            index(of: tabID).map { tab($0, folder: $0 == 7 ? nil : "PopLab") }
+        }
+        // A refresh renames nothing: only commands that change a group do.
+        let records = VerticalTabs.reconcileGroups(
+            [VerticalTabs.Group(id: g1, name: "PopLab", members: ["s2", "s3"])],
+            arrangement: result.arrangement, tabs: tabs)
+        #expect(records.groups.first?.name == "PopLab")
+        #expect(records.groups.first?.members == ["s2", "s3", "s7"])
+    }
+
     // MARK: Sidebar items
 
     @Test func runsOfGroupedRowsBecomeCards() {
