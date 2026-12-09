@@ -125,7 +125,8 @@ extension VerticalTabs.Agent {
     /// One conversation (`agentd` `model.go` `Session`). Only `key` is required,
     /// so older and newer daemons both decode.
     struct Session: Decodable, Equatable {
-        /// `agentd`'s `lastPrompt`: the text of Phil's newest message and when he sent it.
+        /// `agentd`'s `lastPrompt` (Phil's newest message) or `lastReply` (the
+        /// agent's newest message): its text and when it was sent.
         struct PromptExcerpt: Decodable, Equatable {
             var text: String
             var atMs: Int64
@@ -146,6 +147,8 @@ extension VerticalTabs.Agent {
         /// from daemons that index it; `lastPromptMs` is the fallback.
         var lastPrompt: PromptExcerpt?
         var lastReplyMs: Int64?
+        /// The beginning of the agent's last message, from daemons that index it.
+        var lastReply: PromptExcerpt?
         var lastActivityMs: Int64? { [lastPromptMs, lastReplyMs].compactMap { $0 }.max() }
         /// When Phil last sent a message: the paired excerpt's time when there
         /// is one (slash commands and turn starts don't move it), else `lastPromptMs`.
@@ -181,7 +184,7 @@ extension VerticalTabs.Agent {
         init(
             key: String, status: Status = .unknown, awaitingKind: String = "", errorDetail: String = "",
             turnSinceMs: Int64? = nil, lastPromptMs: Int64? = nil, lastPrompt: PromptExcerpt? = nil,
-            lastReplyMs: Int64? = nil, lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
+            lastReplyMs: Int64? = nil, lastReply: PromptExcerpt? = nil, lastReplyId: String = "", unread: Bool = false, hasNewActivity: Bool = false,
             note: Note? = nil, childJobs: [ChildJob] = [], bgTasks: [BackgroundTask] = [], waitSinceMs: Int64? = nil,
             provider: String = "", peerName: String = "", title: String = "",
             manualTitle: Bool = false, autoTitle: String = "", autoTitleProvisional: Bool? = nil,
@@ -196,6 +199,7 @@ extension VerticalTabs.Agent {
             self.lastPromptMs = lastPromptMs
             self.lastPrompt = lastPrompt
             self.lastReplyMs = lastReplyMs
+            self.lastReply = lastReply
             self.lastReplyId = lastReplyId
             self.unread = unread
             self.hasNewActivity = hasNewActivity
@@ -229,6 +233,7 @@ extension VerticalTabs.Agent {
             lastPromptMs = try c.decodeIfPresent(Int64.self, forKey: .lastPromptMs)
             lastPrompt = try? c.decodeIfPresent(PromptExcerpt.self, forKey: .lastPrompt)
             lastReplyMs = try c.decodeIfPresent(Int64.self, forKey: .lastReplyMs)
+            lastReply = try? c.decodeIfPresent(PromptExcerpt.self, forKey: .lastReply)
             lastReplyId = try c.decodeIfPresent(String.self, forKey: .lastReplyId) ?? ""
             unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
             hasNewActivity = try c.decodeIfPresent(Bool.self, forKey: .hasNewActivity) ?? false
@@ -248,7 +253,7 @@ extension VerticalTabs.Agent {
 
         private enum CodingKeys: String, CodingKey {
             case key, provider, nativeId, peerName, title, status, awaitingKind, errorDetail, turnSinceMs, lastPromptMs
-            case lastPrompt, lastReplyMs, lastReplyId, unread, hasNewActivity, note, childJobs, bgTasks, waitSinceMs
+            case lastPrompt, lastReplyMs, lastReply, lastReplyId, unread, hasNewActivity, note, childJobs, bgTasks, waitSinceMs
             case manualTitle, autoTitle, autoTitleProvisional, autoTitleState, autoTitleCleared, suggestedTitle
             case hasDraft, draft
         }
