@@ -520,16 +520,31 @@ struct VerticalTabsHistoryDrawer: View {
             // Switcher, the (empty) bar between, `⋯`, pin; each extra takes its gap.
             let button = metrics.buttonWidth + spacing
             let fixed = fixedWidth(metrics)
-            let style = DrawerModeSwitcher.Style.allCases.first {
-                DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: $0) + fixed <= width
-            } ?? .iconsDot
-            var used = DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: style) + fixed
-            var tier = HeaderTier(switcher: style, showsSteps: false, showsPosition: false)
-            if steps, used + 2 * button <= width {
-                used += 2 * button
-                tier.showsSteps = true
+            func switcher(_ style: DrawerModeSwitcher.Style) -> CGFloat {
+                DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: style)
             }
-            if let position, tier.showsSteps || !steps {
+            // Back and Forward outrank roomy padding, not the active label:
+            // a tighter switcher keeps them while it still names the mode.
+            if steps, let style = DrawerModeSwitcher.Style.allCases.first(where: {
+                $0 <= .activeLabel && switcher($0) + fixed + 2 * button <= width
+            }) {
+                let used = switcher(style) + fixed + 2 * button
+                var tier = HeaderTier(switcher: style, showsSteps: true, showsPosition: false)
+                if let position {
+                    let text = DrawerModeSwitcher.textWidth(position, size: metrics.fontSize - 0.5, weight: .regular)
+                    if used + text + spacing <= width { tier.showsPosition = true }
+                }
+                return tier
+            }
+            // Steps that didn't fit even beside the active label: never widen
+            // the switcher back past it, so narrowing only ever tightens.
+            let floor: DrawerModeSwitcher.Style = steps ? .activeLabel : .full
+            let style = DrawerModeSwitcher.Style.allCases.first {
+                $0 >= floor && switcher($0) + fixed <= width
+            } ?? .iconsDot
+            let used = switcher(style) + fixed
+            var tier = HeaderTier(switcher: style, showsSteps: false, showsPosition: false)
+            if let position, !steps {
                 let text = DrawerModeSwitcher.textWidth(position, size: metrics.fontSize - 0.5, weight: .regular)
                 if used + text + spacing <= width { tier.showsPosition = true }
             }

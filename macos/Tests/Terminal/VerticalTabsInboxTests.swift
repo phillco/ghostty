@@ -342,7 +342,18 @@ struct VerticalTabsInboxTests {
         let fixed = VerticalTabsHistoryDrawer.HeaderTier.fixedWidth(metrics)
         let narrow = VerticalTabsHistoryDrawer.HeaderTier.fitting(
             width: switcher + fixed + 10, metrics: metrics, badge: "99+", position: "12/30", steps: true)
-        #expect(narrow.switcher == .full)
-        #expect(!narrow.showsSteps && !narrow.showsPosition)
+        // Room for a tighter switcher and the steps: they stay.
+        #expect(narrow.switcher > .full && narrow.switcher <= .activeLabel)
+        #expect(narrow.showsSteps && !narrow.showsPosition)
+        // The default 240-point sidebar keeps Back and Forward.
+        let standard = VerticalTabsHistoryDrawer.HeaderTier.fitting(
+            width: VerticalTabsHistoryDrawer.HeaderMetrics.budget(sidebarWidth: 240), metrics: metrics,
+            badge: "99+", position: "12/30", steps: true)
+        #expect(standard.showsSteps)
+        // Too narrow for steps beside even the active label: the switcher alone.
+        let tiny = VerticalTabsHistoryDrawer.HeaderTier.fitting(
+            width: VerticalTabsHistoryDrawer.HeaderMetrics.budget(sidebarWidth: 160), metrics: metrics,
+            badge: "99+", position: "12/30", steps: true)
+        #expect(!tiny.showsSteps && !tiny.showsPosition)
     }
 }
