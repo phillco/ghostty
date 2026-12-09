@@ -1,93 +1,65 @@
 import AppKit
 import SwiftUI
 
-/// When the drawer's hover tooltip shows, as a pure state machine: a first
-/// hover waits `delay`; once one is up (or just hid), moving to another row
-/// swaps it at once.
+/// When the drawer's hover card shows, as a pure state machine: at once
+/// over a row with a card, never while the list scrolls or a menu is open,
+/// and never again over a clicked row until the pointer leaves it.
 struct DrawerHoverTooltip<ID: Hashable>: Equatable {
-    enum Phase: Equatable {
-        case idle
-        case pending(ID, since: Date)
-        case shown(ID)
-        /// Just hidden by the pointer leaving: a row hovered before `until` shows at once.
-        case cooling(until: Date)
-    }
-
     enum Command: Equatable {
         case nothing
-        /// Arm (or re-arm) the timer; call `fire` when it runs.
-        case schedule(TimeInterval)
         case show(ID)
         case hide
     }
 
-    static var delay: TimeInterval { 0.2 }
-    static var warmWindow: TimeInterval { 0.2 }
+    /// No entry delay: the card is up on the first event over a row.
+    static var delay: TimeInterval { 0 }
+    /// How long a list waits after its last scroll before the card returns.
+    static var scrollSettle: TimeInterval { 0.15 }
 
-    private(set) var phase: Phase = .idle
+    private(set) var shownID: ID?
     /// A row clicked (or right-clicked) stays quiet until the pointer leaves it.
     private(set) var suppressed: ID?
+    /// The list scrolled within `scrollSettle`: rows are moving under the pointer.
+    private(set) var isScrolling = false
+    /// A menu is open: it owns the pointer, and the card would cover it.
+    private(set) var isMenuTracking = false
 
-    var shownID: ID? {
-        if case .shown(let id) = phase { return id }
-        return nil
-    }
-
-    var pendingID: ID? {
-        if case .pending(let id, _) = phase { return id }
-        return nil
-    }
-
-    /// The pointer is over row `id` (nil: no row).
-    mutating func hover(_ id: ID?, now: Date) -> Command {
+    /// The pointer is over row `id` (nil: no row with a card).
+    mutating func hover(_ id: ID?) -> Command {
         if id != suppressed { suppressed = nil }
-        guard let id, id != suppressed else { return leave(now: now) }
-        switch phase {
-        case .shown(let shown):
-            if shown == id { return .nothing }
-            phase = .shown(id)
-            return .show(id)
-        case .cooling(let until) where now < until:
-            phase = .shown(id)
-            return .show(id)
-        case .pending(let pending, _) where pending == id:
-            return .nothing
-        default:
-            phase = .pending(id, since: now)
-            return .schedule(Self.delay)
-        }
-    }
-
-    /// The timer ran: show the pending row if it has waited long enough.
-    mutating func fire(now: Date) -> Command {
-        guard case .pending(let id, let since) = phase else { return .nothing }
-        let left = Self.delay - now.timeIntervalSince(since)
-        if left > 0.005 { return .schedule(left) }
-        phase = .shown(id)
+        guard let id, id != suppressed, !isScrolling, !isMenuTracking else { return hide() }
+        if shownID == id { return .nothing }
+        shownID = id
         return .show(id)
     }
 
-    /// A click, scroll, mode switch or focus change: hide now, cold (the
-    /// next hover waits again). `suppressing` keeps that row quiet until
-    /// left; a later dismiss never lifts an earlier row's quiet.
+    /// A click, mode switch or focus change: hide now. `suppressing` keeps
+    /// that row quiet until left; a later dismiss never lifts an earlier
+    /// row's quiet.
     mutating func dismiss(suppressing id: ID? = nil) -> Command {
-        let wasShown = shownID != nil
-        phase = .idle
         if let id { suppressed = id }
-        return wasShown ? .hide : .nothing
+        return hide()
     }
 
-    private mutating func leave(now: Date) -> Command {
-        switch phase {
-        case .shown:
-            phase = .cooling(until: now.addingTimeInterval(Self.warmWindow))
-            return .hide
-        case .pending:
-            phase = .idle
-            return .nothing
-        case .idle, .cooling:
-            return .nothing
-        }
+    /// A scroll: hide, and stay hidden until `settled`.
+    mutating func scrolled() -> Command {
+        isScrolling = true
+        return hide()
+    }
+
+    /// The list held still for `scrollSettle`; hover the row now under the pointer.
+    mutating func settled() { isScrolling = false }
+
+    /// A menu began (true) or ended tracking; after one ends, hover again.
+    mutating func menuTracking(_ tracking: Bool) -> Command {
+        isMenuTracking = tracking
+        return tracking ? hide() : .nothing
+    }
+
+    private mutating func hide() -> Command {
+        guard shownID != nil else { return .nothing }
+        shownID = nil
+        return .hide
     }
 }
 
@@ -110,13 +82,129 @@ extension DrawerHoverTooltip {
     }
 }
 
-/// The Sent list's hover card: one reusable non-activating panel per
-/// sidebar, a child of its window only while it shows, so it never takes
-/// focus from the terminal or outlives the tab it was shown over.
+// MARK: - Card content
+
+/// What a drawer row's hover card shows: whose message, when, and its text.
+struct DrawerTooltipContent: Equatable {
+    /// The tab's title.
+    var title: String
+    /// Who wrote `body`: `You`, or the agent (`Claude`, `Codex`, `AGY`, `Agent`).
+    var speaker: String
+    /// When `body` was sent; the card ages it when it shows.
+    var date: Date?
+    /// Muted context under the title: why the row is listed, where the tab is.
+    var meta: String?
+    /// The message, as sent.
+    var body: String
+
+    /// `You · 2m ago`, `Claude · just now`, or the speaker alone without a date.
+    func byline(now: Date) -> String {
+        guard let age = VerticalTabs.ageText(since: date, now: now) else { return speaker }
+        return age == "now" ? "\(speaker) · just now" : "\(speaker) · \(age) ago"
+    }
+
+    /// `text` as the card wraps it: trimmed, runs of blank lines folded to one; nil if blank.
+    static func body(_ text: String?) -> String? {
+        guard let text else { return nil }
+        var lines: [Substring] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let blank = line.allSatisfy(\.isWhitespace)
+            if blank, lines.last.map({ $0.allSatisfy(\.isWhitespace) }) ?? true { continue }
+            lines.append(line)
+        }
+        let joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? nil : joined
+    }
+
+    static func speaker(_ platform: VerticalTabs.Platform) -> String {
+        switch platform {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .agy: "AGY"
+        case .terminal: "Agent"
+        }
+    }
+}
+
+/// One row's card in a drawer list; nil in the list for a row without one,
+/// so the list stays index-aligned with its rows.
+struct DrawerTooltipRow: Equatable {
+    let id: ObjectIdentifier
+    var content: DrawerTooltipContent
+}
+
+extension VerticalTabs.HistoryEntry {
+    /// A loud status, for the card's context line.
+    var statusText: String? {
+        switch status {
+        case .awaiting?: "Awaiting you"
+        case .working?: "Working"
+        case .error?: "Error"
+        case .waiting?: "Waiting"
+        case .unread?, .idle?, nil: nil
+        }
+    }
+
+    /// The card's context line: `lead` first, then the folder, status and window.
+    func tooltipMeta(lead: [String] = [], status: Bool = true) -> String? {
+        var parts = lead
+        if let folder { parts.append(folder) }
+        if status {
+            if let text = statusText { parts.append(text) }
+            if edge == .unread || self.status == .unread { parts.append("Unread reply") }
+        }
+        if inOtherWindow { parts.append("In another window") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+extension VerticalTabs.SentRow {
+    /// Your prompt; nil until `agentd` indexes its text.
+    var tooltip: DrawerTooltipRow? {
+        guard let body = DrawerTooltipContent.body(item.text) else { return nil }
+        return .init(id: id, content: .init(
+            title: entry.title, speaker: "You", date: item.sentDate, meta: entry.tooltipMeta(), body: body))
+    }
+}
+
+extension VerticalTabs.InboxRow {
+    /// The clicked split's last prompt, under why the tab is listed; nil
+    /// for a bell or a split without one.
+    var tooltip: DrawerTooltipRow? {
+        guard let body = DrawerTooltipContent.body(item.promptText) else { return nil }
+        let reason = entry.age.map { VerticalTabs.inboxReasonText(item.reason, age: $0) }
+        return .init(id: id, content: .init(
+            title: entry.title, speaker: "You", date: item.sentDate,
+            meta: entry.tooltipMeta(lead: reason.map { [$0] } ?? [], status: false), body: body))
+    }
+}
+
+extension VerticalTabs.HistoryRow {
+    /// The agent's last message; nil for a tab without one (a plain shell).
+    func tooltip(hasPendingVisit: Bool) -> DrawerTooltipRow? {
+        guard let reply = entry.reply, let body = DrawerTooltipContent.body(reply.text) else { return nil }
+        var meta = entry.tooltipMeta()
+        if role == .current, hasPendingVisit {
+            let hint = "Click to return; the focused tab isn't in history yet"
+            meta = meta.map { "\($0)\n\(hint)" } ?? hint
+        }
+        return .init(id: id, content: .init(
+            title: entry.title, speaker: DrawerTooltipContent.speaker(reply.platform), date: reply.date,
+            meta: meta, body: body))
+    }
+}
+
+// MARK: - Panel
+
+/// The drawer's hover card: one reusable non-activating panel per sidebar,
+/// shared by its lists (one is mounted at a time), a child of its window
+/// only while it shows, so it never takes focus from the terminal or
+/// outlives the tab it was shown over.
 final class VerticalTabsHoverTooltip {
     /// What a row's card shows, and where the row is.
     struct Target {
-        let row: VerticalTabs.SentRow
+        let id: ObjectIdentifier
+        let content: DrawerTooltipContent
         /// Screen rects: the hovered row and the sidebar column.
         let rowRect: CGRect
         let sidebarRect: CGRect
@@ -126,25 +214,43 @@ final class VerticalTabsHoverTooltip {
     static let maxWidth: CGFloat = 340
 
     private var machine = DrawerHoverTooltip<ObjectIdentifier>()
-    private var timer: DispatchWorkItem?
     private var panel: NSPanel?
-    private var hosting: NSHostingView<SentTooltipCard>?
-    /// The latest target for each row the machine knows of.
+    private var hosting: NSHostingView<DrawerTooltipCard>?
     private var target: Target?
-    /// Re-reads the row under the pointer when the timer fires.
-    var resolve: (() -> Target?)?
+    private var settle: DispatchWorkItem?
+    /// Menus tracking now; submenus may or may not pair their own notifications.
+    private var menus = Set<ObjectIdentifier>()
+    private var observers: [NSObjectProtocol] = []
+    /// The mounted list whose pointer the card follows. Only it may clear
+    /// the card on teardown: an outgoing list unmounting after the next
+    /// mode's list mounted must not hide that list's card.
+    weak var owner: DrawerTooltipTracker.TrackerView?
 
     var isShown: Bool { machine.shownID != nil }
-    var isActive: Bool { machine.shownID != nil || machine.pendingID != nil }
+
+    init() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated { self?.menuBegan(note.object as AnyObject?) }
+        })
+        observers.append(center.addObserver(
+            forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated { self?.menuEnded(note.object as AnyObject?) }
+        })
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     @MainActor
     func hover(_ target: Target?) {
-        let id = target?.row.id
         if let target { self.target = target }
-        let command = machine.hover(id, now: Date())
+        let command = machine.hover(target?.id)
         run(command)
         // Same row still up: its content may have changed (age, status).
-        if command == .nothing, let target, machine.shownID == target.row.id { present(target) }
+        if command == .nothing, let target, machine.shownID == target.id { present(target) }
     }
 
     @MainActor
@@ -152,38 +258,64 @@ final class VerticalTabsHoverTooltip {
         run(machine.dismiss(suppressing: id))
     }
 
+    /// The list scrolled: hidden until it has held still for `scrollSettle`.
     @MainActor
-    private func run(_ command: DrawerHoverTooltip<ObjectIdentifier>.Command) {
-        if machine.pendingID == nil {
-            timer?.cancel()
-            timer = nil
+    func scrolled() {
+        run(machine.scrolled())
+        settle?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.settle = nil
+                self.machine.settled()
+                self.recheck()
+            }
         }
-        switch command {
-        case .nothing:
-            break
-        case .schedule(let delay):
-            timer?.cancel()
-            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.fire() } }
-            timer = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-        case .show(let id):
-            if let target, target.row.id == id { present(target) } else { run(machine.dismiss()) }
-        case .hide:
-            hidePanel()
-        }
+        settle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + DrawerHoverTooltip<ObjectIdentifier>.scrollSettle,
+                                      execute: work)
+    }
+
+    /// A pointer event reached a list, so no menu is tracking: forget any
+    /// whose end never arrived.
+    @MainActor
+    func pointerMoved() {
+        guard !menus.isEmpty else { return }
+        menus = []
+        run(machine.menuTracking(false))
+    }
+
+    /// Hover whatever row is under the pointer now.
+    @MainActor
+    func recheck() {
+        hover(owner?.targetUnderPointer())
     }
 
     @MainActor
-    private func fire() {
-        timer = nil
-        // The pointer must still be over the same row of the same window.
-        let now = resolve?()
-        guard let pending = machine.pendingID, now?.row.id == pending else {
-            hover(now)
-            return
+    private func menuBegan(_ menu: AnyObject?) {
+        menus.insert(menu.map(ObjectIdentifier.init) ?? ObjectIdentifier(self))
+        run(machine.menuTracking(true))
+    }
+
+    @MainActor
+    private func menuEnded(_ menu: AnyObject?) {
+        menus.remove(menu.map(ObjectIdentifier.init) ?? ObjectIdentifier(self))
+        guard menus.isEmpty, machine.isMenuTracking else { return }
+        run(machine.menuTracking(false))
+        // After the menu's own teardown: its window still covers the row now.
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.recheck() } }
+    }
+
+    @MainActor
+    private func run(_ command: DrawerHoverTooltip<ObjectIdentifier>.Command) {
+        switch command {
+        case .nothing:
+            break
+        case .show(let id):
+            if let target, target.id == id { present(target) } else { run(machine.dismiss()) }
+        case .hide:
+            hidePanel()
         }
-        target = now
-        run(machine.fire(now: Date()))
     }
 
     @MainActor
@@ -194,8 +326,10 @@ final class VerticalTabsHoverTooltip {
             return
         }
         let visible = screen.visibleFrame
-        let width = SentTooltipCard.width(for: target.row, max: min(Self.maxWidth, visible.width - 16))
-        let card = SentTooltipCard(row: target.row, width: width)
+        let now = Date()
+        let width = DrawerTooltipCard.width(
+            for: target.content, now: now, max: min(Self.maxWidth, visible.width - 16))
+        let card = DrawerTooltipCard(content: target.content, byline: target.content.byline(now: now), width: width)
         let panel = self.panel ?? makePanel()
         if let hosting {
             hosting.rootView = card
@@ -258,93 +392,57 @@ final class VerticalTabsHoverTooltip {
     }
 }
 
-/// A Sent row's card: the tab, when you wrote, and what you wrote.
-struct SentTooltipCard: View {
-    let row: VerticalTabs.SentRow
+/// A drawer row's card: the tab, who wrote and when, and what they wrote.
+struct DrawerTooltipCard: View {
+    let content: DrawerTooltipContent
+    let byline: String
     let width: CGFloat
 
     static let fontSize: CGFloat = 12
     static let padding: CGFloat = 10
     static let lineLimit = 16
 
-    /// As wide as the prompt's longest line needs, up to `max`.
-    static func width(for row: VerticalTabs.SentRow, max limit: CGFloat) -> CGFloat {
+    /// As wide as the body's longest line needs, up to `max`.
+    static func width(for content: DrawerTooltipContent, now: Date, max limit: CGFloat) -> CGFloat {
         let body = NSFont.systemFont(ofSize: fontSize)
-        let lines = (row.item.text ?? "").split(whereSeparator: \.isNewline)
+        let lines = content.body.split(whereSeparator: \.isNewline)
         let longest = lines.map { ($0 as NSString).size(withAttributes: [.font: body]).width }.max() ?? 0
-        let header = (row.entry.title as NSString).size(
+        let header = (content.title as NSString).size(
             withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)]).width
-            + (youText(row) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width + 12
+            + (content.byline(now: now) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width
+            + 12
         let natural = ceil(max(longest, header, 160)) + 2 * padding + 2
         return min(natural, limit)
-    }
-
-    static func youText(_ row: VerticalTabs.SentRow) -> String {
-        guard let age = row.entry.age else { return "You" }
-        return age == "now" ? "You · just now" : "You · \(age) ago"
-    }
-
-    /// Prompt text as the card wraps it: trimmed, runs of blank lines folded to one.
-    static func body(_ text: String?) -> String? {
-        guard let text else { return nil }
-        var lines: [Substring] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let blank = line.allSatisfy(\.isWhitespace)
-            if blank, lines.last.map({ $0.allSatisfy(\.isWhitespace) }) ?? true { continue }
-            lines.append(line)
-        }
-        let joined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return joined.isEmpty ? nil : joined
-    }
-
-    private var meta: String? {
-        var parts: [String] = []
-        if let folder = row.entry.folder { parts.append(folder) }
-        switch row.entry.status {
-        case .awaiting?: parts.append("Awaiting you")
-        case .working?: parts.append("Working")
-        case .error?: parts.append("Error")
-        case .waiting?: parts.append("Waiting")
-        case .unread?: parts.append("Unread reply")
-        case .idle?, nil: if row.entry.edge == .unread { parts.append("Unread reply") }
-        }
-        if row.entry.inOtherWindow { parts.append("In another window") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(row.entry.title)
+                Text(content.title)
                     .font(.system(size: Self.fontSize, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-                Text(Self.youText(row))
+                Text(byline)
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.tertiary)
                     .fixedSize()
             }
-            if let meta {
+            if let meta = content.meta {
                 Text(meta)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .truncationMode(.middle)
-            }
-            if let text = Self.body(row.item.text) {
-                Text(text)
-                    .font(.system(size: Self.fontSize))
-                    .foregroundStyle(.primary)
-                    .lineLimit(Self.lineLimit)
-                    .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 1)
-            } else {
-                Text("Prompt text not indexed yet")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
             }
+            Text(content.body)
+                .font(.system(size: Self.fontSize))
+                .foregroundStyle(.primary)
+                .lineLimit(Self.lineLimit)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 1)
         }
         .padding(Self.padding)
         .frame(width: width, alignment: .leading)
@@ -352,19 +450,23 @@ struct SentTooltipCard: View {
     }
 }
 
-/// The Sent list's one pointer tracker, behind its rows: the row under the
-/// pointer is its offset over the (fixed) row height. Re-resolves on
-/// scroll and on every rows refresh, so a list moving under a still
-/// pointer never shows the wrong session.
-struct SentTooltipTracker: NSViewRepresentable {
+// MARK: - Tracker
+
+/// A drawer list's one pointer tracker, behind its rows: the row under the
+/// pointer is its offset over the (fixed) row height. `rows` is aligned
+/// with the list's rows, nil where a row has no card. Re-resolves on every
+/// rows refresh, so a list moving under a still pointer never shows the
+/// wrong session; a scroll hides the card until the list settles.
+struct DrawerTooltipTracker: NSViewRepresentable {
     let tooltip: VerticalTabsHoverTooltip
-    let rows: [VerticalTabs.SentRow]
+    let rows: [DrawerTooltipRow?]
     let rowHeight: CGFloat
 
     func makeNSView(context: Context) -> TrackerView { TrackerView() }
 
     func updateNSView(_ view: TrackerView, context: Context) {
         view.tooltip = tooltip
+        tooltip.owner = view
         view.rowHeight = rowHeight
         if view.rows != rows {
             view.rows = rows
@@ -373,14 +475,12 @@ struct SentTooltipTracker: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: TrackerView, coordinator: ()) {
-        MainActor.assumeIsolated { view.tooltip?.dismiss() }
+        MainActor.assumeIsolated { view.resign() }
     }
 
     final class TrackerView: NSView {
-        var tooltip: VerticalTabsHoverTooltip? {
-            didSet { tooltip?.resolve = { [weak self] in MainActor.assumeIsolated { self?.targetUnderPointer() } } }
-        }
-        var rows: [VerticalTabs.SentRow] = []
+        var tooltip: VerticalTabsHoverTooltip?
+        var rows: [DrawerTooltipRow?] = []
         var rowHeight: CGFloat = 20
         private var trackingArea: NSTrackingArea?
         private var observers: [NSObjectProtocol] = []
@@ -389,6 +489,15 @@ struct SentTooltipTracker: NSViewRepresentable {
         override var isFlipped: Bool { true }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private var isOwner: Bool { tooltip?.owner === self }
+
+        /// Unmounted: clears the card only if this list still owns it.
+        func resign() {
+            guard let tooltip, isOwner else { return }
+            tooltip.dismiss()
+            tooltip.owner = nil
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -400,13 +509,23 @@ struct SentTooltipTracker: NSViewRepresentable {
             trackingArea = area
         }
 
-        override func mouseEntered(with event: NSEvent) { refresh() }
-        override func mouseMoved(with event: NSEvent) { refresh() }
-        override func mouseExited(with event: NSEvent) { tooltip?.hover(nil) }
+        override func mouseEntered(with event: NSEvent) { pointerMoved() }
+        override func mouseMoved(with event: NSEvent) { pointerMoved() }
+        override func mouseExited(with event: NSEvent) {
+            guard isOwner else { return }
+            tooltip?.hover(nil)
+        }
+
+        private func pointerMoved() {
+            guard let tooltip else { return }
+            tooltip.owner = self
+            tooltip.pointerMoved()
+            refresh()
+        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             // A tab switch reparents the sidebar: never leave the card on the old window.
-            tooltip?.dismiss()
+            if isOwner { tooltip?.dismiss() }
             stopObserving()
             super.viewWillMove(toWindow: newWindow)
         }
@@ -429,15 +548,18 @@ struct SentTooltipTracker: NSViewRepresentable {
                 observers.append(center.addObserver(
                     forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
                 ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.scrolled() }
+                    MainActor.assumeIsolated {
+                        guard let self, self.isOwner else { return }
+                        self.tooltip?.scrolled()
+                    }
                 })
             }
             monitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
             ) { [weak self] event in
-                guard let self, let tooltip = self.tooltip, tooltip.isActive else { return event }
+                guard let self, let tooltip = self.tooltip, self.isOwner else { return event }
                 // A click on a row quiets it until the pointer leaves it.
-                let row = event.window === self.window ? self.targetUnderPointer()?.row.id : nil
+                let row = event.window === self.window ? self.rowUnderPointer()?.id : nil
                 tooltip.dismiss(suppressing: row)
                 return event
             }
@@ -452,23 +574,16 @@ struct SentTooltipTracker: NSViewRepresentable {
 
         deinit { stopObserving() }
 
-        /// A scroll hides the card; the row now under the pointer waits its own delay.
-        private func scrolled() {
-            guard let tooltip, tooltip.isActive else { return }
-            tooltip.dismiss()
-            refresh()
-        }
-
         /// Hover whatever row is under the pointer now.
         func refresh() {
-            guard let tooltip else { return }
+            guard let tooltip, isOwner else { return }
             tooltip.hover(targetUnderPointer())
         }
 
         /// The row under the pointer, if the pointer is over this list's
         /// visible part in its own window, and that window is where you are
-        /// (a refresh behind another app or window never arms the card).
-        func targetUnderPointer() -> VerticalTabsHoverTooltip.Target? {
+        /// (a refresh behind another app or window never shows the card).
+        private func rowUnderPointer() -> (id: ObjectIdentifier, index: Int, rect: CGRect)? {
             guard let window, window.isVisible, window.isKeyWindow, NSApp.isActive, rowHeight > 0 else { return nil }
             let mouse = NSEvent.mouseLocation
             guard NSWindow.windowNumber(at: mouse, belowWindowWithWindowNumber: 0) == window.windowNumber
@@ -477,13 +592,20 @@ struct SentTooltipTracker: NSViewRepresentable {
             let visible = visibleRect
             guard visible.contains(point) else { return nil }
             let index = Int(floor(point.y / rowHeight))
-            guard rows.indices.contains(index) else { return nil }
-            let rowRect = CGRect(x: visible.minX, y: CGFloat(index) * rowHeight, width: visible.width, height: rowHeight)
+            guard rows.indices.contains(index), let row = rows[index] else { return nil }
+            let rect = CGRect(x: visible.minX, y: CGFloat(index) * rowHeight, width: visible.width, height: rowHeight)
                 .intersection(visible)
+            return (row.id, index, rect)
+        }
+
+        /// The card under the pointer; nil over a row without one, whose
+        /// native `.help` shows instead.
+        func targetUnderPointer() -> VerticalTabsHoverTooltip.Target? {
+            guard let window, let hit = rowUnderPointer(), let row = rows[hit.index] else { return nil }
             return .init(
-                row: rows[index],
-                rowRect: window.convertToScreen(convert(rowRect, to: nil)),
-                sidebarRect: window.convertToScreen(convert(visible, to: nil)),
+                id: row.id, content: row.content,
+                rowRect: window.convertToScreen(convert(hit.rect, to: nil)),
+                sidebarRect: window.convertToScreen(convert(visibleRect, to: nil)),
                 window: window)
         }
     }

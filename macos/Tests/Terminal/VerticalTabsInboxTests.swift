@@ -266,18 +266,82 @@ struct VerticalTabsInboxTests {
         #expect(entry.showing(.finished).statusIndicator(display) == nil)
     }
 
+    // MARK: Prompt preview
+
+    private func prompted(
+        _ key: String, _ status: Agent.Status, _ text: String, sent: Double, unread: Bool = false, reply: Double? = nil
+    ) -> Agent.Session {
+        .init(key: key, status: status, lastPromptMs: ms(sent), lastPrompt: .init(text: text, atMs: ms(sent)),
+              lastReplyMs: reply.map(ms), lastReplyId: reply.map { "r\($0)" } ?? "", unread: unread)
+    }
+
+    @Test func previewComesFromTheSplitTheRowOpens() throws {
+        let newer = UUID(), awaiting = UUID()
+        // The idle split has the newer prompt, but the row opens (and ranks by) the awaiting one.
+        let item = try #require(VerticalTabs.inboxItems([
+            tab(0, split(newer, prompted("a", .idle, "newer elsewhere", sent: 10)),
+                split(awaiting, prompted("b", .awaiting, "Fix the\n  drawer", sent: 300, reply: 200))),
+        ]).first)
+        #expect(item.surfaceID == awaiting)
+        #expect(item.promptText == "Fix the\n  drawer")
+        #expect(item.sentDate == ago(300))
+        let row = VerticalTabs.InboxRow(item: item, entry: .init(id: window(0), title: "T", age: "5m"))
+        #expect(row.preview == "Fix the drawer")
+        let card = try #require(row.tooltip)
+        #expect(card.content.speaker == "You")
+        // Aged from the prompt, not the row's Inbox age.
+        #expect(card.content.date == ago(300))
+        #expect(card.content.meta == "Awaiting you for 5m")
+        #expect(card.content.body == "Fix the\n  drawer")
+    }
+
+    @Test func workingAndFinishedRowsPreviewTheirOwnSplit() throws {
+        let quiet = UUID(), busy = UUID()
+        let working = try #require(VerticalTabs.inboxItems([
+            tab(0, split(quiet, prompted("a", .idle, "quiet", sent: 5)),
+                split(busy, prompted("b", .working, "busy", sent: 50))),
+        ]).first)
+        #expect(working.surfaceID == busy && working.promptText == "busy")
+        let finished = try #require(VerticalTabs.inboxItems([
+            tab(1, split(quiet, prompted("c", .idle, "first", sent: 50)),
+                split(busy, prompted("d", .idle, "second", sent: 5))),
+        ]).first)
+        #expect(finished.surfaceID == quiet && finished.promptText == "first")
+    }
+
+    @Test func bellRowsHaveNoPreviewOrCard() throws {
+        let rung = UUID()
+        let bellOnly = try #require(VerticalTabs.inboxItems([
+            tab(0, split(UUID(), prompted("a", .idle, "an old prompt", sent: 900)), split(rung, bell: true, active: 20)),
+        ]).first)
+        #expect(bellOnly.reason == .bell && bellOnly.surfaceID == rung)
+        #expect(bellOnly.promptText == nil && bellOnly.sentDate == nil)
+        // A session's own split that rang: still a bell, still no prompt.
+        let own = UUID()
+        let belled = try #require(VerticalTabs.inboxItems([
+            tab(1, split(own, prompted("b", .idle, "prompt", sent: 60), bell: true, active: 5)),
+        ]).first)
+        #expect(belled.reason == .bell && belled.promptText == nil)
+        let row = VerticalTabs.InboxRow(item: belled, entry: .init(id: window(1), title: "T"))
+        #expect(row.preview == nil && row.tooltip == nil)
+        // A blank prompt is no prompt.
+        let blank = try #require(VerticalTabs.inboxItems([
+            tab(2, split(UUID(), prompted("c", .awaiting, " \n ", sent: 30))),
+        ]).first)
+        #expect(blank.promptText == nil)
+    }
+
     // MARK: Header
 
     @Test func headerDropsPositionThenStepsWhenNarrow() {
-        let metrics = VerticalTabsHistoryDrawer.Metrics(sidebarFontSize: 13)
+        let metrics = VerticalTabsHistoryDrawer.HeaderMetrics(rowFontSize: 11)
         let wide = VerticalTabsHistoryDrawer.HeaderTier.fitting(
-            width: 240, metrics: metrics, badge: "3", position: "12/30", steps: true)
+            width: 320, metrics: metrics, badge: "3", position: "12/30", steps: true)
         #expect(wide.showsSteps && wide.showsPosition)
         let switcher = DrawerModeSwitcher.width(metrics: metrics, badge: "99+")
-        let gap = VerticalTabsHistoryDrawer.HeaderTier.spacing
-        let pin = 2 * gap + metrics.stepButtonWidth
+        let fixed = VerticalTabsHistoryDrawer.HeaderTier.fixedWidth(metrics)
         let narrow = VerticalTabsHistoryDrawer.HeaderTier.fitting(
-            width: switcher + pin + 10, metrics: metrics, badge: "99+", position: "12/30", steps: true)
+            width: switcher + fixed + 10, metrics: metrics, badge: "99+", position: "12/30", steps: true)
         #expect(narrow.switcher == .full)
         #expect(!narrow.showsSteps && !narrow.showsPosition)
     }

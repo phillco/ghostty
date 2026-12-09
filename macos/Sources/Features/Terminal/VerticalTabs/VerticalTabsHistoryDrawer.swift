@@ -51,7 +51,7 @@ struct VerticalTabsHistoryDrawer: View {
     }
     private var viewport: Viewport {
         .init(
-            metrics: metrics, sidebarHeight: sidebarSize.height, rows: rowCount,
+            metrics: metrics, headerHeight: headerMetrics.height, sidebarHeight: sidebarSize.height, rows: rowCount,
             defaultRows: settings.config.historyLimit, defaultShare: settings.config.historyMaxHeight)
     }
 
@@ -102,9 +102,9 @@ struct VerticalTabsHistoryDrawer: View {
 
     // MARK: Header
 
-    /// The header's own sizes: never the rows' font (which can run large),
-    /// so the switcher fits a narrow sidebar.
-    private var headerMetrics: Metrics { Metrics(sidebarFontSize: settings.fontSize) }
+    /// The header's own sizes: following the rows' font within bounds, so
+    /// it reads with large rows and the switcher still fits a narrow sidebar.
+    private var headerMetrics: HeaderMetrics { HeaderMetrics(rowFontSize: metrics.fontSize) }
 
     private var needsYouBadge: String? {
         #if DEBUG
@@ -117,7 +117,7 @@ struct VerticalTabsHistoryDrawer: View {
 
     private var headerTier: HeaderTier {
         HeaderTier.fitting(
-            width: sidebarSize.width - 2 * VerticalTabsMetrics.sidebarGutter - headerMetrics.rowPadding - 2,
+            width: HeaderMetrics.budget(sidebarWidth: sidebarSize.width),
             metrics: headerMetrics, mode: mode, badge: needsYouBadge,
             position: hasHistoryControls ? history.position.map { "\($0.current)/\($0.count)" } : nil,
             steps: hasHistoryControls)
@@ -155,6 +155,11 @@ struct VerticalTabsHistoryDrawer: View {
                     store.host?.historyForward()
                 }
             }
+            DrawerActionsButton(pointSize: metrics.fontSize - 1) {
+                store.drawerTooltip.dismiss()
+                return VerticalTabsHistoryMenu.headerMenu(settings.config)
+            }
+            .frame(width: metrics.buttonWidth, height: metrics.buttonHeight)
             headerButton(
                 settings.historyPinned ? "pin.fill" : "pin",
                 help: settings.historyPinned ? "Auto-Hide History in All Windows" : "Pin History in All Windows",
@@ -166,9 +171,9 @@ struct VerticalTabsHistoryDrawer: View {
         }
         .lineLimit(1)
         .foregroundStyle(.secondary)
-        .padding(.leading, VerticalTabsMetrics.sidebarGutter + metrics.rowPadding)
-        .padding(.trailing, VerticalTabsMetrics.sidebarGutter + 2)
-        .frame(height: metrics.headerHeight)
+        .padding(.leading, HeaderMetrics.leadingInset)
+        .padding(.trailing, HeaderMetrics.trailingInset)
+        .frame(height: metrics.height)
         .overlay {
             VerticalTabsContextMenuCatcher { VerticalTabsHistoryMenu.headerMenu(settings.config) }
         }
@@ -190,7 +195,7 @@ struct VerticalTabsHistoryDrawer: View {
             return
         }
         store.thawInbox()
-        store.sentTooltip.dismiss()
+        store.drawerTooltip.dismiss()
         settings.drawerMode = mode
         if !settings.historyPinned { store.isHistoryPeeking = true }
     }
@@ -203,9 +208,7 @@ struct VerticalTabsHistoryDrawer: View {
             Image(systemName: symbol)
                 .font(.system(size: metrics.fontSize - 1, weight: .semibold))
                 .rotationEffect(.degrees(rotation))
-                .frame(
-                    width: min(metrics.stepButtonWidth, sidebarSize.width / 6),
-                    height: metrics.headerHeight - metrics.spacing)
+                .frame(width: metrics.buttonWidth, height: metrics.buttonHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -243,12 +246,14 @@ struct VerticalTabsHistoryDrawer: View {
         let display = settings.config.historyDisplay
         let columns = history.columns(display)
         let layout = RowLayout(metrics: metrics, columns: columns, display: display, width: sidebarSize.width)
+        let cards = history.rows.map { $0.tooltip(hasPendingVisit: history.hasPendingVisit) }
         return ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
-                    ForEach(history.rows) { row in
+                    ForEach(Array(history.rows.enumerated()), id: \.element.id) { index, row in
                         HistoryRowView(
-                            row: row, layout: layout, mode: .history(hasPendingVisit: history.hasPendingVisit)
+                            row: row, layout: layout, mode: .history(hasPendingVisit: history.hasPendingVisit),
+                            preview: row.entry.reply?.preview, hasCard: cards[index] != nil
                         ) {
                             dismissPeek()
                             store.host?.jumpHistory(to: row.id)
@@ -259,6 +264,8 @@ struct VerticalTabsHistoryDrawer: View {
                 }
                 .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
                 .padding(.bottom, metrics.listBottomPadding)
+                .background(DrawerTooltipTracker(
+                    tooltip: store.drawerTooltip, rows: cards, rowHeight: metrics.rowHeight))
             }
             .frame(height: height, alignment: .top)
             .onAppear { scrollToCurrent(proxy, anchor: .center) }
@@ -283,6 +290,8 @@ struct VerticalTabsHistoryDrawer: View {
         let layout = RowLayout(
             metrics: metrics, columns: columns, display: display, width: sidebarSize.width, tier: freeze?.tier)
         let rows = store.displayedInbox
+        // Index-aligned with the rows, a frozen slot's included.
+        let cards = rows.map(\.tooltip)
         return ScrollView(.vertical) {
             VStack(spacing: 0) {
                 if rows.isEmpty {
@@ -295,7 +304,7 @@ struct VerticalTabsHistoryDrawer: View {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     HistoryRowView(
                         row: .init(entry: row.entry, entryIndex: index, role: .back), layout: layout,
-                        mode: .inbox(row.item)
+                        mode: .inbox(row.item), preview: row.preview, hasCard: cards[index] != nil
                     ) {
                         openInbox(row)
                     }
@@ -312,6 +321,8 @@ struct VerticalTabsHistoryDrawer: View {
             }
             .padding(.horizontal, VerticalTabsMetrics.sidebarGutter)
             .padding(.bottom, metrics.listBottomPadding)
+            .background(DrawerTooltipTracker(
+                tooltip: store.drawerTooltip, rows: cards, rowHeight: metrics.rowHeight))
         }
         .frame(height: height, alignment: .top)
         .background(InboxListAnchor(store: store))
@@ -329,6 +340,9 @@ struct VerticalTabsHistoryDrawer: View {
     private func openInbox(_ row: VerticalTabs.InboxRow) {
         let manager = VerticalTabsManager.shared
         guard let owner = manager.owningHost(of: row.id) else { return }
+        // Before the focus change: a held Inbox reattached under the
+        // pointer must not pop the card straight back up on this row.
+        store.drawerTooltip.dismiss(suppressing: row.id)
         if !settings.historyPinned { dismissPeek() }
         owner.focusTab(row.id, surface: row.item.surfaceID, policy: .explicit)
     }
@@ -339,6 +353,7 @@ struct VerticalTabsHistoryDrawer: View {
         let sent = store.sent
         let layout = RowLayout(
             metrics: metrics, columns: sent.columns(display), display: display, width: sidebarSize.width)
+        let cards = sent.rows.map(\.tooltip)
         return ScrollView(.vertical) {
             VStack(spacing: 0) {
                 if sent.rows.isEmpty {
@@ -351,7 +366,7 @@ struct VerticalTabsHistoryDrawer: View {
                 ForEach(Array(sent.rows.enumerated()), id: \.element.id) { index, row in
                     HistoryRowView(
                         row: .init(entry: row.entry, entryIndex: index, role: .back), layout: layout,
-                        mode: .sent(preview: row.preview)
+                        mode: .sent, preview: row.preview, hasCard: cards[index] != nil
                     ) {
                         openSent(row)
                     }
@@ -362,15 +377,15 @@ struct VerticalTabsHistoryDrawer: View {
             .padding(.bottom, metrics.listBottomPadding)
             // One tracker for the list: rows are a fixed height, so the
             // pointer's row is its offset over the row height.
-            .background(SentTooltipTracker(
-                tooltip: store.sentTooltip, rows: sent.rows, rowHeight: metrics.rowHeight))
+            .background(DrawerTooltipTracker(
+                tooltip: store.drawerTooltip, rows: cards, rowHeight: metrics.rowHeight))
         }
         .frame(height: height, alignment: .top)
     }
 
     /// A Sent row's click: its tab, at the split you last wrote to.
     private func openSent(_ row: VerticalTabs.SentRow) {
-        store.sentTooltip.dismiss()
+        store.drawerTooltip.dismiss(suppressing: row.id)
         guard let owner = VerticalTabsManager.shared.owningHost(of: row.id) else { return }
         if !settings.historyPinned { dismissPeek() }
         owner.focusTab(row.id, surface: row.item.surfaceID, policy: .explicit)
@@ -378,6 +393,8 @@ struct VerticalTabsHistoryDrawer: View {
 
     struct Viewport {
         let metrics: Metrics
+        /// The drawer header's rendered height (`HeaderMetrics.height`).
+        let headerHeight: CGFloat
         let sidebarHeight: CGFloat
         let rows: Int
         let defaultRows: Int
@@ -385,11 +402,11 @@ struct VerticalTabsHistoryDrawer: View {
 
         func height(preferred: CGFloat?) -> CGFloat {
             // Leave about 100 points for tabs, plus room for the sidebar toolbar.
-            let available = sidebarHeight - 130 - metrics.headerHeight
+            let available = sidebarHeight - 130 - headerHeight
             let visible = preferred == nil ? min(rows, defaultRows) : rows
             guard visible > 0 else { return 0 }
             let content = CGFloat(visible) * metrics.rowHeight + metrics.listBottomPadding
-            let requested = preferred ?? (sidebarHeight * defaultShare - metrics.headerHeight)
+            let requested = preferred ?? (sidebarHeight * defaultShare - headerHeight)
             let cap = min(requested, available)
             return min(content, max(metrics.rowHeight, cap))
         }
@@ -409,11 +426,9 @@ struct VerticalTabsHistoryDrawer: View {
         }
 
         var rowHeight: CGFloat { (fontSize * 1.8).rounded() }
-        var headerHeight: CGFloat { (fontSize * 2.3).rounded() }
         var markerWidth: CGFloat { (fontSize * 0.9).rounded() }
         var dotSize: CGFloat { max(5, (fontSize * 0.55).rounded()) }
         var rowPadding: CGFloat { (fontSize * 0.5).rounded() }
-        var stepButtonWidth: CGFloat { (fontSize * 1.8).rounded() }
         var listBottomPadding: CGFloat { (fontSize * 0.4).rounded() }
         var spacing: CGFloat { (fontSize * 0.45).rounded() }
         var groupBarWidth: CGFloat { 2.5 }
@@ -458,8 +473,36 @@ struct VerticalTabsHistoryDrawer: View {
         var showsAge: Bool { columns.age && tier >= .age }
     }
 
-    /// What the header fits: the pin always, and the mode switcher in the
-    /// widest style that fits beside it; then Back and Forward; then `current/count`.
+    /// The header's sizes: its font follows the rows' (`Metrics.fontSize`)
+    /// between `minFontSize` and `maxFontSize`; everything else follows it.
+    struct HeaderMetrics: Equatable {
+        let fontSize: CGFloat
+
+        static let minFontSize: CGFloat = 11.5
+        static let maxFontSize: CGFloat = 14
+        /// Between the header's edge and its first and last control.
+        static let leadingInset: CGFloat = VerticalTabsMetrics.sidebarGutter + 5
+        static let trailingInset: CGFloat = VerticalTabsMetrics.sidebarGutter + 5
+
+        init(rowFontSize: CGFloat) {
+            fontSize = min(Self.maxFontSize, max(Self.minFontSize, (rowFontSize * 0.9 * 2).rounded() / 2))
+        }
+
+        /// The room for the header's controls in a sidebar `sidebarWidth` wide.
+        static func budget(sidebarWidth: CGFloat) -> CGFloat { sidebarWidth - leadingInset - trailingInset }
+
+        var height: CGFloat { max(30, (fontSize * 2.65).rounded()) }
+        /// The switcher's capsule around its segments.
+        var capsulePadding: CGFloat { 2 }
+        var segmentVerticalPadding: CGFloat { max(2.5, (fontSize * 0.24).rounded()) }
+        /// Back, Forward, `⋯` and pin: the sidebar's own `⋯` is 20 wide.
+        var buttonWidth: CGFloat { min(22, max(20, (fontSize * 1.6).rounded())) }
+        var buttonHeight: CGFloat { height - 8 }
+    }
+
+    /// What the header fits: `⋯` and the pin always, and the mode switcher
+    /// in the widest style that fits beside them; then Back and Forward;
+    /// then `current/count`.
     struct HeaderTier: Equatable {
         var switcher: DrawerModeSwitcher.Style = .full
         var showsSteps: Bool
@@ -467,18 +510,20 @@ struct VerticalTabsHistoryDrawer: View {
 
         static let spacing: CGFloat = 2
 
+        /// `⋯` and the pin, each after its gap.
+        static func fixedWidth(_ metrics: HeaderMetrics) -> CGFloat { 2 * (metrics.buttonWidth + spacing) }
+
         static func fitting(
-            width: CGFloat, metrics: Metrics, mode: VerticalTabsSettings.DrawerMode = .history,
+            width: CGFloat, metrics: HeaderMetrics, mode: VerticalTabsSettings.DrawerMode = .history,
             badge: String?, position: String?, steps: Bool
         ) -> Self {
-            // Switcher, the (empty) bar between, pin; each extra takes its gap.
-            let button = metrics.stepButtonWidth + spacing
+            // Switcher, the (empty) bar between, `⋯`, pin; each extra takes its gap.
+            let button = metrics.buttonWidth + spacing
+            let fixed = fixedWidth(metrics)
             let style = DrawerModeSwitcher.Style.allCases.first {
-                DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: $0) + spacing + button
-                    <= width
+                DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: $0) + fixed <= width
             } ?? .iconsDot
-            var used = DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: style)
-                + spacing + button
+            var used = DrawerModeSwitcher.width(metrics: metrics, badge: badge, mode: mode, style: style) + fixed
             var tier = HeaderTier(switcher: style, showsSteps: false, showsPosition: false)
             if steps, used + 2 * button <= width {
                 used += 2 * button
@@ -514,7 +559,7 @@ struct DrawerModeSwitcher: View {
 
     let mode: VerticalTabsSettings.DrawerMode
     let badge: String?
-    let metrics: VerticalTabsHistoryDrawer.Metrics
+    let metrics: VerticalTabsHistoryDrawer.HeaderMetrics
     var style: Style = .full
     let select: (VerticalTabsSettings.DrawerMode) -> Void
 
@@ -542,15 +587,23 @@ struct DrawerModeSwitcher: View {
         ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width)
     }
 
-    private static func padding(_ metrics: VerticalTabsHistoryDrawer.Metrics, _ style: Style) -> CGFloat {
-        style == .full ? (metrics.fontSize * 0.5).rounded() : (metrics.fontSize * 0.3).rounded()
+    /// A segment's side padding: roomy, then tighter, then compact for symbols only.
+    static func padding(_ metrics: VerticalTabsHistoryDrawer.HeaderMetrics, _ style: Style) -> CGFloat {
+        switch style {
+        case .full: (metrics.fontSize * 0.6).rounded()
+        case .tight, .activeLabel: (metrics.fontSize * 0.35).rounded()
+        case .icons, .iconsDot: (metrics.fontSize * 0.25).rounded()
+        }
     }
-    private static func iconWidth(_ metrics: VerticalTabsHistoryDrawer.Metrics) -> CGFloat {
-        (metrics.fontSize * 1.3).rounded()
+    static func iconWidth(_ metrics: VerticalTabsHistoryDrawer.HeaderMetrics, _ style: Style) -> CGFloat {
+        switch style {
+        case .full, .tight, .activeLabel: (metrics.fontSize * 1.3).rounded()
+        case .icons, .iconsDot: (metrics.fontSize * 1.15).rounded()
+        }
     }
     private static let badgeGap: CGFloat = 3
     private static let badgePadding: CGFloat = 3
-    private static func dotSize(_ metrics: VerticalTabsHistoryDrawer.Metrics) -> CGFloat {
+    private static func dotSize(_ metrics: VerticalTabsHistoryDrawer.HeaderMetrics) -> CGFloat {
         max(5, (metrics.fontSize * 0.5).rounded())
     }
 
@@ -565,15 +618,15 @@ struct DrawerModeSwitcher: View {
 
     /// The switcher's width in `style` with `mode` active and `badge`, for the header's tiers.
     static func width(
-        metrics: VerticalTabsHistoryDrawer.Metrics, badge: String?,
+        metrics: VerticalTabsHistoryDrawer.HeaderMetrics, badge: String?,
         mode: VerticalTabsSettings.DrawerMode = .history, style: Style = .full
     ) -> CGFloat {
         let size = metrics.fontSize
-        var total: CGFloat = 2
+        var total: CGFloat = 2 * metrics.capsulePadding
         for (item, title) in titles {
             total += 2 * padding(metrics, style)
             total += showsLabel(item, mode: mode, style: style)
-                ? textWidth(title, size: size, weight: .semibold) : iconWidth(metrics)
+                ? textWidth(title, size: size, weight: .semibold) : iconWidth(metrics, style)
             if item == .inbox, let badge {
                 total += badgeGap + (style == .iconsDot
                     ? dotSize(metrics)
@@ -595,7 +648,7 @@ struct DrawerModeSwitcher: View {
                     .accessibilityAddTraits(item == mode ? [.isButton, .isSelected] : .isButton)
             }
         }
-        .padding(1)
+        .padding(metrics.capsulePadding)
         .background(Capsule().fill(Color.primary.opacity(0.06)))
         .fixedSize()
     }
@@ -609,7 +662,7 @@ struct DrawerModeSwitcher: View {
             } else {
                 Image(systemName: Self.symbol(item))
                     .font(.system(size: metrics.fontSize - 0.5, weight: .semibold))
-                    .frame(width: Self.iconWidth(metrics))
+                    .frame(width: Self.iconWidth(metrics, style))
             }
             if item == .inbox, let badge {
                 if style == .iconsDot {
@@ -628,7 +681,7 @@ struct DrawerModeSwitcher: View {
         }
         .foregroundStyle(active ? Color.primary : Color.secondary)
         .padding(.horizontal, Self.padding(metrics, style))
-        .padding(.vertical, 1.5)
+        .padding(.vertical, metrics.segmentVerticalPadding)
         .background { if active { Capsule().fill(Color.primary.opacity(0.12)) } }
         .contentShape(Capsule())
     }
@@ -644,6 +697,57 @@ private struct InboxListAnchor: NSViewRepresentable {
 
     final class PassthroughView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// The header's `⋯`: the drawer's options menu (`VerticalTabsHistoryMenu.headerMenu`),
+/// popped under the button. AppKit, like the sidebar's own `⋯`, so the
+/// menu anchors to the control and the click never moves focus.
+private struct DrawerActionsButton: NSViewRepresentable {
+    let pointSize: CGFloat
+    /// Builds the menu at click time, from the config then.
+    let menu: () -> NSMenu
+
+    static let help = "Drawer Options"
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton()
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
+        button.focusRingType = .none
+        button.refusesFirstResponder = true
+        button.toolTip = Self.help
+        button.setAccessibilityLabel(Self.help)
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.click(_:))
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.menu = menu
+        if context.coordinator.pointSize != pointSize {
+            context.coordinator.pointSize = pointSize
+            button.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: Self.help)?
+                .withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold))
+        }
+        button.contentTintColor = .secondaryLabelColor
+    }
+
+    final class Coordinator: NSObject {
+        var menu: (() -> NSMenu)?
+        var pointSize: CGFloat = 0
+
+        @MainActor @objc func click(_ sender: NSButton) {
+            guard let menu = menu?() else { return }
+            let below = sender.isFlipped ? sender.bounds.maxY + 4 : sender.bounds.minY - 4
+            menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.minX, y: below), in: sender)
+        }
     }
 }
 
@@ -672,6 +776,22 @@ private struct InboxFreezeMonitor: NSViewRepresentable {
                     DispatchQueue.main.async { self?.check() }
                 })
             }
+            // A row's menu holds the Inbox; once it closes, thaw only if the
+            // pointer ended up off the list.
+            observers.append(center.addObserver(
+                forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.store?.isInboxMenuOpen = true }
+            })
+            observers.append(center.addObserver(
+                forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let store = self?.store, store.isInboxMenuOpen else { return }
+                    store.isInboxMenuOpen = false
+                    store.pointerLeftInbox()
+                }
+            })
         }
 
         private func check() {
@@ -851,14 +971,17 @@ private struct HistoryRowView: View {
         case history(hasPendingVisit: Bool)
         /// Every row clickable, a working one dimmed.
         case inbox(VerticalTabs.InboxItem)
-        /// Every row clickable, the prompt after the title; the drawer's own
-        /// panel is its tooltip.
-        case sent(preview: String?)
+        /// Every row clickable.
+        case sent
     }
 
     let row: VerticalTabs.HistoryRow
     let layout: VerticalTabsHistoryDrawer.RowLayout
     let mode: Mode
+    /// One line after the title: Sent's and the Inbox's prompt, History's reply.
+    var preview: String?
+    /// The list's hover card covers this row (`DrawerTooltipRow`): no native tooltip.
+    var hasCard = false
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -906,9 +1029,6 @@ private struct HistoryRowView: View {
             }
             titleAndPreview
                 .layoutPriority(1)
-            if layout.showsFolder, let folder = entry.folder {
-                HistoryFolderLabel(folder: folder, metrics: metrics)
-            }
             Spacer(minLength: 0)
             if columns.otherWindow {
                 column(metrics.otherWindowWidth) {
@@ -938,7 +1058,7 @@ private struct HistoryRowView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { if isClickable { action() } }
-        .modifier(OptionalHelp(text: tooltip))
+        .modifier(OptionalHelp(text: hasCard ? nil : tooltip))
     }
 
     private var title: some View {
@@ -949,21 +1069,25 @@ private struct HistoryRowView: View {
             .truncationMode(.tail)
     }
 
-    @ViewBuilder
+    /// The title, its preview in what room is left, then the folder, which
+    /// the layout sizes first so a long preview never squeezes it out.
     private var titleAndPreview: some View {
-        if case .sent(let preview?) = mode {
-            SentTitleLayout(gap: metrics.spacing, minPrefix: (metrics.fontSize * 3).rounded()) {
-                title
+        PreviewTitleLayout(gap: metrics.spacing, minPrefix: (metrics.fontSize * 3).rounded()) {
+            title
+            if let preview {
                 Text(preview)
                     .font(.system(size: metrics.fontSize - 0.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .layoutValue(key: PreviewTitleLayout.RoleKey.self, value: .preview)
             }
-            .clipped()
-        } else {
-            title
+            if layout.showsFolder, let folder = entry.folder {
+                HistoryFolderLabel(folder: folder, metrics: metrics)
+                    .layoutValue(key: PreviewTitleLayout.RoleKey.self, value: .trailing)
+            }
         }
+        .clipped()
     }
 
     /// A fixed-width column that keeps its width when this row leaves it empty
@@ -1073,48 +1197,26 @@ private struct HistoryRowView: View {
         }
     }
 
-    /// The native tooltip; nil in Sent, whose own panel shows sooner and must not stack under one.
+    /// The native tooltip, for a row without a hover card.
     private var tooltip: String? {
-        if case .sent = mode { return nil }
         var lines = [entry.title]
         if let folder = entry.folder { lines.append(folder) }
-        if let status = entry.status, let text = Self.statusText(status) { lines.append(text) }
+        if let text = entry.statusText { lines.append(text) }
         if let edge = VerticalTabsAgentBadges.edgeText(entry.edge) { lines.append(edge) }
         if entry.bell { lines.append("Bell") }
         switch mode {
         case .inbox(let inbox):
-            if let age = entry.age { lines.append(Self.reasonText(inbox.reason, age: age)) }
+            if let age = entry.age { lines.append(VerticalTabs.inboxReasonText(inbox.reason, age: age)) }
         case .history:
             if let age = entry.age { lines.append("Idle \(age)") }
         case .sent:
-            break
+            if let age = entry.age { lines.append(age == "now" ? "Sent just now" : "Sent \(age) ago") }
         }
         if entry.inOtherWindow { lines.append("In another window") }
         if isCurrent, hasPendingVisit { lines.append("Click to return; the focused tab isn't in history yet") }
         return lines.joined(separator: "\n")
     }
 
-    private static func reasonText(_ reason: VerticalTabs.InboxReason, age: String) -> String {
-        let ago = age == "now" ? "just now" : "\(age) ago"
-        switch reason {
-        case .awaiting: return "Awaiting you for \(age)"
-        case .working: return "Working for \(age)"
-        case .error: return "Failed \(ago)"
-        case .unread: return "Replied \(ago)"
-        case .bell: return "Rang \(ago)"
-        case .finished: return "Finished \(ago)"
-        }
-    }
-
-    private static func statusText(_ status: VerticalTabs.Agent.Display) -> String? {
-        switch status {
-        case .awaiting: return "Awaiting you"
-        case .working: return "Working"
-        case .error: return "Error"
-        case .waiting: return "Waiting"
-        case .unread, .idle: return nil
-        }
-    }
 }
 
 /// `.help`, only when there is one: an empty one still arms AppKit's tooltip.
@@ -1126,39 +1228,84 @@ private struct OptionalHelp: ViewModifier {
     }
 }
 
-/// A Sent row's title, then its prompt in whatever room is left: the title
-/// takes its own width (truncating only past the row); the prompt draws
-/// only when it fits whole or shows a real prefix, never a lone `…`.
-/// Exactly two subviews: the title, then the preview.
-struct SentTitleLayout: Layout {
+/// A drawer row's title, then its preview (Sent's and the Inbox's prompt,
+/// History's reply) in whatever room is left, then a trailing label (the
+/// folder). The label is sized first, so the preview never starves it;
+/// the title takes its own width (truncating only past the row); the
+/// preview draws only when it fits whole or shows a real prefix, never a
+/// lone `…`. Subviews are told apart by `RoleKey` (the title is the default).
+struct PreviewTitleLayout: Layout {
     let gap: CGFloat
     let minPrefix: CGFloat
 
+    enum Role { case title, preview, trailing }
+
+    struct RoleKey: LayoutValueKey {
+        static let defaultValue = Role.title
+    }
+
+    /// Each part's drawn width in `available`; a nil preview is left out.
+    struct Widths: Equatable {
+        var title: CGFloat
+        var preview: CGFloat?
+        var trailing: CGFloat?
+    }
+
+    static func widths(available: CGFloat, title: CGFloat, preview: CGFloat?, trailing: CGFloat?,
+                       gap: CGFloat, minPrefix: CGFloat) -> Widths {
+        let label = trailing.map { min($0, max(0, available)) }
+        let rest = max(0, available - (label.map { $0 + gap } ?? 0))
+        let titleWidth = min(title, rest)
+        let previewWidth = preview.flatMap {
+            VerticalTabs.sentPreviewWidth(available: rest, title: titleWidth, gap: gap, preview: $0, minPrefix: minPrefix)
+        }
+        return .init(title: titleWidth, preview: previewWidth, trailing: label)
+    }
+
+    private func parts(_ subviews: Subviews) -> (title: LayoutSubview?, preview: LayoutSubview?, trailing: LayoutSubview?) {
+        var parts: (title: LayoutSubview?, preview: LayoutSubview?, trailing: LayoutSubview?) = (nil, nil, nil)
+        for subview in subviews {
+            switch subview[RoleKey.self] {
+            case .title: parts.title = subview
+            case .preview: parts.preview = subview
+            case .trailing: parts.trailing = subview
+            }
+        }
+        return parts
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard subviews.count == 2 else { return .zero }
-        let title = subviews[0].sizeThatFits(.unspecified)
-        let preview = subviews[1].sizeThatFits(.unspecified)
-        let ideal = title.width + gap + preview.width
-        return CGSize(width: proposal.width.map { min($0, ideal) } ?? ideal, height: max(title.height, preview.height))
+        let parts = parts(subviews)
+        let sizes = [parts.title, parts.preview, parts.trailing].map { $0?.sizeThatFits(.unspecified) }
+        let present = sizes.compactMap { $0 }
+        guard !present.isEmpty else { return .zero }
+        let ideal = present.map(\.width).reduce(0, +) + gap * CGFloat(present.count - 1)
+        return CGSize(width: proposal.width.map { min($0, ideal) } ?? ideal,
+                      height: present.map(\.height).max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 2 else { return }
-        let titleWidth = min(subviews[0].sizeThatFits(.unspecified).width, bounds.width)
-        subviews[0].place(
-            at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
-            proposal: .init(width: titleWidth, height: bounds.height))
-        let preview = subviews[1].sizeThatFits(.unspecified).width
-        if let width = VerticalTabs.sentPreviewWidth(
-            available: bounds.width, title: titleWidth, gap: gap, preview: preview, minPrefix: minPrefix) {
-            subviews[1].place(
-                at: CGPoint(x: bounds.minX + titleWidth + gap, y: bounds.midY), anchor: .leading,
-                proposal: .init(width: width, height: bounds.height))
-        } else {
-            // Out of the clipped bounds: SwiftUI draws every placed subview.
-            subviews[1].place(
-                at: CGPoint(x: bounds.maxX + 10_000, y: bounds.midY), anchor: .leading, proposal: .zero)
+        let parts = parts(subviews)
+        let widths = Self.widths(
+            available: bounds.width, title: parts.title?.sizeThatFits(.unspecified).width ?? 0,
+            preview: parts.preview?.sizeThatFits(.unspecified).width,
+            trailing: parts.trailing?.sizeThatFits(.unspecified).width, gap: gap, minPrefix: minPrefix)
+        var x = bounds.minX
+        func place(_ subview: LayoutSubview?, _ width: CGFloat?) {
+            guard let subview else { return }
+            guard let width else {
+                // Out of the clipped bounds: SwiftUI draws every placed subview.
+                subview.place(at: CGPoint(x: bounds.maxX + 10_000, y: bounds.midY), anchor: .leading, proposal: .zero)
+                return
+            }
+            if x > bounds.minX { x += gap }
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                          proposal: .init(width: width, height: bounds.height))
+            x += width
         }
+        place(parts.title, widths.title)
+        place(parts.preview, widths.preview)
+        place(parts.trailing, widths.trailing)
     }
 }
 
