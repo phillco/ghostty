@@ -46,6 +46,7 @@
 
 13. **[2026-12-08] Update UI and idle auto-restart are testable without a feed or a staged build.**
    Do instead: Debug builds take `defaults write <bundle> GhosttyUpdateSimulator staged|stagedPaused|stagedDirty|stagedFailed|autoUpdate|autoUpdatePaused`; `autoUpdate`'s restart calls `NSApp.terminate`, so with `auto-update-idle-relaunch = true` and `auto-update-idle-minutes = 1` the real idle gate runs on nas. Harness: `~/.local/share/ghostty-e2e/auto-update/harness/` (scenario.sh; cap.sh takes extra width because popovers overhang the window). `proc_pidinfo(PROC_PIDTBSDINFO)` can't read root processes (`login`, `sudo`); use `sysctl(KERN_PROC_ALL)` for tty process scans.
+   [2026-12-08] Update Swift tests on studio in ~3m: reuse a staged `GhosttyKit.xcframework` whose `include/ghostty.h` md5 matches (`~/Library/Caches/offload/*/src`), `cp -Rc` it into a fresh offload dir, then `xcodebuild test -only-testing:GhosttyTests/IdleRestartTabGuardTests …` (recipe shape: vt-drag-and-groups/rt.sh with H=studio). `ag` hosts are children of `agent-spawner`, not of the tty's `ag`, so the lone-`ag` tty check holds while a turn runs.
    [2026-12-08] Titlebar pill screenshots without input: `~/.local/share/ghostty-e2e/pill-color/` (nas-shot.sh SIM NAME, sheet.py crops the titlebar into a contact sheet; studio GhosttyKit reuse in rt.sh). The `slowDownload`/`happyPath` sims stop at Update Available until clicked. Talon captures are P3, so sRGB fills read shifted (~8% darker).
 
 14. **[2026-12-08] OSC 133 behaviour differs per shell; test against real bytes.**
