@@ -522,13 +522,20 @@ enum VerticalTabs {
             keys.insert(key, at: index)
         }
 
-        /// Reverses `insert(key, …)` made when the keys were `before` (undoing
-        /// a split's move to a new tab): drops `key`'s pin, and a pin re-keyed
-        /// off `key` takes it back.
-        mutating func undoInsert(_ key: String, before: [String]) {
-            let replacement = before.contains(key) ? keys.first { !before.contains($0) && $0 != key } : nil
-            keys.removeAll { $0 == key }
-            if let replacement, let index = keys.firstIndex(of: replacement) { keys[index] = key }
+        /// How to reverse `insert(key, …)` made when the keys were `before`
+        /// (undoing a split's move to a new tab): drop `key`'s pin and hand
+        /// `key` back to the pin re-keyed off it, if any. Worked out now: later
+        /// pin changes mustn't be mistaken for the re-key.
+        func insertUndo(_ key: String, before: [String]) -> (key: String, replacement: String?)? {
+            guard keys != before else { return nil }
+            return (key, before.contains(key) ? keys.first { !before.contains($0) && $0 != key } : nil)
+        }
+
+        mutating func undoInsert(_ undo: (key: String, replacement: String?)) {
+            keys.removeAll { $0 == undo.key }
+            if let replacement = undo.replacement, let index = keys.firstIndex(of: replacement) {
+                keys[index] = undo.key
+            }
         }
 
         /// If a pinned tab's key surface closed but the tab lives on (splits),

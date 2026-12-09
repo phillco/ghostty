@@ -829,23 +829,35 @@ struct VerticalTabsGroupsTests {
         #expect(kept.keys == ["a", "R", "P", "b"])
     }
 
-    @Test func undoingAPromotionsPinRestoresTheParentsPin() {
+    @Test func undoingAPromotionsPinRestoresTheParentsPin() throws {
+        /// Inserts like a promotion, then undoes it after `meanwhile`.
+        func undone(
+            _ before: [String], after anchor: String, stale: (old: String, new: String),
+            meanwhile: (inout VerticalTabs.Pins) -> Void = { _ in }
+        ) throws -> [String] {
+            var pins = VerticalTabs.Pins(keys: before)
+            pins.insert("P", after: anchor, rekeying: stale)
+            let undo = try #require(pins.insertUndo("P", before: before))
+            meanwhile(&pins)
+            pins.undoInsert(undo)
+            return pins.keys
+        }
         // The parent's own key split moved: undo drops the new pin and gives
         // the parent its key back, in its slot.
-        let before = ["a", "P", "b"]
-        var own = VerticalTabs.Pins(keys: before)
-        own.insert("P", after: "P", rekeying: (old: "P", new: "Q"))
-        own.undoInsert("P", before: before)
-        #expect(own.keys == before)
-        var end = VerticalTabs.Pins(keys: ["P", "x", "b"])
-        end.insert("P", after: "x", rekeying: (old: "P", new: "Q"))
-        end.undoInsert("P", before: ["P", "x", "b"])
-        #expect(end.keys == ["P", "x", "b"])
+        #expect(try undone(["a", "P", "b"], after: "P", stale: ("P", "Q")) == ["a", "P", "b"])
+        #expect(try undone(["P", "x", "b"], after: "x", stale: ("P", "Q")) == ["P", "x", "b"])
         // Another split moved: only its new pin goes.
-        var other = VerticalTabs.Pins(keys: ["a", "R", "b"])
-        other.insert("P", after: "R", rekeying: (old: "R", new: "Q"))
-        other.undoInsert("P", before: ["a", "R", "b"])
-        #expect(other.keys == ["a", "R", "b"])
+        #expect(try undone(["a", "R", "b"], after: "R", stale: ("R", "Q")) == ["a", "R", "b"])
+        // A pin made meanwhile isn't taken for the re-key.
+        #expect(try undone(["a", "P", "b"], after: "P", stale: ("P", "Q")) { $0.keys.append("X") }
+            == ["a", "P", "b", "X"])
+        // The parent unpinned meanwhile stays unpinned.
+        #expect(try undone(["a", "P", "b"], after: "P", stale: ("P", "Q")) {
+            $0.keys.removeAll { $0 == "Q" }
+            $0.keys.append("X")
+        } == ["a", "b", "X"])
+        // Nothing changed: nothing to undo.
+        #expect(VerticalTabs.Pins(keys: ["a"]).insertUndo("P", before: ["a"]) == nil)
     }
 
     /// Builds the tabs as a refresh would: surfaces, claimed pin keys and groups.

@@ -655,9 +655,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // Joining a pinned group pinned the split under its own key: undo,
         // which puts the split back in its old tab, takes that pin back too,
         // or the tab would hold two pins and stay pinned after one Unpin.
-        let key = target.id.uuidString
-        let restore: (() -> Void)? = settings.pins.keys == pinsBefore ? nil : {
-            settings.pins.undoInsert(key, before: pinsBefore)
+        let restore = settings.pins.insertUndo(target.id.uuidString, before: pinsBefore).map { undo in
+            { settings.pins.undoInsert(undo) }
         }
         registerSplitPromotionUndo(
             controller, tree: originalTree, focus: originalFocus, restore: restore
