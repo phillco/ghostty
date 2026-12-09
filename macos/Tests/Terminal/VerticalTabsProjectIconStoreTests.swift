@@ -363,6 +363,36 @@ struct VerticalTabsProjectIconStoreTests {
         #expect(store.canRegenerateIcon(forProject: proj, showing: nil))
     }
 
+    @MainActor @Test func failedWritesKeepTheirRequests() throws {
+        let box = try sandbox()
+        defer { try? fm.removeItem(atPath: box.root) }
+        let one = try dir(box.home + "/src/vtpi-fail-one", markers: [".git"])
+        let two = try dir(box.home + "/src/vtpi-fail-two", markers: [".git"])
+        let store = store(box, delay: 60)
+        _ = store.identity(forPath: one)
+        // A folder in the way: the rename fails.
+        try fm.createDirectory(atPath: box.cache + "/requests.json/x", withIntermediateDirectories: true)
+        store.writeRequests()
+        try fm.removeItem(atPath: box.cache + "/requests.json")
+        _ = store.identity(forPath: two)
+        store.writeRequests()
+        let file = try #require(Icons.RequestFile.decode(fm.contents(atPath: box.cache + "/requests.json")!))
+        #expect(file.requests.map(\.path) == [one, two])
+    }
+
+    @Test func configuredIconsArentRegenerableEvenWhenTheyMatch() throws {
+        let box = try sandbox()
+        defer { try? fm.removeItem(atPath: box.root) }
+        let proj = try dir(box.home + "/src/vtpi-same", markers: [".git"])
+        try write(autoEntry(proj, symbol: "cylinder"), to: box.autoFile)
+        try write("[projects.\"\(proj)\"]\nsf_symbol = \"cylinder\"\n", to: box.configFile)
+        let store = store(box)
+        let icon = store.identity(forPath: proj).icon
+        #expect(symbol(icon) == "cylinder")
+        #expect(icon?.isGenerated == false)
+        #expect(!store.canRegenerateIcon(forProject: proj, showing: icon))
+    }
+
     @Test func answeredRequestsArePruned() {
         var file = Icons.RequestFile()
         file.add(.init(path: "/p/a", name: "a", siblings: [], requestID: "auto:/p/a", force: false, rejectSymbol: ""))

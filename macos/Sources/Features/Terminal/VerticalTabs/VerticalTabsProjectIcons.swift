@@ -67,6 +67,8 @@ extension VerticalTabs {
         var project: String
         /// Bumped on every config reload, so an app's redrawn icon redraws rows.
         var generation = 0
+        /// From `auto.toml`: Regenerate Icon may replace it.
+        var isGenerated = false
     }
 
     enum ProjectIcons {
@@ -686,6 +688,7 @@ final class VerticalTabsProjectIconStore {
             } else if var icon = autoEntries[id]?.icon {
                 // An undrawable symbol shows the plain fallback; Regenerate replaces it.
                 icon.project = identity.label
+                icon.isGenerated = true
                 if isDrawable(icon) { identity.icon = icon }
             } else {
                 requestIcon(for: identity)
@@ -743,8 +746,7 @@ final class VerticalTabsProjectIconStore {
     /// project showing its generated icon, or none.
     func canRegenerateIcon(forProject id: String, showing icon: VerticalTabs.ProjectIcon?) -> Bool {
         guard !id.isEmpty, isRequestable(id) else { return false }
-        guard let icon else { return true }
-        return icon.source == autoEntries[id]?.icon.source
+        return icon?.isGenerated ?? true
     }
 
     /// Asks for a new icon now, replacing the generated one.
@@ -801,24 +803,33 @@ final class VerticalTabsProjectIconStore {
         pendingWrite = nil
         try? fileManager.createDirectory(
             atPath: cacheDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        // Queued requests stay queued until a write lands; a failure retries later.
         let lock = open((cacheDir as NSString).appendingPathComponent(".requests.lock"), O_CREAT | O_RDWR, 0o644)
-        if lock >= 0 { flock(lock, LOCK_EX) }
+        guard lock >= 0, flock(lock, LOCK_EX) == 0 else {
+            if lock >= 0 { close(lock) }
+            return retryWrite()
+        }
         defer {
-            if lock >= 0 {
-                flock(lock, LOCK_UN)
-                close(lock)
-            }
+            flock(lock, LOCK_UN)
+            close(lock)
         }
         let onDisk = fileManager.contents(atPath: requestsPath)
         var merged = onDisk.flatMap(Icons.RequestFile.decode) ?? .init()
         for request in unwritten { merged.add(request) }
         _ = merged.prune(answeredBy: autoEntries)
+        if let data = merged.encoded(), data != onDisk {
+            guard Icons.writeAtomically(data, to: requestsPath) else { return retryWrite() }
+        }
         unwritten = []
         requestFile = merged
-        guard let data = merged.encoded(), data != onDisk else { return }
-        if !Icons.writeAtomically(data, to: requestsPath) {
-            Ghostty.logger.warning("project-icons: couldn't write \(self.requestsPath, privacy: .public)")
-        }
+    }
+
+    private func retryWrite() {
+        Ghostty.logger.warning("project-icons: couldn't write \(self.requestsPath, privacy: .public); retrying")
+        pendingWrite?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.writeRequests() }
+        pendingWrite = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(requestDelay, 5), execute: work)
     }
 
     // MARK: Loading
